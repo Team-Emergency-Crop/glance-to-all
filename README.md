@@ -9,6 +9,12 @@ GitHub: [Team-Emergency-Crop/glance-to-all](https://github.com/Team-Emergency-Cr
 - Vision: Python 3.11 / gRPC. 전송 health 확인과 인식 인터페이스.
 - Core의 Voice·RAG, Web VAD, 검출·작품 판별·Qdrant·상용 API는 담당자가 추가합니다.
 
+## 아키텍처 참고
+
+[전체 아키텍처와 개발 경계](docs/architecture.md)에서 전체 목표 구조, 현재 실행 구조,
+작품 인식·음성 끼어들기 흐름, 데이터 준비, 파트별 책임과 공통 계약을 확인할 수 있습니다.
+현재 구현과 향후 개발 부분을 구분해 표시했습니다.
+
 ## 실행
 
 필요 도구: Python 3.11 이상(실제 앱은 uv가 Python 3.11을 준비), uv, Node.js 24.18.0/npm.
@@ -94,6 +100,6 @@ uv run --directory tools/contracts --locked python ../../scripts/generate_contra
 ## 기준 문서
 
 - [Notion 개발 아키텍처](https://app.notion.com/p/Glance-To-All-3f79bf34cd2980df8328d686082e9cbf)
-- [아키텍처와 남은 결정](docs/architecture.md)
+- [전체 아키텍처와 개발 경계](docs/architecture.md)
 - [파트별 개발 안내](docs/development.md)
 - [검증 기록](docs/validation.md)
