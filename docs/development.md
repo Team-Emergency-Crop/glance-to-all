@@ -12,8 +12,9 @@
 API 키·원본 이미지/영상·가중치·큰 색인은 Git에 넣지 않고 버전 manifest로 재현합니다.
 
 협업 규칙은 [AGENTS.md](../AGENTS.md), 실행 예시는 [Git workflow](git-workflow.md)를 따릅니다.
-최신 origin/main에서 작업 브랜치를 만들고 PR·다른 팀원 리뷰를 거쳐 Squash merge합니다.
+최신 origin/main에서 작업 브랜치를 만들고 PR로 Squash merge합니다.
+리뷰는 공통 영역·계약 변경 시 권장하며 필수 병합 조건으로 두지 않습니다.
 GitHub 저장소는 Team-Emergency-Crop/glance-to-all이며 origin은 해당 저장소를 가리킵니다.
-GitHub Free 비공개 저장소를 유지하며 agent 지침으로 리뷰·병합 조건을 확인합니다.
+GitHub Free 비공개 저장소를 유지하며 필요한 협업 절차를 agent 지침으로 안내합니다.
 CODEOWNERS·브랜치 보호·Rulesets를 전제로 하지 않습니다.
 CI는 실제 파트별 검사 구성이 준비될 때 추가합니다.
