@@ -15,6 +15,14 @@ GitHub: [Team-Emergency-Crop/glance-to-all](https://github.com/Team-Emergency-Cr
 작품 인식·음성 끼어들기 흐름, 데이터 준비, 파트별 책임과 공통 계약을 확인할 수 있습니다.
 현재 구현과 향후 개발 부분을 구분해 표시했습니다.
 
+## 팀 협업 / AI agent 시작점
+
+모든 팀원과 AI agent는 [AGENTS.md](AGENTS.md)를 먼저 읽고
+[5인 팀 Git workflow](docs/git-workflow.md)에 따라 작업합니다.
+GitHub Free에서 작업 브랜치 → PR → Squash merge로 운영합니다.
+리뷰는 공통 영역·계약 변경 시 권장하며 필수 병합 조건은 아닙니다.
+자동으로 AGENTS.md를 읽지 않는 도구에는 workflow 문서의 시작 지시문을 전달하세요.
+
 ## 실행
 
 필요 도구: Python 3.11 이상(실제 앱은 uv가 Python 3.11을 준비), uv, Node.js 24.18.0/npm.
@@ -86,7 +94,7 @@ npm --prefix apps/web install <package>
 
 상태·턴·취소는 Core가 소유하고, Vision 판별 구현은 `identification/interface.py` 뒤에서 교체합니다.
 현재 identity/사용자 인증·재연결 복원·입력 미디어·모델·음성·RAG는 미구현입니다.
-의존성이나 계약을 추가하는 PR에는 최소한 관련 파트와 통합 연결 결과를 포함하세요.
+의존성·계약 변경은 영향받는 부분을 확인하고, 필요한 영향·검증 결과만 PR에 짧게 남깁니다.
 
 ## 계약 재생성
 
@@ -101,5 +109,7 @@ uv run --directory tools/contracts --locked python ../../scripts/generate_contra
 
 - [Notion 개발 아키텍처](https://app.notion.com/p/Glance-To-All-3f79bf34cd2980df8328d686082e9cbf)
 - [전체 아키텍처와 개발 경계](docs/architecture.md)
+- [AI agent 협업 지침](AGENTS.md)
+- [5인 팀 Git workflow](docs/git-workflow.md)
 - [파트별 개발 안내](docs/development.md)
 - [검증 기록](docs/validation.md)
