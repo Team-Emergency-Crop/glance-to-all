@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package glance.v1;
+
+// 필수 여부·범위·순서는 서버에서 검증한다. proto3가 자동 검증하지 않는다.
+message RequestMetadata {
+  string session_id = 1;
+  // RPC마다 새 ID. 재시도 시 중복 처리 정책은 별도 정의한다.
+  string request_id = 2;
+}
+
+message ArtworkRef {
+  string artwork_id = 1;
+  optional string artist_id = 2;
+  optional string title = 3;
+}
+
+enum DialogueRole {
+  DIALOGUE_ROLE_UNSPECIFIED = 0;
+  DIALOGUE_ROLE_USER = 1;
+  DIALOGUE_ROLE_ASSISTANT = 2;
+}
+
+message DialogueMessage {
+  DialogueRole role = 1;
+  string text = 2;
+}
+
+// 응답·청크에 붙이는 최소 식별 정보. 최근 대화 전체를 청크마다 반복하지 않는다.
+message TurnRef {
+  RequestMetadata metadata = 1;
+  string turn_id = 2;
+  // 작품·작가 문맥 변경 시 증가. 동일 작품 재인식 시에는 유지한다.
+  uint64 artwork_context_version = 3;
+}
+
+// Orchestrator가 생성하는 작업 시작 시점의 불변 문맥 사본.
+// Worker는 세션 상태를 수정하지 않는다. RPC마다 ref.metadata.request_id는 다르다.
+message TurnContext {
+  TurnRef ref = 1;
+  ArtworkRef artwork = 2;
+  string language = 3; // 예: ko-KR
+  repeated DialogueMessage recent_dialogue = 4;
+}
+
+enum AudioEncoding {
+  AUDIO_ENCODING_UNSPECIFIED = 0;
+  AUDIO_ENCODING_PCM_S16LE = 1;
+}
+
+message AudioFormat {
+  AudioEncoding encoding = 1;
+  uint32 sample_rate_hz = 2;
+  uint32 channels = 3;
+}

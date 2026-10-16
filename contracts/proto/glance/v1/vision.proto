@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package glance.v1;
+
+import "glance/v1/common.proto";
+
+service VisionService {
+  // 프레임 하나 -> 작품 관측 결과 하나. 현재 작품의 확정은 Orchestrator 책임.
+  rpc RecognizeFrame(RecognizeFrameRequest) returns (RecognizeFrameResponse);
+}
+
+message RecognizeFrameRequest {
+  RequestMetadata metadata = 1;
+  // 같은 세션 내 카메라 프레임 번호. 0부터 증가하며 세션 중 재설정하지 않는다.
+  uint64 frame_seq = 2;
+  bytes image = 3;
+  string mime_type = 4; // 이 예시는 image/jpeg만 허용.
+}
+
+enum RecognitionOutcome {
+  RECOGNITION_OUTCOME_UNSPECIFIED = 0;
+  RECOGNITION_OUTCOME_RECOGNIZED = 1;
+  RECOGNITION_OUTCOME_UNCERTAIN = 2;
+  RECOGNITION_OUTCOME_UNKNOWN = 3;
+  RECOGNITION_OUTCOME_NO_ARTWORK = 4;
+}
+
+message ArtworkCandidate {
+  ArtworkRef artwork = 1;
+  // 모델별 검색 점수. 보정된 확률이 아니며 모델 간 직접 비교하지 않는다.
+  double similarity_score = 2;
+}
+
+message RecognizeFrameResponse {
+  RequestMetadata metadata = 1; // 요청 값 그대로 반환.
+  uint64 frame_seq = 2;
+  RecognitionOutcome outcome = 3;
+  // RECOGNIZED에서만 설정. 그 외에는 candidates가 있어도 확정 작품이 아니다.
+  ArtworkRef selected_artwork = 4;
+  repeated ArtworkCandidate candidates = 5;
+  string model_version = 6;
+}
