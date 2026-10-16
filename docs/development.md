@@ -11,7 +11,9 @@
 생성된 protobuf 코드를 직접 수정하거나 Core에서 Vision 패키지를 import하지 않습니다.
 API 키·원본 이미지/영상·가중치·큰 색인은 Git에 넣지 않고 버전 manifest로 재현합니다.
 
-초기 개발은 main에서 짧은 작업 브랜치를 만들고 작은 PR로 합치는 방식을 권합니다.
+협업 규칙은 [AGENTS.md](../AGENTS.md), 실행 예시는 [Git workflow](git-workflow.md)를 따릅니다.
+최신 origin/main에서 작업 브랜치를 만들고 PR·다른 팀원 리뷰를 거쳐 Squash merge합니다.
 GitHub 저장소는 Team-Emergency-Crop/glance-to-all이며 origin은 해당 저장소를 가리킵니다.
-CODEOWNERS의 실제 계정·GitHub 보호 설정은 아직 미등록입니다.
+GitHub Free 비공개 저장소를 유지하며 agent 지침으로 리뷰·병합 조건을 확인합니다.
+CODEOWNERS·브랜치 보호·Rulesets를 전제로 하지 않습니다.
 CI는 실제 파트별 검사 구성이 준비될 때 추가합니다.

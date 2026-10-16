@@ -15,6 +15,13 @@ GitHub: [Team-Emergency-Crop/glance-to-all](https://github.com/Team-Emergency-Cr
 작품 인식·음성 끼어들기 흐름, 데이터 준비, 파트별 책임과 공통 계약을 확인할 수 있습니다.
 현재 구현과 향후 개발 부분을 구분해 표시했습니다.
 
+## 팀 협업 / AI agent 시작점
+
+모든 팀원과 AI agent는 [AGENTS.md](AGENTS.md)를 먼저 읽고
+[5인 팀 Git workflow](docs/git-workflow.md)에 따라 작업합니다.
+GitHub Free에서 작업 브랜치 → PR → 다른 팀원 리뷰 → Squash merge로 운영합니다.
+자동으로 AGENTS.md를 읽지 않는 도구에는 workflow 문서의 시작 지시문을 전달하세요.
+
 ## 실행
 
 필요 도구: Python 3.11 이상(실제 앱은 uv가 Python 3.11을 준비), uv, Node.js 24.18.0/npm.
@@ -101,5 +108,7 @@ uv run --directory tools/contracts --locked python ../../scripts/generate_contra
 
 - [Notion 개발 아키텍처](https://app.notion.com/p/Glance-To-All-3f79bf34cd2980df8328d686082e9cbf)
 - [전체 아키텍처와 개발 경계](docs/architecture.md)
+- [AI agent 협업 지침](AGENTS.md)
+- [5인 팀 Git workflow](docs/git-workflow.md)
 - [파트별 개발 안내](docs/development.md)
 - [검증 기록](docs/validation.md)
