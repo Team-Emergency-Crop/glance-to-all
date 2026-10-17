@@ -96,10 +96,13 @@ async function scenario(run) {
 
 test("start/stop/restart releases every track, node, meter frame and context", () => scenario(async (env) => {
   const streams = [env.stream(), env.stream()];
+  assert.equal(env.session.getInput(), null);
   env.media(() => Promise.resolve(streams[env.requests.length - 1]));
   for (let index = 0; index < 2; index++) {
     await env.session.start();
     assert.equal(env.changes.at(-1).state, "running");
+    assert.equal(env.session.getInput().stream, streams[index]);
+    assert.equal(env.session.getInput().audioContext, env.contexts[index]);
     assert.equal(env.changes.at(-1).info.sampleRate, 44100);
     assert.equal(env.changes.at(-1).info.contextSampleRate, 48000);
     const [frame, callback] = env.frames.entries().next().value;
@@ -108,6 +111,7 @@ test("start/stop/restart releases every track, node, meter frame and context", (
     assert.ok(env.levels.at(-1) > 0);
     await env.session.stop();
     assert.equal(env.changes.at(-1).state, "idle");
+    assert.equal(env.session.getInput(), null);
     assert.equal(env.levels.at(-1), 0);
     assert.equal(streams[index].track.readyState, "ended");
     assert.equal(env.contexts[index].state, "closed");
@@ -136,6 +140,7 @@ test("stopping during permission wait rejects a late stream without reviving inp
   const starting = env.session.start();
   await new Promise(setImmediate);
   assert.equal(env.requests.length, 1);
+  assert.equal(env.session.getInput(), null);
   await env.session.stop();
   const input = env.stream();
   permission.resolve(input);

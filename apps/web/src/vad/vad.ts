@@ -1,0 +1,246 @@
+import type { RealTimeVADOptions } from "@ricky0123/vad-web";
+import { createVadEngine } from "./vad-engine.ts";
+import type { VadEngine, VadEngineFactory } from "./vad-engine.ts";
+
+
+const VAD_TUNING = {
+  positiveSpeechThreshold: 0.3, // 높이면 말 시작 판단이 엄격해져 작은 목소리를 놓칠 수 있음
+  negativeSpeechThreshold: 0.25, // 높이면 비음성 판정이 쉬워져 말끝이 일찍 잘릴 수 있음
+  redemptionMs: 1400, // 늘리면 중간 쉼을 더 허용하지만 종료 판단도 늦어짐
+  preSpeechPadMs: 800, // 늘리면 첫 음절 보호 범위와 앞쪽 잡음이 함께 늘어남
+  minSpeechMs: 400, // 높이면 짧은 오탐을 줄이지만 "네" 같은 짧은 답도 버릴 수 있음
+};
+
+// VAD에 전달할 설정과 이벤트 처리 방식 생성
+// 공식 API: https://docs.vad.ricky0123.com/user-guide/api/
+
+// 입출력 형태 정리
+export interface VadInput {
+  stream: MediaStream;
+  audioContext: AudioContext;
+}
+
+// 바깥 코드에 전달할 결과물(입력)
+export interface SpeechSegment {
+  audio: Float32Array; // 진폭
+  sampleRate: number;
+  durationMs: number;
+}
+
+export interface VadCallbacks {
+  onSpeechStart: () => void;
+  onSpeechEnd: (segment: SpeechSegment) => void;
+  onVADMisfire: () => void;
+}
+
+// vad-web의 onSpeechEnd 출력: 모델 종류와 무관하게 16kHz
+const VAD_SAMPLE_RATE = 16000;
+
+// 라이브러리에 전달할 객체 생성
+export function createVadOptions(
+  input: VadInput,
+  callbacks: VadCallbacks,
+): Partial<RealTimeVADOptions> {
+  const getExistingStream = async (): Promise<MediaStream> => {
+    const track = input.stream.getAudioTracks()[0];
+
+    if (!track || track.readyState !== "live" || track.muted) {
+      throw new Error("사용 가능한 마이크 입력이 없습니다. 마이크를 다시 시작하세요.");
+    }
+    if (input.audioContext.state !== "running") {
+      throw new Error("AudioContext가 실행 중이 아닙니다. 마이크를 다시 시작하세요.");
+    }
+
+    return input.stream;
+  };
+
+  return {
+    // ...은 위 객체의 항목들을 이 설정 객체 안에 펼쳐 넣는 문법입니다.
+    ...VAD_TUNING,
+
+    audioContext: input.audioContext,
+    getStream: getExistingStream,
+    resumeStream: getExistingStream,
+
+    // microphone.ts가 입력 수명 관리 -> track 종료는 여기서 X
+    // 실제 종료 연결: VAD를 정리하고 마이크 트랙과 AudioContext 해제 필요
+    pauseStream: async () => {},
+
+    // 모델 준비 후 start()로 명시적으로 감지 시작
+    startOnLoad: false,
+
+    // 첫 시험 모델. 품질 비교·튜닝 전
+    model: "v5",
+
+    // prepare:vad로 준비한 public/vad/의 자산 URL
+    // 파일명을 뒤에 붙이므로 마지막 / 유지
+    baseAssetPath: "/vad/",
+    onnxWASMBasePath: "/vad/",
+
+    // 사용자가 감지를 중단했을 때 말하던 조각을 완성된 발화로 제출하지 않습니다.
+    submitUserSpeechOnPause: false,
+
+    // 5. 라이브러리 이벤트를 우리 코드의 콜백으로 전달합니다.
+    onSpeechStart: () => {
+      // 아직 확정된 질문은 아닙니다. 이후 오탐으로 끝날 수도 있습니다.
+      callbacks.onSpeechStart();
+    },
+
+    onSpeechEnd: (audio: Float32Array) => {
+      // 1초에 16000개 샘플이 있으므로, 샘플 수 / 16000 = 길이(초)입니다.
+      // 1000을 곱하면 밀리초가 됩니다. 길이에는 라이브러리가 붙인 패딩도 포함됩니다.
+      const durationMs = (audio.length / VAD_SAMPLE_RATE) * 1000;
+
+      callbacks.onSpeechEnd({
+        audio,
+        sampleRate: VAD_SAMPLE_RATE,
+        durationMs,
+      });
+    },
+
+    onVADMisfire: () => {
+      // 유효한 발화가 아니므로 STT에 보낼 질문을 만들지 않습니다.
+      callbacks.onVADMisfire();
+    },
+  };
+}
+
+export type VadState = "idle" | "loading" | "listening" | "speaking" | "error";
+
+interface VadSessionCallbacks extends VadCallbacks {
+  onState(state: VadState, message: string): void;
+  onProbability(probability: number): void;
+  onError(message: string): void;
+  onLog(message: string): void;
+}
+
+interface VadRun {
+  engine: VadEngine | null;
+  acceptingEvents: boolean;
+  speaking: boolean;
+  speechSamples: number;
+  frameSamples: number;
+}
+
+// 초기 실험 상한. 처리된 오디오 길이 기준으로 제한하고 초과 발화는 제출하지 않음
+const MAX_UTTERANCE_MS = 15000;
+
+export class VadSession {
+  private callbacks: VadSessionCallbacks;
+  private factory: VadEngineFactory;
+  private run: VadRun | null = null;
+  private disposed = false;
+
+  constructor(callbacks: VadSessionCallbacks, factory: VadEngineFactory = createVadEngine) {
+    this.callbacks = callbacks;
+    this.factory = factory;
+  }
+
+  private isCurrent(run: VadRun) {
+    return !this.disposed && this.run === run;
+  }
+
+  private isAccepting(run: VadRun) {
+    return this.isCurrent(run) && run.acceptingEvents;
+  }
+
+  private async release(run: VadRun) {
+    try {
+      await run.engine?.dispose();
+    } catch (error) {
+      if (!this.disposed) {
+        this.callbacks.onLog(`VAD 정리 실패: ${error instanceof Error ? error.message : "알 수 없는 오류"}`);
+      }
+    }
+  }
+
+  private async fail(run: VadRun, error: unknown) {
+    if (this.isCurrent(run)) {
+      // 먼저 무효화해야 정리 중 도착한 콜백도 화면에 반영되지 않음
+      this.run = null;
+      this.callbacks.onProbability(0);
+      const message = error instanceof Error ? error.message : "알 수 없는 오류";
+      this.callbacks.onState("error", message);
+      this.callbacks.onError(message);
+    }
+    await this.release(run);
+  }
+
+  async start(input: VadInput): Promise<void> {
+    if (this.disposed || this.run) return;
+    const run: VadRun = {
+      engine: null, acceptingEvents: false, speaking: false, speechSamples: 0, frameSamples: 0,
+    };
+    this.run = run;
+    this.callbacks.onState("loading", "모델·오디오 처리기를 준비 중입니다. 로딩 중에도 종료할 수 있습니다.");
+
+    const options = createVadOptions(input, {
+      onSpeechStart: () => {
+        if (!this.isAccepting(run)) return;
+        run.speaking = true;
+        run.speechSamples = VAD_TUNING.preSpeechPadMs * VAD_SAMPLE_RATE / 1000 + run.frameSamples;
+        this.callbacks.onState("speaking", "말 시작 감지. 아직 유효한 발화로 확정된 것은 아닙니다.");
+        this.callbacks.onSpeechStart();
+      },
+      onSpeechEnd: (segment) => {
+        if (!this.isAccepting(run)) return;
+        run.speaking = false;
+        run.speechSamples = 0;
+        this.callbacks.onState("listening", "발화 수집 완료. 다음 말을 기다립니다.");
+        if (segment.audio.length > 0) this.callbacks.onSpeechEnd(segment);
+      },
+      onVADMisfire: () => {
+        if (!this.isAccepting(run)) return;
+        run.speaking = false;
+        run.speechSamples = 0;
+        this.callbacks.onState("listening", "짧은 감지를 오탐으로 처리했습니다. 발화 결과는 만들지 않습니다.");
+        this.callbacks.onVADMisfire();
+      },
+    });
+    options.onFrameProcessed = (probabilities, frame) => {
+      if (!this.isAccepting(run)) return;
+      run.frameSamples = frame.length;
+      this.callbacks.onProbability(probabilities.isSpeech);
+      if (run.speaking) {
+        run.speechSamples += frame.length;
+        if (run.speechSamples >= VAD_SAMPLE_RATE * MAX_UTTERANCE_MS / 1000) {
+          void this.fail(run, new Error("최대 발화 길이 15초에 도달해 입력을 종료했습니다. 이 발화는 제출하지 않습니다. 다시 시작해 짧게 말해 주세요."));
+        }
+      }
+    };
+
+    try {
+      run.engine = await this.factory(options, (error) => void this.fail(run, error));
+      if (!this.isCurrent(run)) {
+        await this.release(run);
+        return;
+      }
+      run.acceptingEvents = true;
+      await run.engine.start();
+      if (!this.isCurrent(run)) {
+        await this.release(run);
+        return;
+      }
+      if (!run.speaking) this.callbacks.onState("listening", "감지 준비 완료. 말한 뒤 잠시 기다리면 발화 결과가 표시됩니다.");
+    } catch (error) {
+      await this.fail(run, error);
+    }
+  }
+
+  async stop(): Promise<void> {
+    const run = this.run;
+    this.run = null;
+    if (!run) return;
+    if (!this.disposed) {
+      this.callbacks.onProbability(0);
+      this.callbacks.onState("idle", "감지를 중단했습니다. 진행 중이던 발화는 버립니다.");
+    }
+    // 아직 모델 로딩 중이면 start()가 나중에 받은 인스턴스를 정리
+    await this.release(run);
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await this.stop();
+  }
+}

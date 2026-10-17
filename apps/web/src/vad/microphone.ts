@@ -179,4 +179,21 @@ export class MicrophoneSession {
     this.attempt = null;
     if (attempt) await this.release(attempt);
   }
+
+  // 연결 중인 입력의 참조를 전달. 마이크를 새로 열거나 복사하지 않음
+  getInput(): {
+    stream: MediaStream;
+    audioContext: AudioContext;
+  } | null {
+    const attempt = this.attempt;
+
+    if (this.state !== "running" || !attempt?.stream) {
+      return null;
+    }
+
+    return {
+      stream: attempt.stream,
+      audioContext: attempt.context,
+    };
+  }
 }
