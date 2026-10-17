@@ -4,3 +4,5 @@
 .device-details > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding: 12px 0; border-bottom: 1px solid #dce2d8; }
 .device-details dt { color: #526a61; }
 .device-details dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.input-level { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.input-level meter { flex: 1; min-width: 120px; height: 24px; }
