@@ -28,7 +28,7 @@
         <p id="mic-help" class="note">시작을 누르면 기본 마이크를 연결하고 VAD를 준비합니다. 종료하거나 탭을 숨기면 입력과 감지를 중단합니다.</p>
         <p id="mic-message" role="status">시작 버튼을 눌러 입력 장치를 확인하세요.</p>
         <label class="input-level" for="mic-level">입력 크기 <meter id="mic-level" min="0" max="1" value="0">0</meter></label>
-        <p class="note">입력 크기는 소리가 들어오는지 확인하는 표시입니다. 음성 점수는 아래에서 따로 확인하세요. 녹음 파일 저장·재생·서버 전송은 하지 않습니다.</p>
+        <p class="note">입력 크기는 소리가 들어오는지 확인하는 표시입니다. 음성 점수는 아래에서 따로 확인하세요.</p>
       </section>
 
       <section aria-labelledby="device-heading">
@@ -56,6 +56,18 @@
         </dl>
         <p class="note">감지 준비 후 문장을 말하고 잠시 기다려 보세요. 기본 종료 대기는 비음성 약 1.4초분이며, 오디오 길이에는 앞뒤 여유 구간이 포함됩니다.</p>
         <p class="note">오탐은 완료 발화로 세지 않습니다. 발화 수집이 최대 15초에 도달하면 결과를 버리고 입력을 종료합니다. 직접 다시 시작해 주세요.</p>
+      </section>
+
+      <section aria-labelledby="recording-heading">
+        <h2 id="recording-heading">마지막 발화 다시 듣기</h2>
+        <p id="recording-message" role="status">발화가 완료되면 여기서 다시 들을 수 있습니다.</p>
+        <audio id="recording-preview" controls preload="metadata" aria-label="마지막 완료 발화 다시 듣기" hidden></audio>
+        <div class="actions">
+          <a id="recording-download" class="recording-download" download="glance-utterance.wav" hidden>WAV 다운로드</a>
+          <button id="recording-clear" type="button" disabled>녹음 삭제</button>
+        </div>
+        <p class="note">16kHz · mono · PCM16 WAV로 마지막 완료 발화 하나를 보관합니다. 다시 듣기를 시작하면 마이크와 VAD를 멈춥니다. 새 녹음을 시작하면 이전 음성을 지웁니다.</p>
+        <p class="note">음성은 이 페이지 메모리에서만 보관하며 서버로 전송하지 않습니다. 다운로드를 누르면 내 PC에 파일이 저장됩니다.</p>
       </section>
 
       <section aria-labelledby="events-heading">

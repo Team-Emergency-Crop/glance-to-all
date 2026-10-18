@@ -3,13 +3,18 @@ import "./audio-lab.css";
 import { MicrophoneSession } from "./vad/microphone";
 import type { MicrophoneState } from "./vad/microphone";
 import { VadSession } from "./vad/vad";
-import type { VadState } from "./vad/vad";
+import type { SpeechSegment, VadState } from "./vad/vad";
+import { encodeMonoWav, float32ToPcm16 } from "./vad/wav";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const startButton = element<HTMLButtonElement>("mic-start");
 const stopButton = element<HTMLButtonElement>("mic-stop");
 const levelMeter = element<HTMLMeterElement>("mic-level");
 const probabilityMeter = element<HTMLMeterElement>("vad-probability");
+const previewPlayer = element<HTMLAudioElement>("recording-preview");
+const previewDownload = element<HTMLAnchorElement>("recording-download");
+const previewClear = element<HTMLButtonElement>("recording-clear");
+let previewUrl: string | null = null;
 const logLines: string[] = [];
 let generation = 0;
 let segmentCount = 0;
@@ -23,6 +28,42 @@ function log(message: string) {
   logLines.push(`${new Date().toLocaleTimeString("ko-KR")} · ${message}`);
   if (logLines.length > 30) logLines.shift();
   element("audio-events").textContent = logLines.join("\n");
+}
+
+function clearPreview() {
+  previewPlayer.pause();
+  previewPlayer.removeAttribute("src");
+  previewPlayer.load();
+  previewPlayer.hidden = true;
+  previewDownload.removeAttribute("href");
+  previewDownload.hidden = true;
+  previewClear.disabled = true;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  element("recording-message").textContent = "발화가 완료되면 여기서 다시 들을 수 있습니다.";
+}
+
+function showPreview(segment: SpeechSegment) {
+  clearPreview();
+  try {
+    const pcm = float32ToPcm16(segment.audio);
+    const wav = encodeMonoWav(pcm, segment.sampleRate);
+    previewUrl = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+    previewPlayer.src = previewUrl;
+    previewPlayer.hidden = false;
+    previewDownload.href = previewUrl;
+    previewDownload.download = `glance-utterance-${segmentCount}.wav`;
+    previewDownload.hidden = false;
+    previewClear.disabled = false;
+    const seconds = (segment.audio.length / segment.sampleRate).toFixed(2);
+    element("recording-message").textContent = `발화 #${segmentCount} · ${seconds}초 · 다시 듣기로 첫 음절과 말끝을 확인하세요.`;
+    log(`WAV 준비 · ${segment.sampleRate} Hz · mono PCM16 · ${wav.byteLength.toLocaleString("ko-KR")} bytes`);
+  } catch (error) {
+    clearPreview();
+    const message = `WAV 생성 실패: ${error instanceof Error ? error.message : "알 수 없는 오류"}`;
+    element("recording-message").textContent = message;
+    log(message);
+  }
 }
 
 const vadLabels: Record<VadState, string> = {
@@ -40,6 +81,7 @@ const vad = new VadSession({
     element("vad-score").textContent = probability.toFixed(2);
   },
   onSpeechStart() {
+    previewPlayer.pause();
     log("발화 시작 감지");
   },
   onSpeechEnd(segment) {
@@ -48,6 +90,7 @@ const vad = new VadSession({
     element("segment-samples").textContent = segment.audio.length.toLocaleString("ko-KR");
     element("segment-duration").textContent = `${(segment.durationMs / 1000).toFixed(2)}초`;
     log(`발화 완료 #${segmentCount} · ${segment.audio.length} samples · ${segment.sampleRate} Hz · ${segment.durationMs.toFixed(0)} ms`);
+    showPreview(segment);
   },
   onVADMisfire() {
     misfireCount++;
@@ -84,6 +127,7 @@ const microphone = new MicrophoneSession({
 });
 
 async function start() {
+  clearPreview();
   const currentGeneration = ++generation;
   segmentCount = 0;
   misfireCount = 0;
@@ -108,14 +152,39 @@ function stop(message?: string) {
 
 const listeners = new AbortController();
 const options = { signal: listeners.signal };
+previewPlayer.addEventListener("play", () => {
+  if (!previewUrl || previewPlayer.paused || document.visibilityState !== "visible") {
+    previewPlayer.pause();
+    return;
+  }
+  // 자기 녹음 확인용 정책. 실제 답변 재생의 끼어들기 정책과는 별개입니다.
+  stop("자기 녹음을 다시 듣기 위해 마이크 입력을 종료했습니다.");
+  log("녹음 다시 듣기 시작");
+}, options);
+previewPlayer.addEventListener("ended", () => log("녹음 다시 듣기 완료"), options);
+previewPlayer.addEventListener("error", () => {
+  if (!previewUrl || !previewPlayer.error) return;
+  element("recording-message").textContent = "녹음을 재생하지 못했습니다. WAV를 내려받아 확인하거나 다시 녹음하세요.";
+  log("녹음 다시 듣기 실패");
+}, options);
+previewClear.addEventListener("click", () => {
+  clearPreview();
+  log("마지막 녹음 삭제");
+}, options);
 startButton.addEventListener("click", () => {
   if (document.visibilityState === "visible") void start();
 }, options);
 stopButton.addEventListener("click", () => stop(), options);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") stop("탭이 숨겨져 마이크 입력을 종료했습니다. 돌아온 뒤 직접 다시 시작하세요.");
+  if (document.visibilityState === "hidden") {
+    previewPlayer.pause();
+    stop("탭이 숨겨져 마이크 입력을 종료했습니다. 돌아온 뒤 직접 다시 시작하세요.");
+  }
 }, options);
-window.addEventListener("pagehide", () => stop("페이지를 벗어나 마이크 입력을 종료했습니다."), options);
+window.addEventListener("pagehide", () => {
+  clearPreview();
+  stop("페이지를 벗어나 마이크 입력을 종료했습니다.");
+}, options);
 startButton.disabled = false;
 
 if (import.meta.hot) {
@@ -123,6 +192,7 @@ if (import.meta.hot) {
     disposed = true;
     generation++;
     listeners.abort();
+    clearPreview();
     void vad.dispose();
     void microphone.dispose();
   });
