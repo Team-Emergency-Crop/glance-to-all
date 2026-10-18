@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { VadSession } from "../src/vad/vad.ts";
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function input() {
+  const track = { readyState: "live", muted: false };
+  return {
+    stream: { getAudioTracks: () => [track] },
+    audioContext: { state: "running" },
+  };
+}
+
+function engine(start = async () => {}) {
+  return {
+    starts: 0, disposals: 0,
+    async start() { this.starts++; await start(); },
+    async dispose() { this.disposals = 1; },
+  };
+}
+
+function harness(factory) {
+  const states = [];
+  const segments = [];
+  const errors = [];
+  const probabilities = [];
+  let speechStarts = 0;
+  let misfires = 0;
+  const session = new VadSession({
+    onState: (state) => states.push(state),
+    onProbability: (value) => probabilities.push(value),
+    onSpeechStart: () => { speechStarts++; },
+    onSpeechEnd: (segment) => segments.push(segment),
+    onVADMisfire: () => { misfires++; },
+    onError: (message) => errors.push(message),
+    onLog() {},
+  }, factory);
+  return { session, states, segments, errors, probabilities, starts: () => speechStarts, misfires: () => misfires };
+}
+
+test("passes the existing stream/context and delivers 16kHz speech metadata", async () => {
+  const source = input();
+  let options;
+  const detector = engine(async () => {
+    assert.equal(await options.getStream(), source.stream);
+    assert.equal(options.audioContext, source.audioContext);
+  });
+  const env = harness(async (settings) => { options = settings; return detector; });
+  await env.session.start(source);
+  assert.deepEqual(env.states, ["loading", "listening"]);
+  options.onSpeechStart();
+  const audio = new Float32Array(16000);
+  options.onSpeechEnd(audio);
+  assert.equal(env.starts(), 1);
+  assert.equal(env.segments.length, 1);
+  assert.equal(env.segments[0].audio, audio);
+  assert.equal(env.segments[0].sampleRate, 16000);
+  assert.equal(env.segments[0].durationMs, 1000);
+  await env.session.stop();
+  assert.equal(detector.disposals, 1);
+});
+
+test("misfires and stopped partial speech do not produce completed segments", async () => {
+  let options;
+  const env = harness(async (settings) => { options = settings; return engine(); });
+  await env.session.start(input());
+  options.onSpeechStart();
+  options.onVADMisfire();
+  options.onSpeechStart();
+  await env.session.stop();
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.equal(env.misfires(), 1);
+  assert.equal(env.segments.length, 0);
+  assert.equal(env.states.at(-1), "idle");
+});
+
+test("stopping model loading disposes the late engine without starting it", async () => {
+  const loading = deferred();
+  let options;
+  const detector = engine();
+  const env = harness(async (settings) => { options = settings; return loading.promise; });
+  const starting = env.session.start(input());
+  options.onSpeechStart();
+  assert.equal(env.starts(), 0);
+  await env.session.stop();
+  loading.resolve(detector);
+  await starting;
+  assert.equal(detector.starts, 0);
+  assert.equal(detector.disposals, 1);
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.equal(env.segments.length, 0);
+  assert.equal(env.states.at(-1), "idle");
+});
+
+test("a canceled loading result cannot replace a newer detector", async () => {
+  const loading = deferred();
+  const detectors = [engine(), engine()];
+  const settings = [];
+  const env = harness(async (options) => {
+    settings.push(options);
+    return settings.length === 1 ? loading.promise : detectors[1];
+  });
+  const oldStart = env.session.start(input());
+  await env.session.stop();
+  await env.session.start(input());
+  loading.resolve(detectors[0]);
+  await oldStart;
+  settings[0].onSpeechStart();
+  settings[0].onSpeechEnd(new Float32Array(16000));
+  settings[1].onSpeechStart();
+  settings[1].onSpeechEnd(new Float32Array(32000));
+  assert.equal(env.starts(), 1);
+  assert.equal(env.segments.length, 1);
+  assert.equal(env.segments[0].durationMs, 2000);
+  assert.equal(detectors[0].starts, 0);
+  assert.equal(detectors[1].disposals, 0);
+  await env.session.dispose();
+});
+
+test("stopping during audio initialization prevents late state changes", async () => {
+  const initializing = deferred();
+  const detector = engine(() => initializing.promise);
+  const env = harness(async () => detector);
+  const starting = env.session.start(input());
+  await new Promise(setImmediate);
+  await env.session.stop();
+  const stateCount = env.states.length;
+  initializing.resolve();
+  await starting;
+  assert.equal(env.states.length, stateCount);
+  assert.equal(env.states.at(-1), "idle");
+  assert.equal(detector.disposals, 1);
+});
+
+test("late load failure does not overwrite a restarted session", async () => {
+  const loading = deferred();
+  let calls = 0;
+  const env = harness(async () => ++calls === 1 ? loading.promise : engine());
+  const oldStart = env.session.start(input());
+  await env.session.stop();
+  await env.session.start(input());
+  loading.reject(new Error("old load failure"));
+  await oldStart;
+  assert.equal(env.states.at(-1), "listening");
+  assert.equal(env.errors.length, 0);
+  await env.session.dispose();
+});
+
+test("load failures allow an explicit retry and inference failures invalidate callbacks", async () => {
+  let onFailure;
+  let options;
+  let calls = 0;
+  const detector = engine();
+  const env = harness(async (settings, onError) => {
+    if (++calls === 1) throw new Error("model unavailable");
+    options = settings;
+    onFailure = onError;
+    return detector;
+  });
+  await env.session.start(input());
+  assert.equal(env.states.at(-1), "error");
+  await env.session.start(input());
+  assert.equal(env.states.at(-1), "listening");
+  onFailure(new Error("inference failed"));
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.equal(env.states.at(-1), "error");
+  assert.equal(env.errors.length, 2);
+  assert.equal(env.segments.length, 0);
+  await new Promise(setImmediate);
+  assert.equal(detector.disposals, 1);
+});
+
+test("processed audio reaching 15 seconds is discarded exactly once", async () => {
+  let options;
+  const env = harness(async (settings) => { options = settings; return engine(); });
+  await env.session.start(input());
+  const frame = new Float32Array(512);
+  options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  options.onSpeechStart();
+  for (let index = 0; index < 600; index++) options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  options.onSpeechEnd(new Float32Array(240000));
+  assert.equal(env.errors.length, 1);
+  assert.match(env.errors[0], /15초/);
+  assert.equal(env.segments.length, 0);
+  assert.equal(env.states.at(-1), "error");
+  await env.session.dispose();
+});
+
+test("disposing while loading prevents later starts, callbacks and state updates", async () => {
+  const loading = deferred();
+  const detector = engine();
+  let options;
+  const env = harness(async (settings) => { options = settings; return loading.promise; });
+  const starting = env.session.start(input());
+  await env.session.dispose();
+  const count = env.states.length;
+  loading.resolve(detector);
+  await starting;
+  options.onSpeechStart();
+  await env.session.start(input());
+  assert.equal(env.states.length, count);
+  assert.equal(env.starts(), 0);
+  assert.equal(detector.starts, 0);
+  assert.equal(detector.disposals, 1);
+});

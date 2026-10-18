@@ -1,0 +1,11 @@
+#audio-lab nav a { color: #214e41; text-underline-offset: 4px; }
+#audio-lab nav a:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }
+.device-details { margin: 0; }
+.device-details > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding: 12px 0; border-bottom: 1px solid #dce2d8; }
+.device-details dt { color: #526a61; }
+.device-details dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.input-level { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.input-level meter { flex: 1; min-width: 120px; height: 24px; }
+#recording-preview { width: 100%; margin-bottom: 16px; }
+.recording-download { align-self: center; padding: 10px 16px; color: #214e41; text-underline-offset: 4px; }
+.recording-download:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }

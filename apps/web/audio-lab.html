@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Glance-To-All 오디오 실험실</title>
+  </head>
+  <body>
+    <main id="audio-lab">
+      <nav aria-label="개발 화면 이동">
+        <a href="/">← 개발 연결 확인</a>
+      </nav>
+      <p class="eyebrow">GLANCE-TO-ALL · AUDIO LAB</p>
+      <h1>오디오 실험실</h1>
+      <p>마이크 입력부터 발화 감지와 녹음 재생까지, 단계별로 확인하는 개발용 화면입니다.</p>
+
+      <section aria-labelledby="microphone-heading">
+        <h2 id="microphone-heading">마이크</h2>
+        <div class="status">
+          <span>입력 상태</span>
+          <strong id="mic-status" role="status">미연결</strong>
+        </div>
+        <div class="actions">
+          <button id="mic-start" type="button" disabled aria-describedby="mic-help">마이크 시작</button>
+          <button id="mic-stop" type="button" disabled aria-describedby="mic-help">마이크 종료</button>
+        </div>
+        <p id="mic-help" class="note">시작을 누르면 기본 마이크를 연결하고 VAD를 준비합니다. 종료하거나 탭을 숨기면 입력과 감지를 중단합니다.</p>
+        <p id="mic-message" role="status">시작 버튼을 눌러 입력 장치를 확인하세요.</p>
+        <label class="input-level" for="mic-level">입력 크기 <meter id="mic-level" min="0" max="1" value="0">0</meter></label>
+        <p class="note">입력 크기는 소리가 들어오는지 확인하는 표시입니다. 음성 점수는 아래에서 따로 확인하세요.</p>
+      </section>
+
+      <section aria-labelledby="device-heading">
+        <h2 id="device-heading">입력 장치 정보</h2>
+        <dl class="device-details">
+          <div><dt>입력 장치</dt><dd id="mic-device">확인 전</dd></div>
+          <div><dt>입력 샘플레이트</dt><dd id="mic-sample-rate">확인 전</dd></div>
+          <div><dt>입력 채널 수</dt><dd id="mic-channel-count">확인 전</dd></div>
+          <div><dt>AudioContext 샘플레이트</dt><dd id="context-sample-rate">확인 전</dd></div>
+        </dl>
+        <p class="note">장치명과 입력 크기로 의도한 마이크인지 확인하세요. 이어폰을 연결해도 내장 마이크가 선택될 수 있습니다. 브라우저가 제공하지 않는 장치 값은 미확인으로 표시합니다.</p>
+      </section>
+
+      <section aria-labelledby="vad-heading">
+        <h2 id="vad-heading">음성 감지 · VAD</h2>
+        <div class="status"><span>감지 상태</span><strong id="vad-status">미연결</strong></div>
+        <p id="vad-message" role="status">마이크 시작을 누르면 모델을 준비합니다.</p>
+        <label class="input-level" for="vad-probability">음성 점수 <meter id="vad-probability" min="0" max="1" value="0">0</meter><span id="vad-score">0.00</span></label>
+        <dl class="device-details">
+          <div><dt>이번 실행의 완료 발화 수</dt><dd id="segment-count">0</dd></div>
+          <div><dt>이번 실행의 오탐 수</dt><dd id="misfire-count">0</dd></div>
+          <div><dt>마지막 완료 발화의 샘플 수</dt><dd id="segment-samples">수집 전</dd></div>
+          <div><dt>마지막 완료 오디오 길이</dt><dd id="segment-duration">수집 전</dd></div>
+          <div><dt>발화 결과 포맷</dt><dd>16,000 Hz · Float32Array</dd></div>
+        </dl>
+        <p class="note">감지 준비 후 문장을 말하고 잠시 기다려 보세요. 기본 종료 대기는 비음성 약 1.4초분이며, 오디오 길이에는 앞뒤 여유 구간이 포함됩니다.</p>
+        <p class="note">오탐은 완료 발화로 세지 않습니다. 발화 수집이 최대 15초에 도달하면 결과를 버리고 입력을 종료합니다. 직접 다시 시작해 주세요.</p>
+      </section>
+
+      <section aria-labelledby="recording-heading">
+        <h2 id="recording-heading">마지막 발화 다시 듣기</h2>
+        <p id="recording-message" role="status">발화가 완료되면 여기서 다시 들을 수 있습니다.</p>
+        <audio id="recording-preview" controls preload="metadata" aria-label="마지막 완료 발화 다시 듣기" hidden></audio>
+        <div class="actions">
+          <a id="recording-download" class="recording-download" download="glance-utterance.wav" hidden>WAV 다운로드</a>
+          <button id="recording-clear" type="button" disabled>녹음 삭제</button>
+        </div>
+        <p class="note">16kHz · mono · PCM16 WAV로 마지막 완료 발화 하나를 보관합니다. 다시 듣기를 시작하면 마이크와 VAD를 멈춥니다. 새 녹음을 시작하면 이전 음성을 지웁니다.</p>
+        <p class="note">음성은 이 페이지 메모리에서만 보관하며 서버로 전송하지 않습니다. 다운로드를 누르면 내 PC에 파일이 저장됩니다.</p>
+      </section>
+
+      <section aria-labelledby="events-heading">
+        <h2 id="events-heading">오디오 이벤트</h2>
+        <pre id="audio-events" role="log" aria-label="오디오 이벤트 기록">아직 오디오 동작을 실행하지 않았습니다.</pre>
+      </section>
+    </main>
+    <script type="module" src="/src/audio-lab.ts"></script>
+  </body>
+</html>
