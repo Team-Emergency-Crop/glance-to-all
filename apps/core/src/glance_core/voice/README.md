@@ -6,6 +6,7 @@
 로컬 HTTP 모의 응답 검증에 더해, 한국어 질문의 단발 STT 전사 반환과 짧은 한국어 문장의 TTS 실호출·WAV 생성·사용자 기본 청취를 확인했습니다.
 TTS 음질·지연의 정량 평가와 STT의 정량 정확도·첫음절/말끝·지연은 추가 검증이 필요합니다.
 Web 전송, RAG, 턴 관리, 입력/출력 스트리밍은 아직 연결하지 않았습니다.
+텍스트 스트리밍을 구절로 묶는 `PhraseSplitter`·`iter_phrases`를 추가했으며, TTS·재생 연결은 다음 단계입니다.
 
 ## 키와 환경 설정
 
@@ -95,7 +96,48 @@ uv run --project apps/core --locked python -m unittest discover -s apps/core/tes
 사용자 실행으로 확인한 STT 단발 반환은 제한된 기능 확인이며 정확도 측정 결과는 아닙니다.
 STT 내용·첫음절/말끝, TTS 청취 품질과 지연은 별도로 측정합니다.
 
-다음 단계는 단발 호출 검증 후 STT 입력 스트리밍, RAG `text_delta`→구절 버퍼→TTS 출력 스트리밍입니다.
+## 텍스트 구절화 · 스트리밍 첫 단계
+
+`iter_phrases(deltas, settings)`는 Core가 전달할 비동기 문자열 iterator를 받아 TTS용 구절을 순서대로 반환합니다.
+실제 RAG 연결 없이도 고정된 텍스트 조각으로 확인할 수 있으며, 이 함수 자체는 API나 TTS를 호출하지 않습니다.
+`PhraseSplitter.feed()`·`flush()`는 시간 처리 없는 구절 분할 규칙만 따로 확인할 때 사용합니다.
+
+| 설정 | 초기값 | 처리 |
+| --- | --- | --- |
+| `min_chars` | 20자 | 이 길이 이상인 문장부호 경계에서 구절 확정 |
+| `max_chars` | 120자 | 길이 상한. 공백·쉼표 등을 우선하고, 없으면 상한에서 분할 |
+| `max_wait_seconds` | 0.8초 | 미확정 텍스트의 대기 기한. 만료하면 짧은 구절도 확정 |
+
+이 값은 최적화 전 실험값입니다. 길이는 Python 문자열 문자 수 기준이며, 현재 TTS 입력 상한에 맞춰 최대 1,000자까지 설정합니다.
+구절 앞뒤 공백은 제거합니다. 소수점·연속 문장부호·닫는 따옴표를 확인하기 위해 문장 끝에서는 다음 조각을 기다릴 수 있습니다.
+대기 기한은 새 조각마다 연장하지 않습니다. 기한이 지나도 진행 중인 입력 읽기는 유지하며,
+소비자 대기나 이벤트 루프 지연까지 포함한 실제 출력 시간의 상한을 보장하지는 않습니다.
+
+정상 종료는 남은 텍스트를 확정하고, 입력 오류·취소는 미완성 잔여 텍스트를 버리고 전달합니다.
+입력 읽기는 한 번에 하나이며 종료 시 진행 중인 읽기와 입력 iterator를 정리합니다.
+중간에 반복을 끝내는 소비자는 `aclosing`으로 닫아야 합니다. 이 iterator를 다른 소비자와 동시에 공유하지 않습니다.
+
+```python
+import asyncio
+from contextlib import aclosing
+from glance_core.voice import PhraseSettings, iter_phrases
+
+async def sample_deltas():
+    for delta in ["첫 번째 해설", " 문장입니다. ", "두 번째 설명입니다."]:
+        yield delta
+
+async def main():
+    settings = PhraseSettings(min_chars=8)
+    async with aclosing(iter_phrases(sample_deltas(), settings)) as phrases:
+        async for phrase in phrases:
+            print(phrase)
+
+asyncio.run(main())
+```
+
+구절화 검증은 `tests/test_phrases.py`에 있으며 위 unittest 명령에 함께 포함됩니다.
+다음 단계는 구절 생산자와 TTS 소비자를 유한 큐로 연결하고, 이후 실제 오디오 스트리밍·Web 재생·Core 취소를 통합하는 것입니다.
+발화 중 STT 입력 스트리밍도 후속 작업입니다.
 P-C·큐 상한·턴 취소 검토안은 [오디오 설계 초안](../../../../../docs/audio-api.md#8-후속-구현-메모-p-c와-스트림-연결)을 참고합니다.
 
 공식 문서: [API 키](https://ai.google.dev/gemini-api/docs/api-key),
