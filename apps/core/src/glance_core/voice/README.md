@@ -1,6 +1,106 @@
-# Voice 담당 연결 위치
+# Voice · Gemini 단발 STT/TTS 실험
 
-상용 STT·스트리밍 TTS Adapter를 이 모듈에 구현합니다. 별도 FastAPI 서버를 만들지 않습니다.
-Web VAD의 발화 음성을 받아 STT하고, Core가 만든 문장·구절을 받아 오디오 스트림을 반환합니다.
-취소·timeout·오디오 포맷·실제 재생 완료를 구분하고 API 키와 SDK는 구현 PR에서 추가합니다.
-현재 음성 SDK·VAD·음성 처리 코드는 설치·구현하지 않았습니다.
+`google-genai` SDK를 사용하는 Core 내부 비동기 어댑터입니다. 별도 음성 서버는 만들지 않습니다.
+현재 MVP의 지원 범위는 한국어 질문과 한국어 해설입니다.
+짧은 PCM16 mono WAV를 전사하고, 낭독 텍스트를 완성 WAV로 합성하는 경로를 준비했습니다.
+로컬 HTTP 모의 응답 검증에 더해, 한국어 질문의 단발 STT 전사 반환과 짧은 한국어 문장의 TTS 실호출·WAV 생성·사용자 기본 청취를 확인했습니다.
+TTS 음질·지연의 정량 평가와 STT의 정량 정확도·첫음절/말끝·지연은 추가 검증이 필요합니다.
+Web 전송, RAG, 턴 관리, 입력/출력 스트리밍은 아직 연결하지 않았습니다.
+
+## 키와 환경 설정
+
+Google AI Studio에서 Gemini API 프로젝트와 키 하나를 준비합니다. STT/TTS 전용 키를 따로 만들 필요는 없습니다.
+무료 티어 여부와 모델별 실제 quota는 AI Studio에서 확인하세요. 모델명이 무료 사용을 강제하지는 않습니다.
+자동 공급자 전환·재시도는 하지 않으며, 한도 오류는 `RATE_LIMIT`으로 반환합니다.
+
+실제 값은 Git에서 제외되는 `apps/core/.env`에 작성합니다. `.env.example`은 설정 이름 참고용입니다.
+
+```dotenv
+GEMINI_API_KEY=발급한_키를_로컬에만_작성
+GEMINI_STT_MODEL=gemini-3.5-transcribe
+GEMINI_STT_LANGUAGE=ko-KR
+GEMINI_TTS_MODEL=gemini-3.8-flash-lite-tts
+GEMINI_TTS_VOICE=Kore
+VOICE_TIMEOUT_SECONDS=30
+```
+
+저장소는 `.env`를 자동으로 읽지 않습니다. 아래 명령은 **프로젝트 루트 PowerShell**에서
+`--env-file`로 이 파일을 명시적으로 읽습니다. `GEMINI_API_KEY`를 직접 사용하며
+다른 용도의 `GOOGLE_API_KEY`나 Vertex AI 설정으로 자동 전환하지 않습니다.
+
+`GEMINI_STT_LANGUAGE=ko-KR`은 요청의 `transcription_config.language_codes`에 넣는 한국어 입력 힌트입니다.
+비우거나 생략하면 자동 언어 감지로 요청합니다. 이는 결과의 감지 언어를 강제로 채우는 설정이 아니므로,
+현재 `TranscriptResult.language`는 계속 null입니다. 설정 변경은 다음 CLI 실행부터 적용됩니다.
+
+```powershell
+uv sync --directory apps/core --locked
+uv run --project apps/core --env-file apps/core/.env --locked python -m glance_core.voice check
+```
+
+`check`는 SDK 버전·키 설정 여부·입력 언어 힌트만 표시하며 키 값이나 실제 호출 결과를 출력하지 않습니다.
+STT/TTS 명령을 명시적으로 실행할 때만 음성/텍스트를 Gemini에 전송합니다.
+
+## 단발 API 확인
+
+Web 오디오 실험실에서 다운로드한 WAV를 `.runtime/utterance.wav`에 두고 실행합니다.
+STT는 PCM16 mono, 여유 구간을 포함한 최대 15초 입력을 받습니다. 입력 레이트는 파일 헤더에서 읽고
+리샘플링하지 않습니다. 짧은 WAV를 요청 본문에 담으며 별도 Files API 업로드 객체는 만들지 않습니다.
+
+```powershell
+uv run --project apps/core --env-file apps/core/.env --locked python -m glance_core.voice stt .runtime/utterance.wav
+uv run --project apps/core --env-file apps/core/.env --locked python -m glance_core.voice tts --text "이 유물은 어떤 재료로 만들었나요?" --output .runtime/tts.wav
+```
+
+STT는 전사 텍스트를 출력합니다. 비어 있는 전사는 빈 문자열로 유지하며 Core에서 후속 RAG 호출을 막아야 합니다.
+언어와 confidence는 추정해서 만들지 않습니다. TTS는 실제 WAV 헤더에서 레이트·채널·길이를 확인해 반환하고,
+출력 파일은 기존 파일과 다른 경로로 저장합니다. 생성 후 직접 들어 품질을 확인하세요.
+
+## Core에서 호출할 경계
+
+| 호출 | 입력 → 반환 |
+| --- | --- |
+| `AudioPayload.from_wav(wav_bytes)` | PCM16 mono WAV → 검증한 raw PCM·레이트·샘플 수 |
+| `await GeminiVoice.transcribe(audio)` | `AudioPayload` → `TranscriptResult(text, language, provider_interaction_id)` |
+| `await GeminiVoice.synthesize(text)` | 1~1,000자 낭독 텍스트 → `AudioFileResult` |
+| `await GeminiVoice.aclose()` | SDK 연결 정리. `async with` 종료 시에도 실행 |
+
+`AudioFileResult`는 bytes와 `mime_type/container/encoding/sample_rate_hz/channels/sample_count/duration_ms`를 제공합니다.
+공급자 interaction ID는 Core의 `turn_id`와 다른 값입니다. Core가 바깥에서 세션·턴·문맥과 반환값을 연결합니다.
+
+```python
+from glance_core.voice import AudioPayload, GeminiVoice, VoiceSettings
+
+async def transcribe_wav(wav_bytes: bytes):
+    audio = AudioPayload.from_wav(wav_bytes)
+    async with GeminiVoice(VoiceSettings.from_env()) as voice:
+        return await voice.transcribe(audio)
+```
+
+`VoiceError`의 `code/stage/message/retryable`을 Core의 오류 이벤트로 변환할 수 있습니다.
+시간 초과·권한·모델 접근·호출 한도·포맷 오류를 구분하며 공급자 오류 원문은 공개하지 않습니다.
+task 취소는 `CancelledError`로 전달합니다. Core는 취소 후 늦게 온 결과도 턴·문맥으로 검사해야 합니다.
+Interactions는 `store=False`로 요청합니다. 이는 Google의 다른 데이터 처리 정책 전체를 끈다는 의미는 아닙니다.
+
+SDK 2.31의 Interactions 경로는 `attempts=1`에도 재시도 1회를 설정하므로 이 경로의 retry 전략도 명시적으로 끕니다.
+SDK를 바꿀 때 HTTP 429/503 응답에 요청이 한 번만 발생하는 회귀 검사를 유지하세요.
+
+## 키 없이 검증
+
+```powershell
+uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -v
+```
+
+실제 SDK의 직렬화와 `httpx.MockTransport`를 사용합니다. WAV 포맷/길이, 전사·출력 메타데이터,
+오류·시간 초과·취소·중복 재시도 방지를 검사하며 실제 외부 API에는 연결하지 않습니다.
+사용자 실행으로 확인한 STT 단발 반환은 제한된 기능 확인이며 정확도 측정 결과는 아닙니다.
+STT 내용·첫음절/말끝, TTS 청취 품질과 지연은 별도로 측정합니다.
+
+다음 단계는 단발 호출 검증 후 STT 입력 스트리밍, RAG `text_delta`→구절 버퍼→TTS 출력 스트리밍입니다.
+P-C·큐 상한·턴 취소 검토안은 [오디오 설계 초안](../../../../../docs/audio-api.md#8-후속-구현-메모-p-c와-스트림-연결)을 참고합니다.
+
+공식 문서: [API 키](https://ai.google.dev/gemini-api/docs/api-key),
+[전사](https://ai.google.dev/gemini-api/docs/transcribe),
+[인라인 음성](https://ai.google.dev/gemini-api/docs/audio#pass-audio-data-inline),
+[TTS](https://ai.google.dev/gemini-api/docs/speech-generation),
+[요금](https://ai.google.dev/gemini-api/docs/pricing),
+[호출 한도](https://ai.google.dev/gemini-api/docs/rate-limits).
