@@ -91,8 +91,16 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
         self.started = asyncio.Event()
 
         async def handle(request):
-            self.requests.append(json.loads(request.content))
+            body = json.loads(request.content)
+            self.requests.append(body)
             self.started.set()
+            # 실제 TTS API에서 확인한 요청 옵션 거부를 모의 서버에도 반영한다.
+            if "delivery" in body.get("response_format", {}):
+                return httpx.Response(400, json={"error": {
+                    "code": 400,
+                    "status": "INVALID_ARGUMENT",
+                    "message": "Audio delivery mode is not supported.",
+                }})
             if self.transport_error is not None:
                 raise self.transport_error
             if self.delay is not None:

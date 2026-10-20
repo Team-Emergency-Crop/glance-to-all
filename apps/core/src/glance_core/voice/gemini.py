@@ -105,7 +105,8 @@ class GeminiVoice:
             "tts",
             model=self.settings.tts_model,
             input=[{"type": "user_input", "content": [{"type": "text", "text": text}]}],
-            response_format={"type": "audio", "mime_type": "audio/wav", "delivery": "inline"},
+            # delivery 옵션은 실제 TTS API에서 HTTP 400으로 거부하므로 생략한다.
+            response_format={"type": "audio", "mime_type": "audio/wav"},
             generation_config={"speech_config": [{"voice": self.settings.tts_voice}]},
         )
         audio = result.output_audio
