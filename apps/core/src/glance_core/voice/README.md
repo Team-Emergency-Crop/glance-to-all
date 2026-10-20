@@ -1,12 +1,12 @@
-# Voice · Gemini 단발 STT/TTS 실험
+# Voice · STT/TTS와 구절 파이프라인
 
 `google-genai` SDK를 사용하는 Core 내부 비동기 어댑터입니다. 별도 음성 서버는 만들지 않습니다.
 현재 MVP의 지원 범위는 한국어 질문과 한국어 해설입니다.
 짧은 PCM16 mono WAV를 전사하고, 낭독 텍스트를 완성 WAV로 합성하는 경로를 준비했습니다.
 로컬 HTTP 모의 응답 검증에 더해, 한국어 질문의 단발 STT 전사 반환과 짧은 한국어 문장의 TTS 실호출·WAV 생성·사용자 기본 청취를 확인했습니다.
 TTS 음질·지연의 정량 평가와 STT의 정량 정확도·첫음절/말끝·지연은 추가 검증이 필요합니다.
-Web 전송, RAG, 턴 관리, 입력/출력 스트리밍은 아직 연결하지 않았습니다.
-텍스트 스트리밍을 구절로 묶는 `PhraseSplitter`·`iter_phrases`를 추가했으며, TTS·재생 연결은 다음 단계입니다.
+텍스트 스트림을 구절로 묶는 `PhraseSplitter`·`iter_phrases`와 구절 생산자·TTS 소비자를 연결하는 `iter_speech`를 제공합니다.
+파이프라인은 모의 TTS로 검증했습니다. 실제 RAG·Web 전송·재생·턴 관리와 공급자 오디오 청크 스트리밍은 아직 연결하지 않았습니다.
 
 ## 키와 환경 설정
 
@@ -63,6 +63,7 @@ STT는 전사 텍스트를 출력합니다. 비어 있는 전사는 빈 문자�
 | `AudioPayload.from_wav(wav_bytes)` | PCM16 mono WAV → 검증한 raw PCM·레이트·샘플 수 |
 | `await GeminiVoice.transcribe(audio)` | `AudioPayload` → `TranscriptResult(text, language, provider_interaction_id)` |
 | `await GeminiVoice.synthesize(text)` | 1~1,000자 낭독 텍스트 → `AudioFileResult` |
+| `iter_speech(deltas, voice.synthesize, settings, queue_size=2)` | 비동기 텍스트 조각 → 순서대로 합성한 `SynthesizedPhrase` iterator |
 | `await GeminiVoice.aclose()` | SDK 연결 정리. `async with` 종료 시에도 실행 |
 
 `AudioFileResult`는 bytes와 `mime_type/container/encoding/sample_rate_hz/channels/sample_count/duration_ms`를 제공합니다.
@@ -93,6 +94,7 @@ uv run --project apps/core --locked python -m unittest discover -s apps/core/tes
 
 실제 SDK의 직렬화와 `httpx.MockTransport`를 사용합니다. WAV 포맷/길이, 전사·출력 메타데이터,
 오류·시간 초과·취소·중복 재시도 방지를 검사하며 실제 외부 API에는 연결하지 않습니다.
+구절화와 생산자·소비자 검증도 이 명령에 포함됩니다. 파이프라인 테스트는 모의 합성 함수를 주입해 작업 중첩·큐 상한·순서·종료 처리를 확인합니다.
 사용자 실행으로 확인한 STT 단발 반환은 제한된 기능 확인이며 정확도 측정 결과는 아닙니다.
 STT 내용·첫음절/말끝, TTS 청취 품질과 지연은 별도로 측정합니다.
 
@@ -136,8 +138,52 @@ asyncio.run(main())
 ```
 
 구절화 검증은 `tests/test_phrases.py`에 있으며 위 unittest 명령에 함께 포함됩니다.
-다음 단계는 구절 생산자와 TTS 소비자를 유한 큐로 연결하고, 이후 실제 오디오 스트리밍·Web 재생·Core 취소를 통합하는 것입니다.
-발화 중 STT 입력 스트리밍도 후속 작업입니다.
+
+## 구절 생산자·TTS 소비자
+
+`iter_speech`는 `pipeline.py`에서 구절 생산자를 별도 비동기 task로 실행합니다.
+생산자는 입력을 읽고 `iter_phrases`로 확정한 구절을 큐에 넣습니다. 소비자는 큐에서 하나씩 꺼내 합성합니다.
+한 구절의 TTS 응답을 기다리는 동안 생산자는 다음 텍스트를 읽고 구절화할 수 있습니다.
+
+```mermaid
+flowchart LR
+    Input["텍스트 delta"] --> Producer["생산자 · iter_phrases"]
+    Producer --> Queue["대기 구절 큐 · 기본 2개"]
+    Queue --> TTS["소비자 · 단발 TTS 하나씩"]
+    TTS --> Output["구절별 완성 WAV 반환"]
+```
+
+`queue_size`는 1 이상의 정수이며, 기본값 2는 대기 구절 수의 상한입니다. 큐가 차면 생산자가 삽입을 기다립니다.
+합성 중 구절, 삽입 대기 중 구절, 생산자 내부의 현재 delta·구절 목록·미완성 텍스트와 공급자 버퍼는 이 상한에 포함되지 않습니다.
+완성 오디오를 쌓는 별도 큐는 두지 않으며, 호출부가 다음 결과를 요청해야 다음 구절의 합성을 시작합니다.
+
+각 결과는 `SynthesizedPhrase(index, text, audio)`이며, `audio`는 기존 `AudioFileResult`와 같은 완성 WAV입니다.
+`index`는 iterator마다 0부터 시작하는 구절 번호입니다. WebSocket 청크 번호나 Core의 턴 ID와 연결하는 일은 통합 단계에서 정합니다.
+현재 방식은 구절별 단발 합성을 이어 주는 것으로, 한 번의 TTS 요청에서 생성 중인 오디오 청크를 받는 기능은 아닙니다.
+
+정상 입력 종료는 마지막 짧은 구절과 큐의 구절까지 순서대로 합성합니다.
+입력 오류·TTS 오류·취소를 관찰하면 남은 구절을 버리고 진행 중 입력 읽기·합성을 정리한 뒤 오류를 전달합니다.
+중간에 반복을 끝낼 때도 `aclosing`으로 닫아야 합니다. 주입한 TTS 클라이언트의 종료는 호출부가 관리합니다.
+
+아래는 실제 TTS를 사용하는 호출부 예시입니다. `consume_audio`에는 Core가 제공하는 전송 또는 저장 함수를 넘깁니다.
+실제 RAG 입력과 Web 전송 연결은 별도 작업이며, 이 예시를 이번 검증에서 실제 API로 실행하지는 않았습니다.
+
+```python
+from contextlib import aclosing
+from glance_core.voice import GeminiVoice, PhraseSettings, VoiceSettings, iter_speech
+
+async def generate_answer_audio(deltas, consume_audio):
+    async with GeminiVoice(VoiceSettings.from_env()) as voice:
+        stream = iter_speech(deltas, voice.synthesize, PhraseSettings(), queue_size=2)
+        async with aclosing(stream) as speech:
+            async for result in speech:
+                await consume_audio(result)
+```
+
+작업 중첩·유한 큐·오류·취소 검증은 `tests/test_pipeline.py`에 있습니다.
+모의 TTS 검증은 실제 API의 속도 개선이나 브라우저 재생 지연을 측정한 결과가 아닙니다.
+다음 단계는 고정 텍스트 조각으로 실제 TTS를 연결해 구절별 음성을 확인하고, 이후 Web 재생·Core 턴 취소를 통합하는 것입니다.
+공급자 오디오 청크 수신과 발화 중 STT 입력 스트리밍도 후속 작업입니다.
 P-C·큐 상한·턴 취소 검토안은 [오디오 설계 초안](../../../../../docs/audio-api.md#8-후속-구현-메모-p-c와-스트림-연결)을 참고합니다.
 
 공식 문서: [API 키](https://ai.google.dev/gemini-api/docs/api-key),
