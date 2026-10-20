@@ -6,7 +6,8 @@
 로컬 HTTP 모의 응답 검증에 더해, 한국어 질문의 단발 STT 전사 반환과 짧은 한국어 문장의 TTS 실호출·WAV 생성·사용자 기본 청취를 확인했습니다.
 TTS 음질·지연의 정량 평가와 STT의 정량 정확도·첫음절/말끝·지연은 추가 검증이 필요합니다.
 텍스트 스트림을 구절로 묶는 `PhraseSplitter`·`iter_phrases`와 구절 생산자·TTS 소비자를 연결하는 `iter_speech`를 제공합니다.
-파이프라인은 모의 TTS로 검증했습니다. 실제 RAG·Web 전송·재생·턴 관리와 공급자 오디오 청크 스트리밍은 아직 연결하지 않았습니다.
+파이프라인은 모의 TTS로 검증했고, 고정 한국어 텍스트의 실제 구절별 TTS 호출·WAV 생성·사용자 청취도 확인했습니다.
+실제 RAG·Web 전송·재생·턴 관리와 공급자 오디오 청크 스트리밍은 아직 연결하지 않았습니다.
 
 ## 키와 환경 설정
 
@@ -166,7 +167,7 @@ flowchart LR
 중간에 반복을 끝낼 때도 `aclosing`으로 닫아야 합니다. 주입한 TTS 클라이언트의 종료는 호출부가 관리합니다.
 
 아래는 실제 TTS를 사용하는 호출부 예시입니다. `consume_audio`에는 Core가 제공하는 전송 또는 저장 함수를 넘깁니다.
-실제 RAG 입력과 Web 전송 연결은 별도 작업이며, 이 예시를 이번 검증에서 실제 API로 실행하지는 않았습니다.
+고정 텍스트로 이 호출 경계의 구절별 음성 생성을 확인했으며, 실제 RAG 입력과 Web 전송 연결은 별도 작업입니다.
 
 ```python
 from contextlib import aclosing
@@ -182,9 +183,9 @@ async def generate_answer_audio(deltas, consume_audio):
 
 작업 중첩·유한 큐·오류·취소 검증은 `tests/test_pipeline.py`에 있습니다.
 모의 TTS 검증은 실제 API의 속도 개선이나 브라우저 재생 지연을 측정한 결과가 아닙니다.
-다음 단계는 고정 텍스트 조각으로 실제 TTS를 연결해 구절별 음성을 확인하고, 이후 Web 재생·Core 턴 취소를 통합하는 것입니다.
+브라우저 오디오 실험실에 로컬 WAV의 순차 재생·중단·큐 비우기를 구현했습니다. 다음 단계는 Core 음성 전송과 턴 취소를 연결하는 것입니다.
 공급자 오디오 청크 수신과 발화 중 STT 입력 스트리밍도 후속 작업입니다.
-P-C·큐 상한·턴 취소 검토안은 [오디오 설계 초안](../../../../../docs/audio-api.md#8-후속-구현-메모-p-c와-스트림-연결)을 참고합니다.
+Core의 세션·턴·취소 책임은 [아키텍처](../../../../../docs/architecture.md)를 참고합니다.
 
 공식 문서: [API 키](https://ai.google.dev/gemini-api/docs/api-key),
 [전사](https://ai.google.dev/gemini-api/docs/transcribe),
