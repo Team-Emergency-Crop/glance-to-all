@@ -1,5 +1,6 @@
 import json
 from contextlib import asynccontextmanager
+from itertools import count
 from uuid import uuid4
 
 import grpc
@@ -7,7 +8,15 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from google.protobuf.json_format import MessageToDict
 from pydantic import ValidationError
 
-from glance_core.api.events import PingEvent
+from glance_core.api.events import (
+    MAX_SPEECH_BYTES,
+    ErrorPayload,
+    PingEvent,
+    SpeechEndEvent,
+    SpeechStartEvent,
+    build_server_event,
+    client_event_adapter,
+)
 from glance_core.clients.vision import VisionClient
 from glance_core.config import Settings
 from glance_core.orchestration.sessions import SessionStore
@@ -94,25 +103,77 @@ async def session_socket(websocket: WebSocket):
     await websocket.accept()
     store = websocket.app.state.sessions
     session = store.create()
+    # TODO(sessions.py): seq와 열린 발화 상태를 Session/voice_turn으로 옮긴다.
+    seq = count()
+    utterance_open = False
+    pcm: bytes | None = None
+
+    async def emit_error(code: str, message: str) -> None:
+        # TODO(voice_turn): 턴이 생기면 turn_id를 채운다.
+        event = build_server_event(
+            session.session_id, next(seq), ErrorPayload(code=code, message=message)
+        )
+        await websocket.send_json(event)
+
     try:
         await websocket.send_json(
             {"type": "session.created", "session_id": session.session_id, "mode": "scaffold"}
         )
         while True:
-            raw = await websocket.receive_text()
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                break
+            data = message.get("bytes")
+            if data is not None:
+                if not utterance_open:
+                    await emit_error("NO_ACTIVE_UTTERANCE", "speech_start 없이 오디오를 보냈습니다.")
+                elif pcm is not None:
+                    utterance_open, pcm = False, None
+                    await emit_error("AUDIO_DUPLICATE", "한 발화에 오디오를 두 번 보냈습니다.")
+                elif len(data) > MAX_SPEECH_BYTES:
+                    utterance_open = False
+                    await emit_error("AUDIO_TOO_LONG", "음성은 최대 15초입니다.")
+                elif len(data) % 2:
+                    utterance_open = False
+                    await emit_error("AUDIO_FORMAT_MISMATCH", "PCM16 오디오 길이가 홀수입니다.")
+                else:
+                    pcm = data
+                continue
+            raw = message.get("text") or ""
             if len(raw.encode("utf-8")) > MAX_EVENT_BYTES:
                 await websocket.close(code=1009)
                 return
             try:
-                event = PingEvent.model_validate_json(raw)
+                event = client_event_adapter.validate_json(raw)
             except (ValidationError, ValueError, json.JSONDecodeError):
                 await websocket.send_json(
-                    {"type": "error", "code": "UNSUPPORTED_EVENT", "message": "현재 ping만 구현되어 있습니다."}
+                    {
+                        "type": "error",
+                        "code": "UNSUPPORTED_EVENT",
+                        "message": "현재 ping, speech_start, speech_end만 구현되어 있습니다.",
+                    }
                 )
                 continue
-            await websocket.send_json(
-                {"type": "pong", "session_id": session.session_id, "request_id": event.request_id}
-            )
+            if isinstance(event, PingEvent):
+                await websocket.send_json(
+                    {"type": "pong", "session_id": session.session_id, "request_id": event.request_id}
+                )
+            elif isinstance(event, SpeechStartEvent):
+                # TODO(voice_turn): turn_id(uuid4) 발급, 이전 턴이 있으면 turn_cancel(barge_in).
+                utterance_open, pcm = True, None
+            elif isinstance(event, SpeechEndEvent):
+                if not utterance_open:
+                    await emit_error("NO_ACTIVE_UTTERANCE", "speech_start 없이 speech_end를 보냈습니다.")
+                    continue
+                received, utterance_open, pcm = pcm, False, None
+                if received is None or len(received) != event.byte_length:
+                    await emit_error(
+                        "AUDIO_LENGTH_MISMATCH",
+                        f"byte_length {event.byte_length}와 받은 오디오 "
+                        f"{0 if received is None else len(received)}바이트가 다릅니다.",
+                    )
+                    continue
+                # TODO(STT): voice.transcribe(AudioPayload(received, 16000)) 후 turn_start/transcript.
     except WebSocketDisconnect:
         pass
     finally:
