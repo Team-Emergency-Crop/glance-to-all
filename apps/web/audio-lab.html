@@ -13,7 +13,28 @@
       </nav>
       <p class="eyebrow">GLANCE-TO-ALL · AUDIO LAB</p>
       <h1>오디오 실험실</h1>
-      <p>마이크 입력부터 발화 감지와 녹음 재생까지, 단계별로 확인하는 개발용 화면입니다.</p>
+      <p>마이크 입력, 발화 감지, 녹음 다시 듣기와 구절별 음성 재생을 확인하는 개발용 화면입니다.</p>
+
+      <section aria-labelledby="playback-heading">
+        <h2 id="playback-heading">구절별 WAV 순서대로 듣기</h2>
+        <p>생성한 <code>001.wav</code>, <code>002.wav</code>, <code>003.wav</code>를 함께 선택하세요. 파일명 순서로 담고 앞 음성이 끝나면 다음 음성을 재생합니다.</p>
+        <label class="playback-file-label" for="playback-files">WAV 파일 선택 · 여러 개 선택 가능</label>
+        <input id="playback-files" type="file" accept=".wav,audio/wav,audio/x-wav" multiple aria-describedby="playback-help" />
+        <div class="status playback-status"><span>재생 상태</span><strong id="playback-status" role="status">대기</strong></div>
+        <div class="actions">
+          <button id="playback-start" type="button" disabled>순서대로 재생</button>
+          <button id="playback-stop" type="button" disabled>중단 · 큐 비우기</button>
+        </div>
+        <p id="playback-message" role="status">WAV 파일을 선택하면 재생할 목록이 나타납니다.</p>
+        <dl class="device-details">
+          <div><dt>현재 음성</dt><dd id="playback-current">없음</dd></div>
+          <div><dt>다음에 재생할 음성 수</dt><dd id="playback-pending">0</dd></div>
+          <div><dt>정상 재생 완료 수</dt><dd id="playback-completed">0</dd></div>
+        </dl>
+        <ol id="playback-list" aria-label="다음에 재생할 음성 목록"></ol>
+        <p id="playback-help" class="note">최대 20개, 합계 32 MiB까지 담습니다. 중단하면 현재 음성과 남은 목록을 모두 비우므로 다시 들으려면 파일을 다시 선택하세요. 새 파일 선택이나 탭 숨김도 재생을 중단합니다.</p>
+        <p class="note">선택한 파일은 브라우저에서만 재생합니다. 마이크를 직접 켠 경우에는 발화 시작 감지 시에도 재생을 중단합니다.</p>
+      </section>
 
       <section aria-labelledby="microphone-heading">
         <h2 id="microphone-heading">마이크</h2>

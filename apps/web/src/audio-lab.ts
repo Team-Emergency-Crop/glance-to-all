@@ -5,6 +5,8 @@ import type { MicrophoneState } from "./vad/microphone";
 import { VadSession } from "./vad/vad";
 import type { SpeechSegment, VadState } from "./vad/vad";
 import { encodeMonoWav, float32ToPcm16 } from "./vad/wav";
+import { PlaybackQueue } from "./playback/queue";
+import type { PlaybackState } from "./playback/queue";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const startButton = element<HTMLButtonElement>("mic-start");
@@ -29,6 +31,37 @@ function log(message: string) {
   if (logLines.length > 30) logLines.shift();
   element("audio-events").textContent = logLines.join("\n");
 }
+
+const playbackFiles = element<HTMLInputElement>("playback-files");
+const playbackStart = element<HTMLButtonElement>("playback-start");
+const playbackStop = element<HTMLButtonElement>("playback-stop");
+const playbackLabels: Record<PlaybackState, string> = {
+  idle: "대기", starting: "재생 준비 중", playing: "재생 중", error: "재생 실패",
+};
+const playback = new PlaybackQueue({
+  onChange(snapshot) {
+    element("playback-status").textContent = playbackLabels[snapshot.state];
+    element("playback-current").textContent = snapshot.current?.label ?? "없음";
+    element("playback-pending").textContent = String(snapshot.pending.length);
+    element("playback-completed").textContent = String(snapshot.completedCount);
+    playbackStart.disabled = !!snapshot.current || !snapshot.pending.length;
+    playbackStop.disabled = !snapshot.current && !snapshot.pending.length;
+    element<HTMLOListElement>("playback-list").replaceChildren(...snapshot.pending.map((item) => {
+      const entry = document.createElement("li");
+      entry.textContent = item.label;
+      return entry;
+    }));
+    element("playback-message").textContent = snapshot.error
+      ?? (snapshot.current ? `${snapshot.current.label} · ${playbackLabels[snapshot.state]}`
+        : snapshot.pending.length ? "순서대로 재생을 눌러 시작하세요."
+        : snapshot.completedCount ? "담은 음성을 모두 재생했습니다."
+        : "WAV 파일을 선택하면 재생할 목록이 나타납니다.");
+  },
+  onEvent(type, item) {
+    const labels = { started: "시작", ended: "정상 완료", stopped: "중단·큐 비우기", error: "실패" };
+    log(`구절 재생 ${labels[type]}${item ? ` · ${item.label}` : ""}`);
+  },
+});
 
 function clearPreview() {
   previewPlayer.pause();
@@ -82,6 +115,7 @@ const vad = new VadSession({
   },
   onSpeechStart() {
     previewPlayer.pause();
+    playback.stop();
     log("발화 시작 감지");
   },
   onSpeechEnd(segment) {
@@ -152,12 +186,34 @@ function stop(message?: string) {
 
 const listeners = new AbortController();
 const options = { signal: listeners.signal };
+playbackFiles.addEventListener("change", () => {
+  const files = Array.from(playbackFiles.files ?? []);
+  playbackFiles.value = ""; // 같은 파일도 다시 선택할 수 있게 한다.
+  if (!files.length) return;
+  playback.stop();
+  files.sort((left, right) => left.name.localeCompare(right.name, "ko-KR", { numeric: true }));
+  try {
+    playback.enqueue(files.map((file) => ({ id: crypto.randomUUID(), label: file.name, audio: file })));
+    log(`구절 WAV ${files.length}개 담기 · 파일명 순서`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "음성 파일을 담지 못했습니다.";
+    element("playback-message").textContent = message;
+    log(`구절 WAV 담기 실패 · ${message}`);
+  }
+}, options);
+playbackStart.addEventListener("click", () => {
+  if (document.visibilityState !== "visible") return;
+  previewPlayer.pause();
+  playback.play();
+}, options);
+playbackStop.addEventListener("click", () => playback.stop(), options);
 previewPlayer.addEventListener("play", () => {
   if (!previewUrl || previewPlayer.paused || document.visibilityState !== "visible") {
     previewPlayer.pause();
     return;
   }
   // 자기 녹음 확인용 정책. 실제 답변 재생의 끼어들기 정책과는 별개입니다.
+  playback.stop();
   stop("자기 녹음을 다시 듣기 위해 마이크 입력을 종료했습니다.");
   log("녹음 다시 듣기 시작");
 }, options);
@@ -177,11 +233,13 @@ startButton.addEventListener("click", () => {
 stopButton.addEventListener("click", () => stop(), options);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
+    playback.stop();
     previewPlayer.pause();
     stop("탭이 숨겨져 마이크 입력을 종료했습니다. 돌아온 뒤 직접 다시 시작하세요.");
   }
 }, options);
 window.addEventListener("pagehide", () => {
+  playback.stop();
   clearPreview();
   stop("페이지를 벗어나 마이크 입력을 종료했습니다.");
 }, options);
@@ -192,6 +250,7 @@ if (import.meta.hot) {
     disposed = true;
     generation++;
     listeners.abort();
+    playback.dispose();
     clearPreview();
     void vad.dispose();
     void microphone.dispose();

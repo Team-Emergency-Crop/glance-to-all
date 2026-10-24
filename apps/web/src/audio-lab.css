@@ -9,3 +9,8 @@
 #recording-preview { width: 100%; margin-bottom: 16px; }
 .recording-download { align-self: center; padding: 10px 16px; color: #214e41; text-underline-offset: 4px; }
 .recording-download:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }
+.playback-file-label { display: block; margin-bottom: 8px; font-weight: 600; }
+#playback-files { max-width: 100%; font: inherit; }
+#playback-files:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }
+.playback-status { margin-top: 24px; }
+#playback-list { padding-left: 24px; line-height: 1.8; overflow-wrap: anywhere; }

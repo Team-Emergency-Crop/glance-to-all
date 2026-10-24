@@ -3,5 +3,11 @@
 from .audio import AudioFileResult, AudioPayload, TranscriptResult, VoiceError
 from .config import VoiceSettings
 from .gemini import GeminiVoice
+from .phrases import PhraseSettings, PhraseSplitter, iter_phrases
+from .pipeline import SynthesizedPhrase, iter_speech
 
-__all__ = ["AudioFileResult", "AudioPayload", "GeminiVoice", "TranscriptResult", "VoiceError", "VoiceSettings"]
+__all__ = [
+    "AudioFileResult", "AudioPayload", "GeminiVoice", "TranscriptResult", "VoiceError", "VoiceSettings",
+    "PhraseSettings", "PhraseSplitter", "iter_phrases",
+    "SynthesizedPhrase", "iter_speech",
+]
