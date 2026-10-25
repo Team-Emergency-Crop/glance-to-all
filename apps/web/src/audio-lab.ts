@@ -7,6 +7,10 @@ import type { SpeechSegment, VadState } from "./vad/vad";
 import { encodeMonoWav, float32ToPcm16 } from "./vad/wav";
 import { PlaybackQueue } from "./playback/queue";
 import type { PlaybackState } from "./playback/queue";
+import { AudioReceiver, RECEIVER_LIMITS } from "./playback/receiver";
+import type { ReceiverSnapshot, ReceiverState } from "./playback/receiver";
+import { createMockClips, runMockScenario } from "./playback/mock";
+import type { MockClip, MockScenario } from "./playback/mock";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const startButton = element<HTMLButtonElement>("mic-start");
@@ -35,11 +39,18 @@ function log(message: string) {
 const playbackFiles = element<HTMLInputElement>("playback-files");
 const playbackStart = element<HTMLButtonElement>("playback-start");
 const playbackStop = element<HTMLButtonElement>("playback-stop");
+const receiverFiles = element<HTMLInputElement>("receiver-files");
+const receiverStart = element<HTMLButtonElement>("receiver-start");
+const receiverStop = element<HTMLButtonElement>("receiver-stop");
+let receiver: AudioReceiver | null = null;
+let mockController: AbortController | null = null;
+let mockClips: MockClip[] | null = null;
 const playbackLabels: Record<PlaybackState, string> = {
   idle: "대기", starting: "재생 준비 중", playing: "재생 중", error: "재생 실패",
 };
 const playback = new PlaybackQueue({
   onChange(snapshot) {
+    receiver?.observePlaybackState(snapshot);
     element("playback-status").textContent = playbackLabels[snapshot.state];
     element("playback-current").textContent = snapshot.current?.label ?? "없음";
     element("playback-pending").textContent = String(snapshot.pending.length);
@@ -58,10 +69,82 @@ const playback = new PlaybackQueue({
         : "WAV 파일을 선택하면 재생할 목록이 나타납니다.");
   },
   onEvent(type, item) {
+    receiver?.observePlaybackEvent(type, item);
     const labels = { started: "시작", ended: "정상 완료", stopped: "중단·큐 비우기", error: "실패" };
     log(`구절 재생 ${labels[type]}${item ? ` · ${item.label}` : ""}`);
   },
 });
+
+const receiverLabels: Record<ReceiverState, string> = {
+  idle: "대기", receiving: "수신 중", draining: "전송 종료 · 재생 중",
+  completed: "재생 완료", cancelled: "취소됨", error: "수신·재생 오류",
+};
+function renderReceiver(snapshot: ReceiverSnapshot) {
+  if (disposed) return;
+  element("receiver-state").textContent = receiverLabels[snapshot.state];
+  element("receiver-turn").textContent = snapshot.ref
+    ? `${snapshot.ref.turnId} / ${snapshot.ref.artworkContextVersion}` : "없음";
+  element("receiver-counts").textContent = `${snapshot.receivedCount} / ${snapshot.completedCount} / ${snapshot.totalPhrases ?? "미정"}`;
+  element("receiver-dropped").textContent = String(snapshot.droppedCount);
+  element("receiver-stop-ms").textContent = snapshot.stopHandlingMs === null ? "측정 전" : `${snapshot.stopHandlingMs.toFixed(1)} ms`;
+  element("receiver-message").textContent = snapshot.error
+    ?? (snapshot.lastDrop ? `마지막 폐기 사유: ${snapshot.lastDrop}`
+      : snapshot.state === "idle" ? "모의 수신 시작을 누르세요. 마이크를 켜 두면 발화 시에도 중단합니다."
+      : snapshot.state === "draining" ? "입력 전송은 끝났습니다. 남은 구절의 실제 재생 완료를 기다립니다."
+      : receiverLabels[snapshot.state]);
+  receiverStop.disabled = !mockController && !["receiving", "draining"].includes(snapshot.state);
+  const timingLabels = { queued: "대기", playing: "재생", ended: "완료", stopped: "중단", error: "오류" };
+  const milliseconds = (value: number | null) => value === null ? "—" : `${value.toFixed(1)} ms`;
+  element<HTMLTableSectionElement>("receiver-timings").replaceChildren(...snapshot.timings.slice(-10).map(timing => {
+    const row = document.createElement("tr");
+    for (const value of [
+      `${timing.index}: ${timing.label}`, timingLabels[timing.state],
+      milliseconds(timing.receivedToStartMs), milliseconds(timing.playRequestToStartMs), milliseconds(timing.gapMs),
+    ]) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    return row;
+  }));
+}
+
+receiver = new AudioReceiver(playback, {
+  onChange: renderReceiver,
+  onSpeechStart(notice) {
+    log(`speech_start 모의 기록 · ${notice.clientUtteranceId} · 이전 턴 ${notice.interruptedTurn?.turnId ?? "없음"} · 서버 전송 미연결`);
+  },
+});
+
+function stopOutput() {
+  mockController?.abort();
+  mockController = null;
+  receiver?.stop();
+}
+
+function startMock() {
+  if (disposed || document.visibilityState !== "visible" || !receiver) return;
+  stopOutput();
+  previewPlayer.pause();
+  mockClips ??= createMockClips();
+  const controller = new AbortController();
+  mockController = controller;
+  const source = runMockScenario(receiver,
+    element<HTMLSelectElement>("receiver-scenario").value as MockScenario,
+    mockClips, controller.signal, log);
+  let sourceError: string | null = null;
+  void source.catch((error: unknown) => {
+    if (mockController !== controller || controller.signal.aborted || disposed) return;
+    receiver?.stop();
+    sourceError = error instanceof Error ? error.message : "모의 수신을 실행하지 못했습니다.";
+    log(`모의 수신 실패 · ${sourceError}`);
+  }).finally(() => {
+    if (mockController !== controller || disposed) return;
+    mockController = null;
+    if (receiver) renderReceiver(receiver.snapshot);
+    if (sourceError) element("receiver-message").textContent = sourceError;
+  });
+}
 
 function clearPreview() {
   previewPlayer.pause();
@@ -115,7 +198,9 @@ const vad = new VadSession({
   },
   onSpeechStart() {
     previewPlayer.pause();
-    playback.stop();
+    // 별도 interrupt 없이 speech_start에 대응하는 로컬 중단과 연결 콜백을 실행한다.
+    // 모의 생산자는 늦은 구절을 계속 보낼 수 있으며 수신 연결부에서 폐기한다.
+    receiver?.speechStart(crypto.randomUUID());
     log("발화 시작 감지");
   },
   onSpeechEnd(segment) {
@@ -186,11 +271,28 @@ function stop(message?: string) {
 
 const listeners = new AbortController();
 const options = { signal: listeners.signal };
+receiverStart.addEventListener("click", startMock, options);
+receiverStop.addEventListener("click", stopOutput, options);
+receiverFiles.addEventListener("change", () => {
+  const files = Array.from(receiverFiles.files ?? []);
+  receiverFiles.value = "";
+  if (!files.length) return;
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  if (files.length > RECEIVER_LIMITS.maxItems || totalBytes > RECEIVER_LIMITS.maxBytes
+    || files.some(file => !file.size || file.size > RECEIVER_LIMITS.maxPhraseBytes || !/\.wav$/i.test(file.name))) {
+    element("receiver-files-info").textContent = "빈 파일이 아닌 WAV를 선택하세요. 파일당 10 MiB, 합계 20개·32 MiB까지 사용할 수 있습니다. 기존 선택은 유지합니다.";
+    return;
+  }
+  stopOutput();
+  files.sort((left, right) => left.name.localeCompare(right.name, "ko-KR", { numeric: true }));
+  mockClips = files.map(file => ({ label: file.name, audio: new Blob([file], { type: "audio/wav" }) }));
+  element("receiver-files-info").textContent = `${files.length}개 선택 · ${files.map(file => file.name).join(", ")}`;
+}, options);
 playbackFiles.addEventListener("change", () => {
   const files = Array.from(playbackFiles.files ?? []);
   playbackFiles.value = ""; // 같은 파일도 다시 선택할 수 있게 한다.
   if (!files.length) return;
-  playback.stop();
+  stopOutput();
   files.sort((left, right) => left.name.localeCompare(right.name, "ko-KR", { numeric: true }));
   try {
     playback.enqueue(files.map((file) => ({ id: crypto.randomUUID(), label: file.name, audio: file })));
@@ -206,14 +308,14 @@ playbackStart.addEventListener("click", () => {
   previewPlayer.pause();
   playback.play();
 }, options);
-playbackStop.addEventListener("click", () => playback.stop(), options);
+playbackStop.addEventListener("click", stopOutput, options);
 previewPlayer.addEventListener("play", () => {
   if (!previewUrl || previewPlayer.paused || document.visibilityState !== "visible") {
     previewPlayer.pause();
     return;
   }
   // 자기 녹음 확인용 정책. 실제 답변 재생의 끼어들기 정책과는 별개입니다.
-  playback.stop();
+  stopOutput();
   stop("자기 녹음을 다시 듣기 위해 마이크 입력을 종료했습니다.");
   log("녹음 다시 듣기 시작");
 }, options);
@@ -233,13 +335,13 @@ startButton.addEventListener("click", () => {
 stopButton.addEventListener("click", () => stop(), options);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
-    playback.stop();
+    stopOutput();
     previewPlayer.pause();
     stop("탭이 숨겨져 마이크 입력을 종료했습니다. 돌아온 뒤 직접 다시 시작하세요.");
   }
 }, options);
 window.addEventListener("pagehide", () => {
-  playback.stop();
+  stopOutput();
   clearPreview();
   stop("페이지를 벗어나 마이크 입력을 종료했습니다.");
 }, options);
@@ -250,6 +352,9 @@ if (import.meta.hot) {
     disposed = true;
     generation++;
     listeners.abort();
+    mockController?.abort();
+    mockController = null;
+    receiver?.dispose();
     playback.dispose();
     clearPreview();
     void vad.dispose();

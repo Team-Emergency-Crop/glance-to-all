@@ -36,6 +36,43 @@
         <p class="note">선택한 파일은 브라우저에서만 재생합니다. 마이크를 직접 켠 경우에는 발화 시작 감지 시에도 재생을 중단합니다.</p>
       </section>
 
+      <section aria-labelledby="receiver-heading">
+        <h2 id="receiver-heading">Core 음성 수신 모의 실험</h2>
+        <p>서버 없이 구절을 시간차로 받아 재생합니다. 기본 확인음을 사용하며 WAV를 선택하면 해당 파일로 시험합니다.</p>
+        <label class="playback-file-label" for="receiver-files">시험할 WAV 선택 · 선택하지 않으면 확인음 3개</label>
+        <input id="receiver-files" type="file" accept=".wav,audio/wav,audio/x-wav" multiple />
+        <p id="receiver-files-info" class="note">기본 확인음 3개를 사용합니다.</p>
+        <label class="playback-file-label" for="receiver-scenario">시험 상황</label>
+        <select id="receiver-scenario">
+          <option value="normal">정상 수신 · 순서대로 재생</option>
+          <option value="cancel">취소 후 늦은 음성 도착</option>
+          <option value="replace">새 턴에 이전 턴의 취소 도착</option>
+          <option value="context">작품 문맥 변경 · A→B→A</option>
+          <option value="duplicate">중복·순서가 잘못된 구절</option>
+        </select>
+        <div class="actions receiver-actions">
+          <button id="receiver-start" type="button">모의 수신 시작</button>
+          <button id="receiver-stop" type="button" disabled>수신 실험 중단</button>
+        </div>
+        <div class="status"><span>수신 상태</span><strong id="receiver-state" role="status">대기</strong></div>
+        <p id="receiver-message" role="status">모의 수신 시작을 누르세요. 마이크를 켜 두면 발화 시에도 중단합니다.</p>
+        <dl class="device-details">
+          <div><dt>현재 출력 턴 / 문맥 버전</dt><dd id="receiver-turn">없음</dd></div>
+          <div><dt>수신 / 재생 완료 / 예상 구절</dt><dd id="receiver-counts">0 / 0 / 미정</dd></div>
+          <div><dt>폐기한 구절 수</dt><dd id="receiver-dropped">0</dd></div>
+          <div><dt>로컬 중단 처리 시간</dt><dd id="receiver-stop-ms">측정 전</dd></div>
+        </dl>
+        <div class="receiver-timing-scroll">
+          <table class="receiver-timings">
+            <caption>최근 구절의 브라우저 처리 시간</caption>
+            <thead><tr><th>구절</th><th>상태</th><th>수신→재생</th><th>재생 요청→재생</th><th>앞 구절 종료→재생</th></tr></thead>
+            <tbody id="receiver-timings"></tbody>
+          </table>
+        </div>
+        <p class="note">수신→재생에는 큐 대기가 포함됩니다. 중단 시간은 발화 감지 뒤 로컬 중단 처리가 반환될 때까지이며, Bluetooth 이어폰의 실제 소리 지연은 직접 청취로 확인하세요.</p>
+        <p class="note">선택한 WAV는 페이지 안에서만 사용합니다. Core 송수신·서버 턴 취소는 연결하지 않았으며 이 실험의 입력 형태는 최종 네트워크 규약이 아닙니다.</p>
+      </section>
+
       <section aria-labelledby="microphone-heading">
         <h2 id="microphone-heading">마이크</h2>
         <div class="status">
