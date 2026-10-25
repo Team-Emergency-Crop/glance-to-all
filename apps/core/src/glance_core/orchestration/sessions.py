@@ -44,6 +44,11 @@ class Session:
         """턴 task가 아직 끝나지 않았는지. 끝난 턴의 turn_id는 다음 start_turn까지 남는다."""
         return self.turn_task is not None and not self.turn_task.done()
 
+    @property
+    def turn_active(self) -> bool:
+        """발급됐고 아직 끝나지 않은 턴이 있는지. task 연결 전(speech_end 전)의 턴도 포함한다."""
+        return self.turn_id is not None and (self.turn_task is None or not self.turn_task.done())
+
     def is_current(self, turn_id: str) -> bool:
         """취소·교체된 턴의 늦은 결과를 버릴 때 확인한다."""
         return self.turn_id is not None and self.turn_id == turn_id

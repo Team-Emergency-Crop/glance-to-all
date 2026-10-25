@@ -102,23 +102,40 @@ class VoiceSocketTest(unittest.TestCase):
         self.assertEqual(
             cancel["payload"], {"turn_id": turn_start["payload"]["turn_id"], "reason": "barge_in"}
         )
+        new_start = self.receive(ws)[1]
+        self.assertEqual(new_start["type"], "turn_start")
+        self.assertNotEqual(new_start["payload"]["turn_id"], turn_start["payload"]["turn_id"])
         self.assertTrue(voice.synthesis_cancelled.wait(2))
 
     def test_misfire_cancels_turn_started_from_that_utterance(self):
         voice = FakeVoice(block_synthesis=True)
         ws = self.connect(voice)
         self.speak(ws, "U1")
+        turn_start = self.receive(ws)[1]
         self.assertTrue(voice.synthesis_started.wait(2))
         ws.send_json({"type": "speech_misfire", "client_utterance_id": "U1"})
         self.assertTrue(voice.synthesis_cancelled.wait(2))
+        while True:  # 취소 전에 이미 보낸 transcript가 있을 수 있다
+            event = self.receive(ws)[1]
+            if event["type"] == "turn_cancel":
+                break
+        self.assertEqual(
+            event["payload"], {"turn_id": turn_start["payload"]["turn_id"], "reason": "misfire"}
+        )
 
     def test_without_voice_reports_not_configured_and_starts_no_turn(self):
         ws = self.connect(None)
         self.speak(ws, "U1")
+        turn_start = self.receive(ws)[1]
         event = self.receive(ws)[1]
         self.assertEqual(event["type"], "error")
         self.assertEqual(event["payload"]["code"], "VOICE_NOT_CONFIGURED")
         self.assertEqual(event["payload"]["client_utterance_id"], "U1")
+        self.assertEqual(event["payload"]["turn_id"], turn_start["payload"]["turn_id"])
+        cancel = self.receive(ws)[1]
+        self.assertEqual(
+            cancel["payload"], {"turn_id": turn_start["payload"]["turn_id"], "reason": "input_error"}
+        )
         ws.send_json({"type": "ping", "request_id": "after"})
         self.assertEqual(ws.receive_json()["request_id"], "after")
 

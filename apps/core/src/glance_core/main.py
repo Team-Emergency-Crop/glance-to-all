@@ -138,15 +138,26 @@ async def session_socket(websocket: WebSocket):
     async def emit(payload: BaseModel) -> None:
         await send_json(build_server_event(session.session_id, session.next_event_seq(), payload))
 
-    async def emit_error(code: str, message: str) -> None:
-        # 열린 발화의 ID를 싣기 위해 호출 전에 발화 상태를 정리하지 않는다.
+    async def cancel_current_turn(reason: str) -> None:
+        # 진행 중인 턴이 있을 때만 turn_cancel을 보낸다. 끝난 턴의 잔여 상태는 조용히 비운다.
+        interrupted = session.turn_id if session.turn_active else None
+        session.cancel_turn()
+        if interrupted is not None:
+            await emit(TurnCancelPayload(turn_id=interrupted, reason=reason))
+
+    async def reject(code: str, message: str) -> None:
+        """입력 오류를 알리고, 열린 발화가 있으면 그 발화와 턴을 정리한다."""
+        nonlocal utterance_open, utterance_id, pcm
+        if not utterance_open:
+            await emit(ErrorPayload(code=code, message=message))
+            return
         await emit(
             ErrorPayload(
-                code=code,
-                message=message,
-                client_utterance_id=utterance_id if utterance_open else None,
+                turn_id=session.turn_id, client_utterance_id=utterance_id, code=code, message=message
             )
         )
+        utterance_open, utterance_id, pcm = False, None, None
+        await cancel_current_turn("input_error")
 
     def consume_turn_result(task: asyncio.Task) -> None:
         # 연결이 끊긴 뒤 송신 실패 등으로 끝난 턴의 예외를 "never retrieved" 경고 없이 버린다.
@@ -162,16 +173,13 @@ async def session_socket(websocket: WebSocket):
             data = message.get("bytes")
             if data is not None:
                 if not utterance_open:
-                    await emit_error("NO_ACTIVE_UTTERANCE", "speech_start 없이 오디오를 보냈습니다.")
+                    await reject("NO_ACTIVE_UTTERANCE", "speech_start 없이 오디오를 보냈습니다.")
                 elif pcm is not None:
-                    await emit_error("AUDIO_DUPLICATE", "한 발화에 오디오를 두 번 보냈습니다.")
-                    utterance_open, utterance_id, pcm = False, None, None
+                    await reject("AUDIO_DUPLICATE", "한 발화에 오디오를 두 번 보냈습니다.")
                 elif len(data) > MAX_SPEECH_BYTES:
-                    await emit_error("AUDIO_TOO_LONG", "음성은 최대 15초입니다.")
-                    utterance_open, utterance_id = False, None
+                    await reject("AUDIO_TOO_LONG", "음성은 최대 15초입니다.")
                 elif len(data) % 2:
-                    await emit_error("AUDIO_FORMAT_MISMATCH", "PCM16 오디오 길이가 홀수입니다.")
-                    utterance_open, utterance_id = False, None
+                    await reject("AUDIO_FORMAT_MISMATCH", "PCM16 오디오 길이가 홀수입니다.")
                 else:
                     pcm = data
                 continue
@@ -195,30 +203,28 @@ async def session_socket(websocket: WebSocket):
                     {"type": "pong", "session_id": session.session_id, "request_id": event.request_id}
                 )
             elif isinstance(event, SpeechStartEvent):
-                # 진행 중인 턴이 있을 때만 barge_in을 알린다. 끝난 턴의 잔여 상태는 조용히 비운다.
-                interrupted = session.turn_id if session.turn_running else None
-                session.cancel_turn()
-                if interrupted is not None:
-                    await emit(TurnCancelPayload(turn_id=interrupted, reason="barge_in"))
+                await cancel_current_turn("barge_in")
+                turn_id = session.start_turn(event.client_utterance_id)
                 utterance_open, utterance_id, pcm = True, event.client_utterance_id, None
+                await emit(TurnStartPayload(turn_id=turn_id, client_utterance_id=utterance_id))
             elif isinstance(event, SpeechMisfireEvent):
                 if utterance_open and event.client_utterance_id == utterance_id:
                     utterance_open, utterance_id, pcm = False, None, None
-                # speech_end가 이미 통과해 시작된 턴이면 그 턴도 함께 취소한다(turn_cancel 사유는 barge_in뿐이라 알리지 않는다).
-                if session.turn_running and session.utterance_id == event.client_utterance_id:
-                    session.cancel_turn()
+                # speech_end가 이미 통과해 시작된 턴이어도 같은 발화의 턴이면 함께 취소한다.
+                if session.utterance_id == event.client_utterance_id:
+                    await cancel_current_turn("misfire")
             elif isinstance(event, SpeechEndEvent):
                 if not utterance_open:
-                    await emit_error("NO_ACTIVE_UTTERANCE", "speech_start 없이 speech_end를 보냈습니다.")
+                    await reject("NO_ACTIVE_UTTERANCE", "speech_start 없이 speech_end를 보냈습니다.")
                     continue
                 if event.client_utterance_id is not None and event.client_utterance_id != utterance_id:
                     # 이미 버린 발화의 늦은 speech_end라서 오류 없이 무시한다.
                     continue
                 received = pcm
                 if received is None:
-                    await emit_error("INVALID_AUDIO", "speech_end 전에 오디오를 받지 못했습니다.")
+                    await reject("INVALID_AUDIO", "speech_end 전에 오디오를 받지 못했습니다.")
                 elif len(received) != event.byte_length:
-                    await emit_error(
+                    await reject(
                         "AUDIO_LENGTH_MISMATCH",
                         f"byte_length {event.byte_length}와 받은 오디오 "
                         f"{len(received)}바이트가 다릅니다.",
@@ -226,19 +232,18 @@ async def session_socket(websocket: WebSocket):
                 else:
                     voice = getattr(websocket.app.state, "voice", None)
                     if voice is None:
-                        await emit_error(
+                        await reject(
                             "VOICE_NOT_CONFIGURED", "Voice 설정(GEMINI_API_KEY)이 없어 음성 응답을 만들 수 없습니다."
                         )
                     else:
-                        turn_id = session.start_turn(utterance_id)
-                        await emit(TurnStartPayload(turn_id=turn_id, client_utterance_id=utterance_id))
-                        # 수신 루프를 막지 않도록 task로 돌린다.
+                        # speech_start에서 발급한 turn_id를 그대로 쓴다. 수신 루프를 막지 않도록 task로 돌린다.
+                        turn_id = session.turn_id
                         task = asyncio.create_task(
                             run_voice_turn(session, turn_id, received, voice, send_json, send_bytes)
                         )
                         task.add_done_callback(consume_turn_result)
                         session.set_turn_task(turn_id, task)
-                utterance_open, utterance_id, pcm = False, None, None
+                        utterance_open, utterance_id, pcm = False, None, None
     except WebSocketDisconnect:
         pass
     finally:

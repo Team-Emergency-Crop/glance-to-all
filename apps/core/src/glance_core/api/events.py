@@ -57,7 +57,7 @@ class TurnEndPayload(BaseModel):
 
 class TurnCancelPayload(BaseModel):
     turn_id: str
-    reason: Literal["barge_in"]
+    reason: Literal["barge_in", "misfire", "input_error"]
 
 
 class ErrorPayload(BaseModel):
