@@ -1,12 +1,12 @@
+import asyncio
 import json
 from contextlib import asynccontextmanager
-from itertools import count
 from uuid import uuid4
 
 import grpc
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from google.protobuf.json_format import MessageToDict
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from glance_core.api.events import (
     MAX_SPEECH_BYTES,
@@ -15,12 +15,16 @@ from glance_core.api.events import (
     SpeechEndEvent,
     SpeechMisfireEvent,
     SpeechStartEvent,
+    TurnCancelPayload,
+    TurnStartPayload,
     build_server_event,
     client_event_adapter,
 )
 from glance_core.clients.vision import VisionClient
 from glance_core.config import Settings
 from glance_core.orchestration.sessions import SessionStore
+from glance_core.orchestration.voice_turn import run_voice_turn
+from glance_core.voice import GeminiVoice, VoiceSettings
 
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
@@ -31,9 +35,18 @@ async def lifespan(app: FastAPI):
     settings = Settings()
     app.state.vision = VisionClient(settings.vision_address, settings.vision_timeout)
     app.state.sessions = SessionStore()
+    # 키가 없거나 설정이 잘못돼도 Core는 뜨고, 음성 응답만 VOICE_NOT_CONFIGURED로 거절한다.
+    voice: GeminiVoice | None
+    try:
+        voice = GeminiVoice(VoiceSettings.from_env())
+    except Exception:
+        voice = None
+    app.state.voice = voice
     try:
         yield
     finally:
+        if voice is not None:
+            await voice.aclose()
         await app.state.vision.close()
 
 
@@ -41,12 +54,16 @@ app = FastAPI(title="Glance-To-All Core", version="0.1.0", lifespan=lifespan)
 
 
 @app.get("/api/health")
-async def health():
+async def health(request: Request):
     return {
         "service": "core",
         "status": "ok",
         "mode": "scaffold",
-        "features": {"recognition": False, "voice": False, "rag": False},
+        "features": {
+            "recognition": False,
+            "voice": getattr(request.app.state, "voice", None) is not None,
+            "rag": False,
+        },
     }
 
 
@@ -104,30 +121,40 @@ async def session_socket(websocket: WebSocket):
     await websocket.accept()
     store = websocket.app.state.sessions
     session = store.create()
-    # TODO(sessions.py): seq와 열린 발화 상태를 Session/voice_turn으로 옮긴다.
-    seq = count()
     utterance_open = False
     utterance_id: str | None = None
     pcm: bytes | None = None
+    # 수신 루프와 턴 task가 같은 소켓에 동시에 쓰므로 송신을 직렬화한다.
+    send_lock = asyncio.Lock()
+
+    async def send_json(data: dict) -> None:
+        async with send_lock:
+            await websocket.send_json(data)
+
+    async def send_bytes(data: bytes) -> None:
+        async with send_lock:
+            await websocket.send_bytes(data)
+
+    async def emit(payload: BaseModel) -> None:
+        await send_json(build_server_event(session.session_id, session.next_event_seq(), payload))
 
     async def emit_error(code: str, message: str) -> None:
-        # TODO(voice_turn): 턴이 생기면 turn_id를 채운다.
         # 열린 발화의 ID를 싣기 위해 호출 전에 발화 상태를 정리하지 않는다.
-        event = build_server_event(
-            session.session_id,
-            next(seq),
+        await emit(
             ErrorPayload(
                 code=code,
                 message=message,
                 client_utterance_id=utterance_id if utterance_open else None,
-            ),
+            )
         )
-        await websocket.send_json(event)
+
+    def consume_turn_result(task: asyncio.Task) -> None:
+        # 연결이 끊긴 뒤 송신 실패 등으로 끝난 턴의 예외를 "never retrieved" 경고 없이 버린다.
+        if not task.cancelled():
+            task.exception()
 
     try:
-        await websocket.send_json(
-            {"type": "session.created", "session_id": session.session_id, "mode": "scaffold"}
-        )
+        await send_json({"type": "session.created", "session_id": session.session_id, "mode": "scaffold"})
         while True:
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
@@ -155,7 +182,7 @@ async def session_socket(websocket: WebSocket):
             try:
                 event = client_event_adapter.validate_json(raw)
             except (ValidationError, ValueError, json.JSONDecodeError):
-                await websocket.send_json(
+                await send_json(
                     {
                         "type": "error",
                         "code": "UNSUPPORTED_EVENT",
@@ -164,15 +191,22 @@ async def session_socket(websocket: WebSocket):
                 )
                 continue
             if isinstance(event, PingEvent):
-                await websocket.send_json(
+                await send_json(
                     {"type": "pong", "session_id": session.session_id, "request_id": event.request_id}
                 )
             elif isinstance(event, SpeechStartEvent):
-                # TODO(voice_turn): turn_id(uuid4) 발급, 이전 턴이 있으면 turn_cancel(barge_in).
+                # 진행 중인 턴이 있을 때만 barge_in을 알린다. 끝난 턴의 잔여 상태는 조용히 비운다.
+                interrupted = session.turn_id if session.turn_running else None
+                session.cancel_turn()
+                if interrupted is not None:
+                    await emit(TurnCancelPayload(turn_id=interrupted, reason="barge_in"))
                 utterance_open, utterance_id, pcm = True, event.client_utterance_id, None
             elif isinstance(event, SpeechMisfireEvent):
                 if utterance_open and event.client_utterance_id == utterance_id:
                     utterance_open, utterance_id, pcm = False, None, None
+                # speech_end가 이미 통과해 시작된 턴이면 그 턴도 함께 취소한다(turn_cancel 사유는 barge_in뿐이라 알리지 않는다).
+                if session.turn_running and session.utterance_id == event.client_utterance_id:
+                    session.cancel_turn()
             elif isinstance(event, SpeechEndEvent):
                 if not utterance_open:
                     await emit_error("NO_ACTIVE_UTTERANCE", "speech_start 없이 speech_end를 보냈습니다.")
@@ -190,10 +224,26 @@ async def session_socket(websocket: WebSocket):
                         f"{len(received)}바이트가 다릅니다.",
                     )
                 else:
-                    # TODO(STT): voice.transcribe(AudioPayload(received, 16000)) 후 turn_start/transcript.
-                    pass
+                    voice = getattr(websocket.app.state, "voice", None)
+                    if voice is None:
+                        await emit_error(
+                            "VOICE_NOT_CONFIGURED", "Voice 설정(GEMINI_API_KEY)이 없어 음성 응답을 만들 수 없습니다."
+                        )
+                    else:
+                        turn_id = session.start_turn(utterance_id)
+                        await emit(TurnStartPayload(turn_id=turn_id, client_utterance_id=utterance_id))
+                        # 수신 루프를 막지 않도록 task로 돌린다.
+                        task = asyncio.create_task(
+                            run_voice_turn(session, turn_id, received, voice, send_json, send_bytes)
+                        )
+                        task.add_done_callback(consume_turn_result)
+                        session.set_turn_task(turn_id, task)
                 utterance_open, utterance_id, pcm = False, None, None
     except WebSocketDisconnect:
         pass
     finally:
+        turn_task = session.turn_task
+        session.cancel_turn()
+        if turn_task is not None:
+            await asyncio.gather(turn_task, return_exceptions=True)
         store.remove(session.session_id)

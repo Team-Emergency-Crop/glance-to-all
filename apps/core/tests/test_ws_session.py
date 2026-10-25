@@ -12,6 +12,8 @@ class SessionSocketTest(unittest.TestCase):
         client = TestClient(app)
         client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)
+        # 환경에 키가 있어도 실제 Gemini를 호출하지 않도록 voice를 비운다. voice 왕복은 test_ws_voice.py에서 본다.
+        app.state.voice = None
         context = client.websocket_connect("/ws/session")
         self.ws = context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
@@ -32,10 +34,11 @@ class SessionSocketTest(unittest.TestCase):
         self.assertEqual(error["code"], "UNSUPPORTED_EVENT")
         self.assertIn("speech_start", error["message"])
 
-    def test_valid_utterance_has_no_reply(self):
+    def test_valid_utterance_without_voice_reports_not_configured(self):
         self.ws.send_json({"type": "speech_start"})
         self.ws.send_bytes(b"\x00\x00" * 160)
         self.ws.send_json({"type": "speech_end", "byte_length": 320})
+        self.expect_error("VOICE_NOT_CONFIGURED")
         self.ws.send_json({"type": "ping", "request_id": "after"})
         self.assertEqual(self.ws.receive_json()["request_id"], "after")
 
@@ -84,6 +87,9 @@ class SessionSocketTest(unittest.TestCase):
         self.ws.send_json({"type": "speech_start", "client_utterance_id": "U1"})
         self.ws.send_bytes(b"\x00\x00" * 160)
         self.ws.send_json({"type": "speech_end", "byte_length": 320, "client_utterance_id": "U1"})
+        # 검증을 통과했으므로 voice 유무만 문제가 된다(오디오 오류가 아니다).
+        error = self.expect_error("VOICE_NOT_CONFIGURED")
+        self.assertEqual(error["payload"]["client_utterance_id"], "U1")
         self.ping_ok()
 
     def test_late_end_with_other_id_is_ignored(self):
@@ -92,6 +98,7 @@ class SessionSocketTest(unittest.TestCase):
         self.ws.send_json({"type": "speech_end", "byte_length": 999, "client_utterance_id": "U1"})
         self.ping_ok()  # 오류 없이 무시되고 U2는 계속 열려 있다
         self.ws.send_json({"type": "speech_end", "byte_length": 320, "client_utterance_id": "U2"})
+        self.expect_error("VOICE_NOT_CONFIGURED")
         self.ping_ok()
 
     def test_misfire_discards_matching_utterance_only(self):
