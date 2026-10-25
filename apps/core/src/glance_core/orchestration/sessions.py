@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 
@@ -6,6 +7,46 @@ from uuid import uuid4
 class Session:
     session_id: str
     next_frame_seq: int = 0
+    # 현재 턴. 발화 ID(client_utterance_id)는 이 턴이 어느 발화에서 시작됐는지 기억한다.
+    turn_id: str | None = None
+    utterance_id: str | None = None
+    turn_task: asyncio.Task | None = field(default=None, repr=False)
+    _event_seq: int = field(default=0, repr=False)
+
+    def next_event_seq(self) -> int:
+        """서버 이벤트 seq. 세션 안에서 0부터 하나씩 늘린다."""
+        seq, self._event_seq = self._event_seq, self._event_seq + 1
+        return seq
+
+    def start_turn(self, utterance_id: str | None = None) -> str:
+        """이전 턴이 있으면 취소하고 새 turn_id를 발급한다. task는 set_turn_task로 연결한다."""
+        self.cancel_turn()
+        self.turn_id = str(uuid4())
+        self.utterance_id = utterance_id
+        return self.turn_id
+
+    def set_turn_task(self, turn_id: str, task: asyncio.Task) -> None:
+        """turn_id가 아직 현재 턴일 때만 task를 연결한다. 아니면 task를 바로 취소한다."""
+        if self.turn_id == turn_id:
+            self.turn_task = task
+        else:
+            task.cancel()
+
+    def cancel_turn(self) -> None:
+        """진행 중인 턴 task를 취소하고 턴 상태를 비운다."""
+        task, self.turn_task = self.turn_task, None
+        self.turn_id = self.utterance_id = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    @property
+    def turn_running(self) -> bool:
+        """턴 task가 아직 끝나지 않았는지. 끝난 턴의 turn_id는 다음 start_turn까지 남는다."""
+        return self.turn_task is not None and not self.turn_task.done()
+
+    def is_current(self, turn_id: str) -> bool:
+        """취소·교체된 턴의 늦은 결과를 버릴 때 확인한다."""
+        return self.turn_id is not None and self.turn_id == turn_id
 
 
 class SessionStore:
