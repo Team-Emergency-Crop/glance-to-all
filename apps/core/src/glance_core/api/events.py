@@ -24,10 +24,18 @@ class SpeechEndEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["speech_end"]
     byte_length: int = Field(gt=0, le=MAX_SPEECH_BYTES)
+    client_utterance_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class SpeechMisfireEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["speech_misfire"]
+    client_utterance_id: str = Field(min_length=1, max_length=128)
 
 
 ClientEvent = Annotated[
-    PingEvent | SpeechStartEvent | SpeechEndEvent, Field(discriminator="type")
+    PingEvent | SpeechStartEvent | SpeechEndEvent | SpeechMisfireEvent,
+    Field(discriminator="type"),
 ]
 client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
@@ -54,6 +62,7 @@ class TurnCancelPayload(BaseModel):
 
 class ErrorPayload(BaseModel):
     turn_id: str | None = None
+    client_utterance_id: str | None = None
     code: str
     message: str
     retryable: bool = False

@@ -13,6 +13,7 @@ from glance_core.api.events import (
     ErrorPayload,
     PingEvent,
     SpeechEndEvent,
+    SpeechMisfireEvent,
     SpeechStartEvent,
     build_server_event,
     client_event_adapter,
@@ -106,12 +107,20 @@ async def session_socket(websocket: WebSocket):
     # TODO(sessions.py): seq와 열린 발화 상태를 Session/voice_turn으로 옮긴다.
     seq = count()
     utterance_open = False
+    utterance_id: str | None = None
     pcm: bytes | None = None
 
     async def emit_error(code: str, message: str) -> None:
         # TODO(voice_turn): 턴이 생기면 turn_id를 채운다.
+        # 열린 발화의 ID를 싣기 위해 호출 전에 발화 상태를 정리하지 않는다.
         event = build_server_event(
-            session.session_id, next(seq), ErrorPayload(code=code, message=message)
+            session.session_id,
+            next(seq),
+            ErrorPayload(
+                code=code,
+                message=message,
+                client_utterance_id=utterance_id if utterance_open else None,
+            ),
         )
         await websocket.send_json(event)
 
@@ -128,14 +137,14 @@ async def session_socket(websocket: WebSocket):
                 if not utterance_open:
                     await emit_error("NO_ACTIVE_UTTERANCE", "speech_start 없이 오디오를 보냈습니다.")
                 elif pcm is not None:
-                    utterance_open, pcm = False, None
                     await emit_error("AUDIO_DUPLICATE", "한 발화에 오디오를 두 번 보냈습니다.")
+                    utterance_open, utterance_id, pcm = False, None, None
                 elif len(data) > MAX_SPEECH_BYTES:
-                    utterance_open = False
                     await emit_error("AUDIO_TOO_LONG", "음성은 최대 15초입니다.")
+                    utterance_open, utterance_id = False, None
                 elif len(data) % 2:
-                    utterance_open = False
                     await emit_error("AUDIO_FORMAT_MISMATCH", "PCM16 오디오 길이가 홀수입니다.")
+                    utterance_open, utterance_id = False, None
                 else:
                     pcm = data
                 continue
@@ -150,7 +159,7 @@ async def session_socket(websocket: WebSocket):
                     {
                         "type": "error",
                         "code": "UNSUPPORTED_EVENT",
-                        "message": "현재 ping, speech_start, speech_end만 구현되어 있습니다.",
+                        "message": "현재 ping, speech_start, speech_end, speech_misfire만 구현되어 있습니다.",
                     }
                 )
                 continue
@@ -160,20 +169,30 @@ async def session_socket(websocket: WebSocket):
                 )
             elif isinstance(event, SpeechStartEvent):
                 # TODO(voice_turn): turn_id(uuid4) 발급, 이전 턴이 있으면 turn_cancel(barge_in).
-                utterance_open, pcm = True, None
+                utterance_open, utterance_id, pcm = True, event.client_utterance_id, None
+            elif isinstance(event, SpeechMisfireEvent):
+                if utterance_open and event.client_utterance_id == utterance_id:
+                    utterance_open, utterance_id, pcm = False, None, None
             elif isinstance(event, SpeechEndEvent):
                 if not utterance_open:
                     await emit_error("NO_ACTIVE_UTTERANCE", "speech_start 없이 speech_end를 보냈습니다.")
                     continue
-                received, utterance_open, pcm = pcm, False, None
-                if received is None or len(received) != event.byte_length:
+                if event.client_utterance_id is not None and event.client_utterance_id != utterance_id:
+                    # 이미 버린 발화의 늦은 speech_end라서 오류 없이 무시한다.
+                    continue
+                received = pcm
+                if received is None:
+                    await emit_error("INVALID_AUDIO", "speech_end 전에 오디오를 받지 못했습니다.")
+                elif len(received) != event.byte_length:
                     await emit_error(
                         "AUDIO_LENGTH_MISMATCH",
                         f"byte_length {event.byte_length}와 받은 오디오 "
-                        f"{0 if received is None else len(received)}바이트가 다릅니다.",
+                        f"{len(received)}바이트가 다릅니다.",
                     )
-                    continue
-                # TODO(STT): voice.transcribe(AudioPayload(received, 16000)) 후 turn_start/transcript.
+                else:
+                    # TODO(STT): voice.transcribe(AudioPayload(received, 16000)) 후 turn_start/transcript.
+                    pass
+                utterance_open, utterance_id, pcm = False, None, None
     except WebSocketDisconnect:
         pass
     finally:
