@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from a checkout of the desired commit; remote checkout/SSH is added later.
+# Run from a clean checkout of the desired commit, locally or through CD.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

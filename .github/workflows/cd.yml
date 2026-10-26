@@ -1,0 +1,109 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: Check SSH and Docker access without deploying
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gta-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' && vars.DEPLOY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+      DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+      CHECK_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.check_only }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful CI for manual deployments
+        if: github.event_name == 'workflow_dispatch' && !inputs.check_only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&event=push&status=success" --jq '.total_count')
+          test "$runs" -gt 0
+      - name: Connect and deploy the tested commit
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?}" "${DEPLOY_USER:?}" "${DEPLOY_PORT:?}" "${DEPLOY_PATH:?}"
+          : "${DEPLOY_URL:?}"
+          : "${SSH_PRIVATE_KEY:?}" "${SSH_KNOWN_HOSTS:?}"
+          [[ "$DEPLOY_PATH" =~ ^/[a-zA-Z0-9_./-]+$ ]]
+          [[ "$DEPLOY_URL" =~ ^https://[a-zA-Z0-9.-]+/?$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "$(git rev-parse origin/main)" != "$SOURCE_SHA" ]]; then
+            echo 'A newer main commit exists; skipping this superseded deployment.'
+            exit 0
+          fi
+          key_file=$(mktemp)
+          hosts_file=$(mktemp)
+          trap 'rm -f "$key_file" "$hosts_file"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$key_file"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts_file"
+          chmod 600 "$key_file" "$hosts_file"
+          ssh_opts=(-i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$hosts_file" -o ConnectTimeout=15)
+          target="$DEPLOY_USER@$DEPLOY_HOST"
+
+          ssh "${ssh_opts[@]}" -p "$DEPLOY_PORT" "$target" "bash -s -- '$DEPLOY_PATH' '$CHECK_ONLY'" <<'CHECK'
+          set -euo pipefail
+          cd "$1"
+          echo "SSH connected: $(hostname) / $(id -un)"
+          git rev-parse HEAD
+          docker compose version
+          if ! docker info --format '{{.ServerVersion}}'; then
+            echo 'Docker access is pending.'
+            test "$2" = true
+          fi
+          CHECK
+          if [[ "$CHECK_ONLY" == true ]]; then
+            echo 'SSH check completed; no deployment was performed.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # A bundle transfers the exact source without a GitHub credential on the server.
+          git bundle create "$RUNNER_TEMP/source.bundle" HEAD
+          ssh "${ssh_opts[@]}" -p "$DEPLOY_PORT" "$target" "mkdir -p '$DEPLOY_PATH/.runtime'"
+          scp "${ssh_opts[@]}" -P "$DEPLOY_PORT" "$RUNNER_TEMP/source.bundle" "$target:$DEPLOY_PATH/.runtime/source-$SOURCE_SHA.bundle"
+          ssh "${ssh_opts[@]}" -p "$DEPLOY_PORT" "$target" "bash -s -- '$DEPLOY_PATH' '$SOURCE_SHA' '$DEPLOY_URL'" <<'DEPLOY'
+          set -euo pipefail
+          cd "$1"
+          test -z "$(git status --porcelain)"
+          bundle=".runtime/source-$2.bundle"
+          trap 'rm -f "$bundle"' EXIT
+          git fetch "$bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$2"
+          git switch --detach "$2"
+          SMOKE_BASE_URL="$3" ./infra/deploy.sh
+          DEPLOY
+          curl --fail --silent --show-error "$DEPLOY_URL/api/health"
+          echo "Deployed $SOURCE_SHA to $DEPLOY_HOST" >> "$GITHUB_STEP_SUMMARY"

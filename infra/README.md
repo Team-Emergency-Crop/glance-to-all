@@ -69,32 +69,38 @@ Caddy 인증서와 상태는 named volume에 보관합니다. 일반 `down`은 �
 시간만 바뀌어 변경 없는 컨테이너까지 재시작하는 일을 막습니다. Compose 파일의 `provenance: false`가
 무시되는 [Docker Compose 버그](https://github.com/docker/compose/issues/14111)도 있어 CLI 옵션을 명시합니다.
 
-## 서버 계정을 받은 뒤
+## GTA 서버 초기 설정
 
-먼저 Docker 권한·GPU 드라이버/컨테이너 런타임·SSH 접근·DNS/방화벽을 확인합니다.
-서버에 기본 Compose를 적용하고, 도메인을 사용하는 경우 루트 `.env`에 아래 값을 설정합니다.
+- SSH: `gta_deploy@cspc.me:10022` (로컬 별칭 `gta_deploy`).
+- 저장소: `/home/gta_deploy/apps/glance-to-all`.
+- 공개 주소: `https://gta.cspc.me`.
+- 기존 nginx가 HTTPS를 처리하고 `127.0.0.1:8080`의 Web으로 전달합니다.
+  Compose의 localhost 바인딩과 `SITE_ADDRESS=:80`은 유지합니다.
 
-```dotenv
-WEB_BIND=0.0.0.0
-WEB_PORT=80
-WEB_TLS_PORT=443
-SITE_ADDRESS=docent.example.com
+서버에서 sudo가 필요한 최초 설정:
+
+```bash
+sudo bash /home/gta_deploy/apps/glance-to-all/infra/setup-server.sh
 ```
 
-실제 도메인과 외부 80/443 접근이 준비되면 Caddy가 HTTPS를 관리하고 `/api`·`/ws`를 Core에 전달합니다.
-휴대폰 카메라·마이크는 해당 HTTPS 주소에서 별도 검증합니다.
+이 스크립트는 GTA 전용 nginx site를 추가하고 기존 Certbot 계정으로 GTA 전용 인증서를 발급합니다.
+HTTP 인증 경로와 해당 인증서의 갱신 후 nginx reload hook을 구성하고 계정을 docker 그룹에 추가합니다.
+기존 site·인증서는 변경하지 않으며 Docker daemon을 재시작하지 않습니다.
+nginx 설정 검사 또는 인증서 발급 실패 시 이 스크립트가 변경한 site 설정을 복원합니다.
+그룹 반영에는 SSH 재접속이 필요합니다. sudo 비밀번호는 GitHub에 저장하지 않습니다.
 
-Vision의 CUDA 베이스 이미지·모델 의존성·GPU 장치 설정은 서버 환경을 확인한 뒤 추가합니다.
-가중치·이미지 색인·RAG 데이터는 서버 디렉터리/볼륨에 두며, 코드 배포 때 다운로드·재색인하지 않습니다.
+Vision의 CUDA 베이스 이미지·모델 의존성·GPU 장치 설정은 실제 GPU 컨테이너 동작 확인 후 추가합니다.
+현재 Vision은 CPU scaffold이며 GPU 모델 완료를 뜻하지 않습니다.
+가중치·이미지 색인·RAG 데이터는 서버 디렉터리/볼륨에 두며 코드 배포 때 다운로드·재색인하지 않습니다.
 Qdrant가 필요해질 때 영속 볼륨을 포함해 서비스 하나를 추가합니다.
 
-## 배포 명령과 향후 CD
+## 배포 명령과 SSH CD
 
 ```bash
 ./infra/deploy.sh
 ```
 
-HTTPS 도메인을 설정한 서버에서는 `SMOKE_BASE_URL=https://실제도메인 ./infra/deploy.sh`로 실행해
+서버에서는 `SMOKE_BASE_URL=https://gta.cspc.me ./infra/deploy.sh`로 실행해
 인증서 검증을 포함한 공개 주소를 검사합니다. 로컬 기본값은 `http://web`입니다.
 
 현재 checkout을 빌드한 뒤 서비스 갱신·health 대기·Web 경유 smoke를 순서대로 수행합니다.
@@ -102,7 +108,27 @@ HTTPS 도메인을 설정한 서버에서는 `SMOKE_BASE_URL=https://실제도�
 성공한 커밋은 `.runtime/last-successful-deploy`에 기록합니다. 커밋된 깨끗한 checkout에서 사용합니다.
 배포 중 짧은 중단과 Core 세션 초기화를 허용합니다.
 
-서버에서 첫 배포를 확인한 다음 GitHub Actions가 CI를 통과한 정확한 main SHA를 서버 checkout에 적용하고
-이 스크립트를 실행하도록 연결합니다. 배포는 동시에 하나만 실행하고 진행 중인 배포는 취소하지 않습니다.
-문제가 생기면 이전 성공 SHA를 별도 checkout에 적용한 뒤 같은 스크립트를 실행합니다.
-현재 SSH secret·자동 배포 workflow·레지스트리·별도 staging 환경은 추가하지 않습니다.
+CD workflow는 CI에 성공한 main push의 정확한 SHA를 checkout하고 Git bundle을 SSH로 전송합니다.
+서버에는 GitHub 접근용 토큰/키가 필요하지 않습니다. 서버 checkout은 배포 SHA에 detached 상태로 고정하며,
+기존 `.env`·모델·볼륨은 유지합니다. nginx는 배포마다 수정하지 않습니다.
+공개 HTTPS 주소를 통해 HTML/VAD 자산·HTTP·WebSocket·gRPC smoke를 수행합니다.
+배포는 동시에 하나만 실행하고 진행 중인 배포를 취소하지 않습니다. 더 최신 main이 있으면 오래된 자동 배포는 생략합니다.
+
+GitHub repository 설정:
+
+| 종류 | 이름 | 값 / 용도 |
+| --- | --- | --- |
+| Variable | `DEPLOY_HOST` | `cspc.me` |
+| Variable | `DEPLOY_PORT` | `10022` |
+| Variable | `DEPLOY_USER` | `gta_deploy` |
+| Variable | `DEPLOY_PATH` | `/home/gta_deploy/apps/glance-to-all` |
+| Variable | `DEPLOY_URL` | `https://gta.cspc.me` |
+| Variable | `DEPLOY_ENABLED` | 최초에는 `false`, 서버 첫 배포 검증 후 `true` |
+| Secret | `DEPLOY_SSH_KEY` | CD 전용 개인키. 개인 SSH 키와 분리 |
+| Secret | `DEPLOY_KNOWN_HOSTS` | 기존 신뢰된 SSH 연결로 확인한 서버 host key |
+
+Actions의 **CD → Run workflow → check_only=true**는 SSH 접속과 Docker 상태만 확인합니다.
+Docker 권한이 없어도 SSH 확인은 성공할 수 있으며 배포 완료를 의미하지 않습니다.
+`check_only=false`는 해당 main SHA의 CI 성공을 확인한 후 실제 배포합니다.
+최초 수동 배포와 공개 HTTPS/WS 검증이 통과한 다음 `DEPLOY_ENABLED=true`로 자동 배포를 켭니다.
+문제가 생기면 서버에서 이전 성공 SHA를 checkout하고 같은 배포 명령을 실행합니다.

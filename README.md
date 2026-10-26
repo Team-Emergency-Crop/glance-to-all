@@ -74,7 +74,8 @@ Web HTML·VAD 자산과 실제 HTTP/WebSocket/gRPC 연결을 확인합니다.
 
 CI는 PR/main 변경 시 기존 Web·Core 테스트, Web 빌드, Vision import, 연결 검사, 계약 재생성 차이와
 Compose 설정을 확인합니다. 문서만 바뀌면 생략하고, GPU·실제 외부 API·컨테이너 빌드는 실행하지 않습니다.
-서버 CD·필수 리뷰·병합 보호 규칙은 추가하지 않습니다.
+서버 CD는 별도 SSH workflow로 연결하며 첫 배포 확인 전에는 비활성화합니다.
+필수 리뷰·병합 보호 규칙은 추가하지 않습니다.
 
 ## 구조와 파트별 작업 위치
 
