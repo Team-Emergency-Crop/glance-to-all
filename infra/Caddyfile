@@ -8,6 +8,10 @@
     }
     handle {
         root * /srv
+        @audioLab path /audio_lab /audio_lab/
+        rewrite @audioLab /audio-lab.html
+        @visionLab path /vision_lab /vision_lab/
+        rewrite @visionLab /capture-lab.html
         file_server
     }
 }
