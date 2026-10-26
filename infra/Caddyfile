@@ -1,0 +1,17 @@
+{$SITE_ADDRESS::80} {
+    @backend path /api/* /ws/*
+    handle @backend {
+        reverse_proxy core:8000 {
+            # Forward streamed responses as soon as data arrives.
+            flush_interval -1
+        }
+    }
+    handle {
+        root * /srv
+        @audioLab path /audio_lab /audio_lab/
+        rewrite @audioLab /audio-lab.html
+        @visionLab path /vision_lab /vision_lab/
+        rewrite @visionLab /capture-lab.html
+        file_server
+    }
+}
