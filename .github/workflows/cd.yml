@@ -1,0 +1,80 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: Check the remote deployment connection without deploying
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: application-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' && vars.DEPLOY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_SCRIPT: ${{ vars.DEPLOY_SCRIPT }}
+      CHECK_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.check_only }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful CI for manual deployments
+        if: github.event_name == 'workflow_dispatch' && !inputs.check_only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&event=push&status=success" --jq '.total_count')
+          test "$runs" -gt 0
+      - name: Send the tested source to the remote deployment handler
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?}" "${DEPLOY_USER:?}" "${DEPLOY_PORT:?}" "${DEPLOY_SCRIPT:?}"
+          : "${SSH_PRIVATE_KEY:?}" "${SSH_KNOWN_HOSTS:?}"
+          [[ "$DEPLOY_SCRIPT" =~ ^/[a-zA-Z0-9_./-]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "$(git rev-parse origin/main)" != "$SOURCE_SHA" ]]; then
+            echo 'A newer main commit exists; skipping this superseded deployment.'
+            exit 0
+          fi
+          key_file=$(mktemp)
+          hosts_file=$(mktemp)
+          trap 'rm -f "$key_file" "$hosts_file"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$key_file"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts_file"
+          chmod 600 "$key_file" "$hosts_file"
+          ssh_opts=(-i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$hosts_file" -o ConnectTimeout=15 -p "$DEPLOY_PORT")
+          target="$DEPLOY_USER@$DEPLOY_HOST"
+          if [[ "$CHECK_ONLY" == true ]]; then
+            ssh "${ssh_opts[@]}" "$target" "bash '$DEPLOY_SCRIPT' --check"
+            echo 'Connection checked; no deployment was performed.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            git bundle create "$RUNNER_TEMP/source.bundle" HEAD
+            ssh "${ssh_opts[@]}" "$target" "bash '$DEPLOY_SCRIPT' '$SOURCE_SHA'" < "$RUNNER_TEMP/source.bundle"
+            echo "Deployed $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          fi

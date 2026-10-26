@@ -1,4 +1,4 @@
-# Compose 실행과 서버 전환
+# 공통 Compose 실행
 
 Docker Compose 2.39 이상을 사용합니다. 명령은 모두 저장소 루트에서 실행합니다.
 기본 Compose는 Web 정적 빌드+Caddy / Core / Vision 세 컨테이너이며 CPU로 실행됩니다.
@@ -65,44 +65,23 @@ Core의 `VISION_ADDRESS=vision:50051`, Vision의 `VISION_HOST=0.0.0.0`은 Compos
 
 VAD의 ONNX/WASM 자산은 설치된 npm 패키지에서 빌드 시 복사합니다. Git에 추가하지 않습니다.
 Caddy 인증서와 상태는 named volume에 보관합니다. 일반 `down`은 이 데이터를 유지합니다.
-서버 한 대에서 직접 빌드하므로 배포 빌드는 `--provenance=false`를 사용합니다. 빌드 메타데이터의
+캐시된 빌드의 이미지 식별자를 유지하려고 빌드는 `--provenance=false`를 사용합니다. 빌드 메타데이터의
 시간만 바뀌어 변경 없는 컨테이너까지 재시작하는 일을 막습니다. Compose 파일의 `provenance: false`가
 무시되는 [Docker Compose 버그](https://github.com/docker/compose/issues/14111)도 있어 CLI 옵션을 명시합니다.
 
-## 서버 계정을 받은 뒤
+## CD 연결 범위
 
-먼저 Docker 권한·GPU 드라이버/컨테이너 런타임·SSH 접근·DNS/방화벽을 확인합니다.
-서버에 기본 Compose를 적용하고, 도메인을 사용하는 경우 루트 `.env`에 아래 값을 설정합니다.
+앱 저장소에는 Dockerfile·Compose·공통 Caddy 설정·CI와 CD 연결 workflow를 둡니다.
+실제 서버의 nginx·도메인·인증서·계정 설정과 배포 스크립트는 인프라 담당자가 저장소 밖에서 관리합니다.
+팀원과 제출물 검토자는 위의 공통 Compose 명령으로 서버 계정 없이 실행할 수 있습니다.
 
-```dotenv
-WEB_BIND=0.0.0.0
-WEB_PORT=80
-WEB_TLS_PORT=443
-SITE_ADDRESS=docent.example.com
-```
+CD는 CI에 성공한 main의 정확한 SHA를 Git bundle로 전송하고 서버에 설치된 외부 처리기를 호출합니다.
+서버에는 GitHub 접근 토큰이 필요하지 않습니다. 배포는 동시에 하나만 실행하고 진행 중인 배포는 취소하지 않습니다.
 
-실제 도메인과 외부 80/443 접근이 준비되면 Caddy가 HTTPS를 관리하고 `/api`·`/ws`를 Core에 전달합니다.
-휴대폰 카메라·마이크는 해당 HTTPS 주소에서 별도 검증합니다.
+GitHub Variables에는 `DEPLOY_HOST`, `DEPLOY_PORT`, `DEPLOY_USER`, `DEPLOY_SCRIPT`를 설정합니다.
+Secrets에는 CD 전용 `DEPLOY_SSH_KEY`와 신뢰된 서버 host key인 `DEPLOY_KNOWN_HOSTS`를 설정합니다.
+이 값들은 소스에 커밋하지 않습니다. 서버 첫 배포 확인 후에만 `DEPLOY_ENABLED=true`로 자동 배포를 활성화합니다.
 
-Vision의 CUDA 베이스 이미지·모델 의존성·GPU 장치 설정은 서버 환경을 확인한 뒤 추가합니다.
-가중치·이미지 색인·RAG 데이터는 서버 디렉터리/볼륨에 두며, 코드 배포 때 다운로드·재색인하지 않습니다.
-Qdrant가 필요해질 때 영속 볼륨을 포함해 서비스 하나를 추가합니다.
-
-## 배포 명령과 향후 CD
-
-```bash
-./infra/deploy.sh
-```
-
-HTTPS 도메인을 설정한 서버에서는 `SMOKE_BASE_URL=https://실제도메인 ./infra/deploy.sh`로 실행해
-인증서 검증을 포함한 공개 주소를 검사합니다. 로컬 기본값은 `http://web`입니다.
-
-현재 checkout을 빌드한 뒤 서비스 갱신·health 대기·Web 경유 smoke를 순서대로 수행합니다.
-빌드 실패 시 실행 중인 서비스를 교체하지 않습니다. 실행/검사 실패 시 종료 코드로 실패를 보고하며 자동 복구는 하지 않습니다.
-성공한 커밋은 `.runtime/last-successful-deploy`에 기록합니다. 커밋된 깨끗한 checkout에서 사용합니다.
-배포 중 짧은 중단과 Core 세션 초기화를 허용합니다.
-
-서버에서 첫 배포를 확인한 다음 GitHub Actions가 CI를 통과한 정확한 main SHA를 서버 checkout에 적용하고
-이 스크립트를 실행하도록 연결합니다. 배포는 동시에 하나만 실행하고 진행 중인 배포는 취소하지 않습니다.
-문제가 생기면 이전 성공 SHA를 별도 checkout에 적용한 뒤 같은 스크립트를 실행합니다.
-현재 SSH secret·자동 배포 workflow·레지스트리·별도 staging 환경은 추가하지 않습니다.
+Actions의 CD 수동 실행은 `check_only=true`가 기본이며 외부 처리기의 접속 검사만 호출합니다.
+`check_only=false`는 해당 main SHA의 CI 성공을 확인한 후 실제 소스를 전송합니다.
+접속 검사 성공은 Docker/GPU/HTTPS 또는 실제 배포 완료를 의미하지 않습니다.

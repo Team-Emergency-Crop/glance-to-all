@@ -56,7 +56,7 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build --watch
 ```
 
 접속 주소는 같습니다. 의존성 변경 후에는 위 명령으로 다시 빌드합니다.
-설정·API 키·포트 변경, 컨테이너 단위 작업, 서버 전환은 [infra/README.md](infra/README.md)를 참고하세요.
+설정·API 키·포트 변경과 컨테이너 단위 작업은 [infra/README.md](infra/README.md)를 참고하세요.
 기본 공개 범위는 localhost입니다. 휴대폰 실증에는 신뢰되는 HTTPS/WSS와 별도 접속 경로가 필요합니다.
 
 ## 확인
@@ -74,7 +74,9 @@ Web HTML·VAD 자산과 실제 HTTP/WebSocket/gRPC 연결을 확인합니다.
 
 CI는 PR/main 변경 시 기존 Web·Core 테스트, Web 빌드, Vision import, 연결 검사, 계약 재생성 차이와
 Compose 설정을 확인합니다. 문서만 바뀌면 생략하고, GPU·실제 외부 API·컨테이너 빌드는 실행하지 않습니다.
-서버 CD·필수 리뷰·병합 보호 규칙은 추가하지 않습니다.
+CD workflow는 CI에 성공한 main 소스를 서버의 외부 배포 처리기로 전달합니다.
+실제 서버 설정·운영 스크립트는 인프라 담당자가 저장소 밖에서 관리하며, 접속 정보는 GitHub 설정에 둡니다.
+필수 리뷰·병합 보호 규칙은 추가하지 않습니다.
 
 ## 구조와 파트별 작업 위치
 
@@ -89,7 +91,7 @@ tools/contracts/          코드 생성 도구의 독립 환경
 pipelines/                색인 구축·검출 모델 학습
 experiments/              모델·RAG 비교 실험
 data/manifests/           작은 카탈로그·산출물 버전 메타데이터
-infra/                    Caddy·배포 실행·서버 전환 안내
+infra/                    공통 Caddy 설정·Compose 실행 안내
 compose.yaml              Web/Core/Vision 기본 실행
 compose.dev.yaml          HMR·reload·Vision Watch 개발 설정
 scripts/                  계약 생성·연결 검사
