@@ -10,6 +10,7 @@ macOS arm64, Docker Desktop / Engine 29.6.2, Compose 5.3.1에서 확인했습니
 - 기존 Web 단위 테스트 48개·Core 단위 테스트 50개, TypeScript 검사·Web production build 통과.
 - Vision import, protobuf 재생성 후 생성 코드 차이 없음, 두 Compose 설정과 배포 shell 구문 검사 통과.
 - 브라우저에서 기본 Compose의 Core 연결·Vision SERVING·WebSocket 세션 생성과 pong 확인.
+- 캐시된 빌드/실행을 반복해도 세 컨테이너의 시작 시각이 유지됨을 확인. 배포 빌드에는 `--provenance=false` 사용.
 
 기본 실행은 CPU scaffold입니다. 인식 501·AI readiness 503은 의도된 상태이며 health와 구분합니다.
 서버 SSH/CD·HTTPS 도메인·실제 GPU/모델·휴대폰 권한·실제 음성 API는 이번 검증 범위에 포함하지 않습니다.

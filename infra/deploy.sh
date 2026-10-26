@@ -8,7 +8,8 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-docker compose build
+# The CLI flag also handles Compose versions that ignore build.provenance=false.
+docker compose build --provenance=false
 docker compose up -d --wait --wait-timeout 120
 docker compose exec -T \
   -e SMOKE_BASE_URL="${SMOKE_BASE_URL:-http://web}" \

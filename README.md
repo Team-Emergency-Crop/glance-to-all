@@ -25,11 +25,12 @@ GitHub Free에서 작업 브랜치 → PR → Squash merge로 운영합니다.
 
 ## 실행
 
-필요 도구: Docker와 Docker Compose 2.32 이상. macOS/Windows는 Docker Desktop을 실행합니다.
+필요 도구: Docker와 Docker Compose 2.39 이상. macOS/Windows는 Docker Desktop을 실행합니다.
 호스트에 Python·uv·Node를 설치하지 않아도 세 서비스를 실행할 수 있습니다.
 
 ```bash
-docker compose up --build -d --wait
+docker compose build --provenance=false
+docker compose up -d --wait
 ```
 
 Web 정적 빌드+Caddy, Core, Vision을 실행합니다. 최초 빌드는 이미지·의존성을 내려받습니다.
