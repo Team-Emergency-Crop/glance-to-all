@@ -11,6 +11,9 @@ dist/
 !.env.example
 *.log
 .runtime/
+infra/server.env
+infra/*.pem
+infra/*.key
 data/raw/
 data/artifacts/
 apps/web/public/vad/

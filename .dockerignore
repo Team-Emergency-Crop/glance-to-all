@@ -11,6 +11,9 @@
 **/.env.*
 **/*.log
 .runtime
+infra/server.env
+infra/*.pem
+infra/*.key
 data
 experiments
 pipelines
