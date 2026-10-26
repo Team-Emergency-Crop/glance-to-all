@@ -1,5 +1,21 @@
 # 최소 실행 검증
 
+## 2026-10-26 · 서버 첫 배포
+
+Linux x86_64, Docker Engine 29.5.2, Compose 5.1.4, RTX 4080 SUPER 16GB에서 확인했습니다.
+
+- [GitHub Actions 실제 CD](https://github.com/Team-Emergency-Crop/glance-to-all/actions/runs/40310278864) 성공. 배포 SHA는 `0fd8e7a911e35aeb63e856efa85ae7776b286e70`.
+- Web/Core/Vision 모두 healthy. Web은 localhost에만 게시하고 기존 nginx를 통해 `https://gta.cspc.me`로 제공.
+- 인증서 hostname/신뢰 검증과 갱신 timer/hook 확인. 인증서 만료일은 2027-01-24.
+- 외부 HTTPS 경유 HTML 3개·VAD 자산 4개·HTTP·WebSocket ping/pong·Core→Vision gRPC·세션 정리 smoke 통과.
+- 실제 브라우저에서도 Core 연결, Vision SERVING, WSS 세션 생성과 pong 확인.
+- GPU 테스트 컨테이너의 `nvidia-smi`에서 RTX 4080 SUPER 조회 성공. 실제 CUDA 연산/모델 추론 검증은 아님.
+- 같은 checkout의 캐시된 배포를 반복해 세 컨테이너가 재시작되지 않음을 확인. 기존 다른 서비스의 시작 시각도 유지.
+
+`DEPLOY_ENABLED=true`로 설정했습니다. 이후 코드 변경은 main의 CI 성공 후 SSH로 배포합니다.
+현재 Vision은 모델 미연결이며 인식 501·AI readiness 503은 의도된 상태입니다.
+이 검증은 실제 인식·RAG·음성 API 통합이나 휴대폰 미디어 권한 검증을 포함하지 않습니다.
+
 ## 2026-10-26 · Compose와 CI 준비
 
 macOS arm64, Docker Desktop / Engine 29.6.2, Compose 5.3.1에서 확인했습니다.

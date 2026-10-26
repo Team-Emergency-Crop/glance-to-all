@@ -79,6 +79,7 @@ Caddy 인증서와 상태는 named volume에 보관합니다. 일반 `down`은 �
 현재 서버의 공개 주소는 `https://gta.cspc.me`입니다. 기존 nginx가 HTTPS를 처리하고
 `127.0.0.1:8080`의 Web으로 전달합니다. Core·Vision 포트는 외부에 공개하지 않습니다.
 Compose의 localhost 바인딩과 `SITE_ADDRESS=:80`은 유지합니다.
+2026-10-26 첫 서버 배포와 공개 HTTPS/WS 연결을 확인했으며 자동 CD를 활성화했습니다.
 
 최초 서버 설정:
 
@@ -115,6 +116,7 @@ Secrets에는 CD 전용 `DEPLOY_SSH_KEY`와 신뢰된 서버 host key인 `DEPLOY
 
 Actions의 CD 수동 실행은 `check_only=true`가 기본이며 SSH 접속과 Docker 상태만 확인합니다.
 `check_only=false`는 해당 main SHA의 CI 성공을 확인한 후 실제 소스를 전송합니다.
+문서만 바뀌어 CI가 생략된 SHA를 수동 배포하려면 먼저 Actions에서 해당 main의 CI를 수동 실행합니다.
 접속 검사 성공은 Docker/GPU/HTTPS 또는 실제 배포 완료를 의미하지 않습니다.
 문제가 생기면 서버에서 이전 성공 SHA를 checkout하고 같은 배포 명령을 실행합니다.
 

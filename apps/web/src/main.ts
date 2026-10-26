@@ -4,6 +4,10 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <p class="eyebrow">GLANCE-TO-ALL · DEVELOPMENT</p>
   <h1>개발 연결 확인</h1>
   <p>Web · Core · Vision의 최소 실행 환경입니다.<br>작품 인식과 음성 대화는 각 파트에서 연결할 예정입니다.</p>
+  <nav class="actions lab-links" aria-label="실험실 이동">
+    <a class="button-link" href="/audio_lab">오디오 실험실</a>
+    <a class="button-link" href="/vision_lab">Vision · 카메라 실험실</a>
+  </nav>
   <section aria-label="서비스 상태">
     <div class="status"><span>Core API</span><strong id="core">확인 전</strong></div>
     <div class="status"><span>Vision gRPC</span><strong id="vision">확인 전</strong></div>
@@ -18,7 +22,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     </div>
     <pre id="events" aria-live="polite">연결 전</pre>
   </section>
-  <p class="note">카메라·마이크 권한은 요청하지 않습니다. VAD·STT·TTS·RAG·인식 모델은 미구현입니다.</p>
+  <p class="note">이 화면에서는 카메라·마이크 권한을 요청하지 않습니다. 각 실험실에서 시작 버튼을 눌러 기능을 확인할 수 있습니다.</p>
 `;
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;

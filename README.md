@@ -37,8 +37,8 @@ Web 정적 빌드+Caddy, Core, Vision을 실행합니다. 최초 빌드는 이�
 기본 실행에는 `.env`·API 키·GPU가 필요하지 않습니다.
 
 - Web: http://localhost:8080
-- 음성 실험실: http://localhost:8080/audio-lab.html
-- 카메라 실험실: http://localhost:8080/capture-lab.html
+- 음성 실험실: http://localhost:8080/audio_lab
+- Vision·카메라 실험실: http://localhost:8080/vision_lab
 - Core HTTP·WebSocket은 Web의 `/api`·`/ws`로 접근하며 Core·Vision 포트는 외부에 공개하지 않습니다.
 
 로그 확인과 종료:
