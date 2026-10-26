@@ -1,0 +1,36 @@
+# docker compose -f compose.yaml -f compose.dev.yaml up --build
+services:
+  web:
+    build:
+      target: dev
+    environment:
+      CORE_PROXY_TARGET: http://core:8000
+    volumes:
+      - ./apps/web/src:/app/apps/web/src:ro
+      - ./apps/web/index.html:/app/apps/web/index.html:ro
+      - ./apps/web/audio-lab.html:/app/apps/web/audio-lab.html:ro
+      - ./apps/web/capture-lab.html:/app/apps/web/capture-lab.html:ro
+      - ./apps/web/vite.config.ts:/app/apps/web/vite.config.ts:ro
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1/').then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
+
+  core:
+    command: [uvicorn, "glance_core.main:app", --host, 0.0.0.0, --port, "8000", --reload]
+    volumes:
+      - ./apps/core/src:/app/apps/core/src:ro
+      - ./contracts/python/src:/app/contracts/python/src:ro
+
+  vision:
+    volumes:
+      - ./apps/vision/src:/app/apps/vision/src:ro
+      - ./contracts/python/src:/app/contracts/python/src:ro
+    develop:
+      watch:
+        - path: ./apps/vision/src
+          action: restart
+          ignore:
+            - __pycache__/
+        - path: ./contracts/python/src
+          action: restart
+          ignore:
+            - __pycache__/

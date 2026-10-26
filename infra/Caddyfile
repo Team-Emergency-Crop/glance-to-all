@@ -1,0 +1,13 @@
+{$SITE_ADDRESS::80} {
+    @backend path /api/* /ws/*
+    handle @backend {
+        reverse_proxy core:8000 {
+            # Forward streamed responses as soon as data arrives.
+            flush_interval -1
+        }
+    }
+    handle {
+        root * /srv
+        file_server
+    }
+}

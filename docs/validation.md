@@ -1,5 +1,23 @@
 # 최소 실행 검증
 
+## 2026-10-26 · Compose와 CI 준비
+
+macOS arm64, Docker Desktop / Engine 29.6.2, Compose 5.3.1에서 확인했습니다.
+
+- Web/Core/Vision 이미지 빌드와 기본 Compose의 세 서비스 healthy.
+- Caddy 경유 HTML 3개·VAD 자산 4개·HTTP·WebSocket ping/pong·Core→Vision gRPC·세션 정리.
+- 개발용 Compose에서도 같은 smoke 통과. 실제 소스 변경으로 Vite 반영, Core reload, Vision Watch 재시작 확인 후 복원.
+- 기존 Web 단위 테스트 48개·Core 단위 테스트 50개, TypeScript 검사·Web production build 통과.
+- Vision import, protobuf 재생성 후 생성 코드 차이 없음, 두 Compose 설정과 배포 shell 구문 검사 통과.
+- 브라우저에서 기본 Compose의 Core 연결·Vision SERVING·WebSocket 세션 생성과 pong 확인.
+- 캐시된 빌드/실행을 반복해도 세 컨테이너의 시작 시각이 유지됨을 확인. 배포 빌드에는 `--provenance=false` 사용.
+
+기본 실행은 CPU scaffold입니다. 인식 501·AI readiness 503은 의도된 상태이며 health와 구분합니다.
+서버 SSH/CD·HTTPS 도메인·실제 GPU/모델·휴대폰 권한·실제 음성 API는 이번 검증 범위에 포함하지 않습니다.
+GitHub CI는 GPU·외부 API 없이 기존 테스트/빌드·연결·계약·설정 검사만 수행하도록 구성했습니다.
+
+## 2026-10-16 · 초기 scaffold
+
 2026-10-16, macOS arm64, Python 3.11.17, uv 0.13.1, Node.js 24.18.0.
 
 통과한 범위:

@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 const corePort = process.env.CORE_PORT ?? "8000";
+const coreTarget = process.env.CORE_PROXY_TARGET ?? `http://127.0.0.1:${corePort}`;
 
 export default defineConfig({
   build: {
@@ -15,11 +16,12 @@ export default defineConfig({
   },
   server: {
     host: "127.0.0.1",
+    allowedHosts: ["web"],
     port: Number(process.env.WEB_PORT ?? "5173"),
     strictPort: true,
     proxy: {
-      "/api": `http://127.0.0.1:${corePort}`,
-      "/ws": { target: `ws://127.0.0.1:${corePort}`, ws: true },
+      "/api": coreTarget,
+      "/ws": { target: coreTarget, ws: true },
     },
   },
 });

@@ -25,44 +25,56 @@ GitHub Free에서 작업 브랜치 → PR → Squash merge로 운영합니다.
 
 ## 실행
 
-필요 도구: Python 3.11 이상(실제 앱은 uv가 Python 3.11을 준비), uv, Node.js 24.18.0/npm.
-`uv`가 PATH에 없다면 `~/.local/bin/uv`도 실행 스크립트가 찾습니다.
-아래 직접 `uv`를 호출하는 명령에서는 해당 경로로 바꾸거나 PATH에 추가하세요.
+필요 도구: Docker와 Docker Compose 2.39 이상. macOS/Windows는 Docker Desktop을 실행합니다.
+호스트에 Python·uv·Node를 설치하지 않아도 세 서비스를 실행할 수 있습니다.
 
 ```bash
-python3 scripts/bootstrap.py
-python3 scripts/dev.py
+docker compose build --provenance=false
+docker compose up -d --wait
 ```
 
-첫 명령은 최소 의존성·각 Python 환경·공통 계약 생성·Web 의존성을 준비합니다.
-두 번째 명령은 Vision·Core·Web을 함께 실행합니다. 종료는 Ctrl+C이며 실행한 자식 프로세스만 정리합니다.
+Web 정적 빌드+Caddy, Core, Vision을 실행합니다. 최초 빌드는 이미지·의존성을 내려받습니다.
+기본 실행에는 `.env`·API 키·GPU가 필요하지 않습니다.
 
-- Web: http://127.0.0.1:5173
-- Core OpenAPI: http://127.0.0.1:8000/docs
-- Vision gRPC: 127.0.0.1:50051
+- Web: http://localhost:8080
+- 음성 실험실: http://localhost:8080/audio-lab.html
+- 카메라 실험실: http://localhost:8080/capture-lab.html
+- Core HTTP·WebSocket은 Web의 `/api`·`/ws`로 접근하며 Core·Vision 포트는 외부에 공개하지 않습니다.
 
-포트가 사용 중이면 기존 프로그램을 종료하지 말고 환경 변수로 지정하세요.
+로그 확인과 종료:
 
 ```bash
-CORE_PORT=18000 VISION_PORT=15051 WEB_PORT=15173 python3 scripts/dev.py
+docker compose logs -f
+docker compose down
 ```
 
-`.env.example`은 설정 설명용입니다. 자동으로 로드하지 않으며 실행 환경 변수로 주입합니다.
-기본 실행은 localhost 개발용입니다. 휴대폰 Web 접속·카메라·마이크 실증에는 신뢰되는 HTTPS/WSS와 접속 주소 설정이 추가로 필요합니다.
+코드를 수정하며 개발할 때는 개발용 설정을 함께 사용합니다. Web은 Vite HMR, Core는 자동 reload,
+Vision은 Compose Watch로 재시작합니다. 기존 실행이 있다면 먼저 `docker compose down`합니다.
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml up --build --watch
+```
+
+접속 주소는 같습니다. 의존성 변경 후에는 위 명령으로 다시 빌드합니다.
+설정·API 키·포트 변경, 컨테이너 단위 작업, 서버 전환은 [infra/README.md](infra/README.md)를 참고하세요.
+기본 공개 범위는 localhost입니다. 휴대폰 실증에는 신뢰되는 HTTPS/WSS와 별도 접속 경로가 필요합니다.
 
 ## 확인
 
 실행 중인 환경에서:
 
 ```bash
-uv run --directory apps/core --locked python ../../scripts/smoke.py
-npm --prefix apps/web run build
+docker compose exec -T -e SMOKE_BASE_URL=http://web -e SMOKE_CHECK_WEB=1 core python /app/scripts/smoke.py
 ```
 
-포트를 변경했다면 smoke 명령에도 같은 CORE_PORT를 전달합니다.
-연결 테스트는 실제 HTTP/WebSocket/gRPC를 사용합니다. 인식 요청은 모델 미연결을 나타내는 HTTP 501 / gRPC UNIMPLEMENTED가 정상입니다.
+Web HTML·VAD 자산과 실제 HTTP/WebSocket/gRPC 연결을 확인합니다.
+인식 요청은 모델 미연결을 나타내는 HTTP 501 / gRPC UNIMPLEMENTED가 정상입니다.
 `/api/health`는 Core 생존 확인, `/api/vision/status`는 gRPC 전송 확인입니다.
-`/api/ready`는 AI 기능 미구현으로 503을 반환하며, 모델 준비 완료로 오인하지 않도록 구분했습니다.
+`/api/ready`는 AI 기능 미연결로 503을 반환합니다. Compose는 생존/전송 health만 검사합니다.
+
+CI는 PR/main 변경 시 기존 Web·Core 테스트, Web 빌드, Vision import, 연결 검사, 계약 재생성 차이와
+Compose 설정을 확인합니다. 문서만 바뀌면 생략하고, GPU·실제 외부 API·컨테이너 빌드는 실행하지 않습니다.
+서버 CD·필수 리뷰·병합 보호 규칙은 추가하지 않습니다.
 
 ## 구조와 파트별 작업 위치
 
@@ -77,8 +89,10 @@ tools/contracts/          코드 생성 도구의 독립 환경
 pipelines/                색인 구축·검출 모델 학습
 experiments/              모델·RAG 비교 실험
 data/manifests/           작은 카탈로그·산출물 버전 메타데이터
-infra/                    시연 환경 구성 연결 위치
-scripts/                  준비·전체 실행·연결 검사
+infra/                    Caddy·배포 실행·서버 전환 안내
+compose.yaml              Web/Core/Vision 기본 실행
+compose.dev.yaml          HMR·reload·Vision Watch 개발 설정
+scripts/                  계약 생성·연결 검사
 docs/                     아키텍처·협업·검증 기록
 ```
 
@@ -102,7 +116,7 @@ npm --prefix apps/web install <package>
 uv run --directory tools/contracts --locked python ../../scripts/generate_contracts.py
 ```
 
-생성 코드는 저장소에 포함하여 앱 실행 시 생성기를 요구하지 않게 합니다.
+이 명령에는 호스트의 uv가 필요합니다. 생성 코드는 저장소에 포함하여 컨테이너 실행 시 생성기를 요구하지 않게 합니다.
 수정은 .proto에서 하고 재생성합니다. 도구와 런타임의 버전을 함께 확인하세요.
 
 ## 기준 문서
