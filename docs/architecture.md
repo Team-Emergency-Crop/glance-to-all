@@ -73,16 +73,17 @@ flowchart TB
 
 ## 현재 실행 가능한 구조
 
-현재는 연결 확인용 scaffold입니다. 개발용 Vite proxy가 `/api`와 `/ws`를 Core에 전달합니다.
+현재 통합 경로는 연결 확인용 scaffold입니다. 기본 Compose는 Caddy가 Web 정적 파일과 `/api`·`/ws` 프록시를 제공합니다.
+개발용 Compose 설정에서는 Vite가 같은 경로를 Core에 전달합니다.
 프레임 업로드 API는 구현되어 있으나 Web의 실제 카메라 업로드 UI는 아직 없습니다.
 
 ```mermaid
 flowchart LR
     Browser["브라우저 · 개발 연결 확인 화면"]
-    Vite["Vite dev server · 127.0.0.1:5173"]
-    Core["Core · 127.0.0.1:8000 · 1 worker"]
+    Vite["Web · localhost:8080 · Caddy / 개발 시 Vite"]
+    Core["Core · core:8000 · 1 worker"]
     Sessions["메모리 SessionStore · 세션 ID / 다음 frame_seq"]
-    Vision["Vision gRPC · 127.0.0.1:50051"]
+    Vision["Vision gRPC · vision:50051"]
     Stub["VisionPipeline · 모델 미연결"]
 
     Browser --> Vite
@@ -106,7 +107,7 @@ Core와 Vision은 각각 `pyproject.toml`·`uv.lock`·`.venv`를 갖습니다.
 루트 uv workspace는 두지 않으며 Voice·RAG는 현재 Core의 환경을 공유합니다.
 세션은 Core 한 worker의 메모리에만 있고 재시작·재연결 시 복원되지 않습니다.
 개발 실행은 localhost용이며, 모바일 접속에는 HTTPS/WSS·주소·권한 설정을 추가해야 합니다.
-기본 포트는 [실행 스크립트](../scripts/dev.py)의 환경 변수로 변경할 수 있습니다.
+기본 포트와 실행 설정은 [Compose 안내](../infra/README.md)를 따릅니다. Core·Vision 포트는 외부에 공개하지 않습니다.
 
 ## 작품 인식에서 자동 해설까지 · 목표 흐름
 
