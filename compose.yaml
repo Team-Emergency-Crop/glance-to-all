@@ -1,0 +1,80 @@
+name: glance-to-all
+
+x-runtime: &runtime
+  restart: unless-stopped
+  init: true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  web:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: runtime
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
+      - "${WEB_BIND:-127.0.0.1}:${WEB_TLS_PORT:-8443}:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      core:
+        condition: service_healthy
+    healthcheck:
+      # Local admin API works with both HTTP and automatic HTTPS site configs.
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:2019/config/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  core:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: apps/core/Dockerfile
+    env_file:
+      - path: ./apps/core/.env
+        required: false
+    environment:
+      VISION_ADDRESS: vision:50051
+    depends_on:
+      vision:
+        condition: service_healthy
+    healthcheck:
+      # /api/ready intentionally returns 503 until AI features are connected.
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  vision:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: apps/vision/Dockerfile
+    env_file:
+      - path: ./apps/vision/.env
+        required: false
+    environment:
+      VISION_HOST: 0.0.0.0
+      VISION_PORT: "50051"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import grpc; from grpc_health.v1 import health_pb2, health_pb2_grpc; r = health_pb2_grpc.HealthStub(grpc.insecure_channel('127.0.0.1:50051')).Check(health_pb2.HealthCheckRequest(service=''), timeout=2); assert r.status == health_pb2.HealthCheckResponse.SERVING"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  caddy_data:
+  caddy_config:

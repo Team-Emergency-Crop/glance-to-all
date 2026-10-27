@@ -9,8 +9,11 @@ p { line-height: 1.75; }
 section { margin: 24px 0; padding: 24px; background: #fff; border: 1px solid #dce2d8; border-radius: 14px; }
 .status { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-button { padding: 11px 16px; background: #214e41; border: 1px solid #214e41; border-radius: 7px; color: white; font: inherit; cursor: pointer; }
+button, .button-link { padding: 11px 16px; background: #214e41; border: 1px solid #214e41; border-radius: 7px; color: white; font: inherit; cursor: pointer; }
+.button-link { display: inline-block; text-decoration: none; }
+.button-link:hover { background: #183b31; }
+.lab-links { margin: 24px 0; }
 button:disabled { background: #e5e8e3; color: #68746e; border-color: #e5e8e3; cursor: default; }
-button:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }
+button:focus-visible, .button-link:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }
 pre { padding: 16px; background: #f3f5f2; border-radius: 8px; overflow: auto; max-height: 300px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .note { font-size: 13px; color: #59675e; }

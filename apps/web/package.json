@@ -7,8 +7,9 @@
   "scripts": {
     "prepare:vad": "node scripts/prepare-vad-assets.mjs",
     "dev": "vite",
+    "test": "node --test tests/*.test.mjs",
     "check": "tsc --noEmit",
-    "build": "npm run check && vite build"
+    "build": "npm run prepare:vad && npm run check && vite build"
   },
   "devDependencies": {
     "typescript": "7.0.2",

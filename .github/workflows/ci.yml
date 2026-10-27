@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm --prefix apps/web ci
+      - run: npm --prefix apps/web test
+      - run: npm --prefix apps/web run build
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: '0.13.1'
+          enable-cache: true
+          cache-dependency-glob: '**/uv.lock'
+      - run: uv sync --directory apps/core --locked
+      - run: uv sync --directory apps/vision --locked
+      - run: uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -v
+      - run: uv run --directory apps/vision --locked python -c 'import glance_vision.grpc_server'
+      - name: Check HTTP, WebSocket and gRPC transports
+        shell: bash
+        run: |
+          uv run --directory apps/vision --locked python -m glance_vision.grpc_server &
+          vision_pid=$!
+          uv run --directory apps/core --locked uvicorn glance_core.main:app --host 127.0.0.1 --port 8000 --workers 1 &
+          core_pid=$!
+          trap 'kill "$core_pid" "$vision_pid" 2>/dev/null || true' EXIT
+          timeout 30 bash -c 'until curl -fsS http://127.0.0.1:8000/api/vision/status >/dev/null; do sleep 1; done'
+          uv run --directory apps/core --locked python ../../scripts/smoke.py
+      - name: Check generated contracts
+        run: |
+          uv run --directory tools/contracts --locked python ../../scripts/generate_contracts.py
+          git diff --exit-code -- contracts/python
+          test -z "$(git ls-files --others --exclude-standard contracts/python)"
+      - name: Validate Compose configuration
+        run: |
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.dev.yaml config --quiet

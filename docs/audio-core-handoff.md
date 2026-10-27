@@ -1,9 +1,6 @@
 # 오디오–Core 연동 준비
 
-
 ## 이미 정한 방향
-
-
 
 | 항목 | 연결 기준 |
 | --- | --- |
@@ -11,7 +8,7 @@
 | Web–Core 전송 | 제어 JSON + 음성 binary. binary 헤더·시작/끝·크기·순서는 Core의 최종 스키마에 맞춘다. |
 | 스트리밍 | 발화 중 STT 입력을 우선 실험하고, 전체 답변 생성 완료 전에 첫 음성을 재생하는 것이 목표다. 현재 구현과는 아래에서 구분한다. |
 | RAG 입력 | RAG가 `text_delta`를 제공하고 Voice가 구절로 모은다. Core가 RAG와 Voice의 iterator/task를 연결한다. |
-| 상태·취소 | Core가 세션·작품 문맥·턴 발급·취소를 소유한다. Web은 발화 시작 시 로컬 재생부터 즉시 멈추고 Core에 알린다. |
+| 상태·취소 | Core가 세션·작품 문맥·턴 발급·취소를 소유한다. Web은 발화 시작 시 로컬 재생부터 즉시 멈추고 `speech_start`로 알리는 방향이다. 이를 받은 Core가 취소 대상을 결정한다. 실제 송수신 연결은 남아 있다. |
 
 ## 지금 제공하는 함수와 데이터
 
@@ -21,7 +18,7 @@
 | Web 입력 → Voice STT | `AudioPayload(data=pcm_bytes, sample_rate_hz=16000)` → `await voice.transcribe(audio)` → `TranscriptResult(text, language, provider_interaction_id)`. | Core가 전송 검증·음성 조립 후 raw PCM을 전달한다. WAV 파일을 받는 경로라면 `AudioPayload.from_wav(wav_bytes)`를 쓴다. 현재 STT는 완성 발화의 단발 호출이다. |
 | RAG → Voice | `iter_speech(deltas, voice.synthesize, settings, queue_size=2)`에서 `deltas`는 `AsyncIterable[str]`다. | Core가 낭독할 문자열만 전달한다. RAG 상태·sources는 별도로 처리한다. 이미 출력한 텍스트를 수정하는 delta는 현재 구절화 경계와 맞지 않으므로 RAG와 의미를 확인한다. |
 | Voice → Core 출력 | `SynthesizedPhrase(index, text, audio)`. `audio`는 `AudioFileResult`이며 `data: bytes`, `mime_type`, `container`, `encoding`, `sample_rate_hz`, `channels`, `sample_count`, `duration_ms`를 제공한다. | Core가 세션·턴·문맥·출력 식별자를 붙이고 실제 포맷과 WAV 바이트를 Web으로 전달한다. `index`는 iterator마다 0부터 시작하는 구절 번호다. 공통 청크 번호로 그대로 취급하지 않는다. |
-| Core 출력 → Web 재생 | `PlaybackQueue.enqueue([{ id, label, audio: Blob }])`, `play()`, `stop()`, `dispose()`. 이벤트는 `started / ended / stopped / error`다. | Web 연결부가 수신·재생 직전 턴과 문맥을 검사하고 완성 WAV Blob을 담는다. 로컬 큐의 세대 번호는 서버 `turn_id`가 아니다. `stopped/error`는 현재 항목 정보가 없을 수도 있으므로 출력 상태를 별도로 관리한다. |
+| Core 출력 → Web 재생 | `AudioReceiver`의 `connect / activate / setContext / receive / finish / cancel / speechStart`가 완성 WAV를 기존 `PlaybackQueue`에 연결한다. 재생 이벤트는 `started / ended / stopped / error`다. | Core의 확정 상태와 수신 WAV를 이 내부 함수로 매핑하는 전송 연결부를 추가한다. 현재 턴·문맥 밖의 음성과 늦은 이전 취소를 차단한다. 로컬 큐의 세대 번호는 서버 `turn_id`가 아니며 함수 입력은 확정된 WS 스키마가 아니다. |
 
 공급자 호출 ID는 Core의 `turn_id`와 별개다. `TranscriptResult.language`는 현재 `None`이며 감지 언어를 추정하지 않는다.
 빈 전사는 빈 문자열로 반환하므로 Core가 후속 RAG/TTS 호출을 막는다. UNKNOWN 작품으로 새 해설을 생성하지 않는다.
@@ -29,6 +26,29 @@
 현재 TTS는 구절 하나의 완성 WAV를 반환한다. 공급자가 생성 중인 PCM 청크를 받는 기능은 미구현이다.
 WAV 바이트를 전송 단위로 나누면 Web 연결부에서 해당 구절의 전체 파일을 조립한 뒤 Blob 하나로 큐에 넣는다.
 raw PCM 청크를 직접 연속 재생하는 경로는 별도 구현이 필요하다.
+
+### Web에서 먼저 준비한 수신 경계
+
+`AudioTurnRef { sessionId: string, turnId: string, artworkContextVersion: number }`와
+`ReceivedPhrase { ref, index, label, audio: Blob }`는 Web 내부 TypeScript 인터페이스다.
+Core가 확정한 최신 상태를 순서대로 `connect / activate / setContext`에 적용하고,
+완성 WAV만 `receive`에 넣는다. 이 함수가 Core의 턴을 발급하거나 실제 메시지의 신뢰성을 검증하지는 않는다.
+문맥 버전은 같은 작품으로 돌아와도 증가시킨다. 네트워크 필드명·타입 대응은 Core 최종 계약에 맞춘다.
+
+구절 번호는 턴마다 0부터 순서대로 받으며 중복·순서 오류는 폐기한다. 재정렬·재전송은 하지 않는다.
+`finish(ref, totalPhrases)`는 모든 완성 WAV를 전달한 뒤 적용한다. 전송 청크 수인 `total_chunks`와
+WAV 구절 수는 같은 개념이 아니므로 Core에서 어떻게 대응할지 정해야 한다.
+수신 개수와 종료 개수가 다르면 오류이며, 개수가 맞아도 마지막 `ended` 전에는 재생 완료가 아니다.
+
+VAD의 발화 시작은 `speechStart(clientUtteranceId)`로 로컬 큐를 먼저 비운다.
+이어 호출되는 `onSpeechStart`에 실제 `speech_start` 송신을 붙이고, Core는 자신이 관리하는 활성 턴을 취소한다.
+현재 콜백은 Mock 로그만 남긴다. 별도 `interrupt`는 이 끼어들기 경로에 중복 송신하지 않는 방향이며,
+발화 없는 정지 기능이 필요하면 용도를 따로 맞춘다. `clientUtteranceId`의 발화 종료·오탐 연결도 실제 송신 연결 때 추가한다.
+
+`/audio-lab.html`에서 정상·취소·턴 교체·문맥 교체·중복 상황을 Core 없이 시험할 수 있다.
+수신→재생, 재생 요청→재생, 구절 사이 간격, 로컬 중단 처리 시간을 표시한다.
+이는 브라우저 관찰값이며 Bluetooth의 실제 소리 지연과는 구분한다.
+호출 방법과 청취 순서는 [수신·재생 README](../apps/web/src/playback/README.md)를 참조한다.
 
 호출 예시와 자원 수명은 [Voice README](../apps/core/src/glance_core/voice/README.md), Web 콜백은 [VAD](../apps/web/src/vad/vad.ts)와 [재생 큐](../apps/web/src/playback/queue.ts)를 참조한다.
 
