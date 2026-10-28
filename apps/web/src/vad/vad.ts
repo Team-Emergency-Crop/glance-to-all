@@ -1,15 +1,7 @@
 import type { RealTimeVADOptions } from "@ricky0123/vad-web";
 import { createVadEngine } from "./vad-engine.ts";
 import type { VadEngine, VadEngineFactory } from "./vad-engine.ts";
-
-
-const VAD_TUNING = {
-  positiveSpeechThreshold: 0.3, // 높이면 말 시작 판단이 엄격해져 작은 목소리를 놓칠 수 있음
-  negativeSpeechThreshold: 0.25, // 높이면 비음성 판정이 쉬워져 말끝이 일찍 잘릴 수 있음
-  redemptionMs: 1400, // 늘리면 중간 쉼을 더 허용하지만 종료 판단도 늦어짐
-  preSpeechPadMs: 800, // 늘리면 첫 음절 보호 범위와 앞쪽 잡음이 함께 늘어남
-  minSpeechMs: 400, // 높이면 짧은 오탐을 줄이지만 "네" 같은 짧은 답도 버릴 수 있음
-};
+import { MAX_UTTERANCE_MS, VAD_MODEL, VAD_SAMPLE_RATE, VAD_TUNING } from "./settings.ts";
 
 // VAD에 전달할 설정과 이벤트 처리 방식 생성
 // 공식 API: https://docs.vad.ricky0123.com/user-guide/api/
@@ -32,9 +24,6 @@ export interface VadCallbacks {
   onSpeechEnd: (segment: SpeechSegment) => void;
   onVADMisfire: () => void;
 }
-
-// vad-web의 onSpeechEnd 출력: 모델 종류와 무관하게 16kHz
-const VAD_SAMPLE_RATE = 16000;
 
 // 라이브러리에 전달할 객체 생성
 export function createVadOptions(
@@ -70,7 +59,7 @@ export function createVadOptions(
     startOnLoad: false,
 
     // 첫 시험 모델. 품질 비교·튜닝 전
-    model: "v5",
+    model: VAD_MODEL,
 
     // prepare:vad로 준비한 public/vad/의 자산 URL
     // 파일명을 뒤에 붙이므로 마지막 / 유지
@@ -121,9 +110,6 @@ interface VadRun {
   speechSamples: number;
   frameSamples: number;
 }
-
-// 초기 실험 상한. 처리된 오디오 길이 기준으로 제한하고 초과 발화는 제출하지 않음
-const MAX_UTTERANCE_MS = 15000;
 
 export class VadSession {
   private callbacks: VadSessionCallbacks;
