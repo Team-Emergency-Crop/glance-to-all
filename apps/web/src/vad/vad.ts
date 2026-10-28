@@ -106,6 +106,7 @@ interface VadSessionCallbacks extends VadCallbacks {
 interface VadRun {
   engine: VadEngine | null;
   acceptingEvents: boolean;
+  discardPending: boolean;
   speaking: boolean;
   speechSamples: number;
   frameSamples: number;
@@ -127,7 +128,7 @@ export class VadSession {
   }
 
   private isAccepting(run: VadRun) {
-    return this.isCurrent(run) && run.acceptingEvents;
+    return this.isCurrent(run) && run.acceptingEvents && !run.discardPending;
   }
 
   private async release(run: VadRun) {
@@ -155,7 +156,7 @@ export class VadSession {
   async start(input: VadInput): Promise<void> {
     if (this.disposed || this.run) return;
     const run: VadRun = {
-      engine: null, acceptingEvents: false, speaking: false, speechSamples: 0, frameSamples: 0,
+      engine: null, acceptingEvents: false, discardPending: false, speaking: false, speechSamples: 0, frameSamples: 0,
     };
     this.run = run;
     this.callbacks.onState("loading", "모델·오디오 처리기를 준비 중입니다. 로딩 중에도 종료할 수 있습니다.");
@@ -184,13 +185,22 @@ export class VadSession {
       },
     });
     options.onFrameProcessed = (probabilities, frame) => {
-      if (!this.isAccepting(run)) return;
+      if (!this.isCurrent(run) || !run.acceptingEvents) return;
+      // 이전 프레임이 끝나면 엔진이 버퍼·모델 상태를 초기화하므로 다음 프레임부터 받는다.
+      run.discardPending = false;
       run.frameSamples = frame.length;
       this.callbacks.onProbability(probabilities.isSpeech);
       if (run.speaking) {
         run.speechSamples += frame.length;
         if (run.speechSamples >= VAD_SAMPLE_RATE * MAX_UTTERANCE_MS / 1000) {
-          void this.fail(run, new Error("최대 발화 길이 15초에 도달해 입력을 종료했습니다. 이 발화는 제출하지 않습니다. 다시 시작해 짧게 말해 주세요."));
+          run.discardPending = true;
+          run.speaking = false;
+          run.speechSamples = 0;
+          run.engine?.reset();
+          this.callbacks.onProbability(0);
+          const message = "15초 상한 발화를 폐기했습니다. 마이크 입력을 유지하고 다음 말을 기다립니다.";
+          this.callbacks.onState("listening", message);
+          this.callbacks.onLog(message);
         }
       }
     };

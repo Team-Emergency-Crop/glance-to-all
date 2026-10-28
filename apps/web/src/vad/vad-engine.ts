@@ -2,6 +2,7 @@ import type { MicVAD, RealTimeVADOptions } from "@ricky0123/vad-web";
 
 export interface VadEngine {
   start(): Promise<void>;
+  reset(): void;
   dispose(): Promise<void>;
 }
 
@@ -11,9 +12,10 @@ export type VadEngineFactory = (
 ) => Promise<VadEngine>;
 
 // 0.0.31의 destroy()는 시작 전·시작 실패 시 정리할 수 없어 이 경로만 별도 처리
-// 의존성 버전 변경 시 라이브러리의 start/destroy 구현과 함께 확인
+// 의존성 버전 변경 시 start/destroy와 내부 frameProcessor.reset 구현을 함께 확인
 interface MicVadResources {
   model: { release(): Promise<void> };
+  frameProcessor: { reset(): void };
   _mediaStreamAudioSourceNode: MediaStreamAudioSourceNode | null;
   _vadNode: AudioWorkletNode | ScriptProcessorNode | null;
 }
@@ -32,6 +34,7 @@ export const createVadEngine: VadEngineFactory = async (options, onError) => {
       ort.env.wasm.numThreads = 1;
     },
   });
+  const resources = vad as unknown as MicVadResources;
 
   let disposed = false;
   let initialized = false;
@@ -40,6 +43,7 @@ export const createVadEngine: VadEngineFactory = async (options, onError) => {
   let processing = Promise.resolve();
   let queuedFrames = 0;
   let failed = false;
+  let resetPending = false;
   const processFrame = vad.processFrame;
 
   // 모델이 이전 프레임의 상태를 사용하므로 추론을 직렬화
@@ -55,7 +59,14 @@ export const createVadEngine: VadEngineFactory = async (options, onError) => {
     queuedFrames++;
     processing = processing.then(async () => {
       try {
-        if (!disposed && !failed) await processFrame(samples);
+        if (!disposed && !failed) {
+          await processFrame(samples);
+          // 같은 프레임의 후속 이벤트·버퍼 갱신이 끝난 뒤 초기화한다.
+          if (resetPending && !disposed && !failed) {
+            resources.frameProcessor.reset();
+            resetPending = false;
+          }
+        }
       } catch (error) {
         if (!disposed && !failed) {
           failed = true;
@@ -69,6 +80,9 @@ export const createVadEngine: VadEngineFactory = async (options, onError) => {
   };
 
   return {
+    reset() {
+      if (!disposed && !failed) resetPending = true;
+    },
     start() {
       if (disposed) return Promise.reject(new Error("종료된 VAD는 다시 시작할 수 없습니다."));
       starting ??= (async () => {
@@ -84,7 +98,6 @@ export const createVadEngine: VadEngineFactory = async (options, onError) => {
         // 초기화·추론과 모델 해제가 겹치지 않도록 순서 보장
         await starting?.catch(() => {});
         await processing;
-        const resources = vad as unknown as MicVadResources;
         try {
           if (initialized) await vad.destroy();
           else await resources.model.release();
