@@ -12,6 +12,8 @@ export function setupFileVadLab(beforeAudio: () => void) {
   const progress = get<HTMLProgressElement>("file-vad-progress");
   const status = get("file-vad-status");
   const list = get<HTMLOListElement>("file-vad-segments");
+  const discardedList = get<HTMLOListElement>("file-vad-discarded");
+  const discardedSection = get<HTMLDetailsElement>("file-vad-discarded-section");
   const events = get<HTMLOListElement>("file-vad-events");
   const download = get<HTMLAnchorElement>("file-vad-download");
   const listeners = new AbortController();
@@ -32,6 +34,9 @@ export function setupFileVadLab(beforeAudio: () => void) {
   };
   const clearResults = () => {
     list.replaceChildren();
+    discardedList.replaceChildren();
+    discardedSection.hidden = true;
+    discardedSection.open = false;
     events.replaceChildren();
     download.hidden = true;
     download.removeAttribute("href");
@@ -108,28 +113,36 @@ export function setupFileVadLab(beforeAudio: () => void) {
           entry.append(seek);
           events.append(entry);
         });
-        result.segments.forEach((segment, index) => {
-          const entry = document.createElement("li");
-          const label = document.createElement("p");
-          const seconds = (ms: number) => (ms / 1000).toFixed(3);
-          label.textContent = `${seconds(segment.startMs)}–${seconds(segment.endMs)}초 · ${seconds(segment.endMs - segment.startMs)}초 · ${segment.endReason === "silence" ? "정상 완료" : "파일 끝 · 미완료(실시간 중단 시 폐기)"}`;
-          const clip = document.createElement("audio");
-          clip.controls = true;
-          clip.preload = "none";
-          clip.setAttribute("aria-label", `검출 구간 ${index + 1} 다시 듣기`);
-          clip.src = url(new Blob([encodeMonoWav(float32ToPcm16(segment.audio), VAD_SAMPLE_RATE)], { type: "audio/wav" }));
-          const seek = document.createElement("button");
-          seek.type = "button";
-          seek.textContent = "원본에서 이 위치 듣기";
-          seek.dataset.startMs = String(segment.startMs);
-          const save = document.createElement("a");
-          save.className = "recording-download";
-          save.href = clip.src;
-          save.download = `${stem}-vad-${String(index + 1).padStart(3, "0")}.wav`;
-          save.textContent = "구간 WAV 저장";
-          entry.append(label, clip, seek, save);
-          list.append(entry);
-        });
+        for (const group of [
+          { segments: result.segments, target: list, prefix: "vad", label: "검출 구간" },
+          { segments: result.discardedSegments, target: discardedList, prefix: "vad-discarded", label: "상한 폐기 구간" },
+        ]) {
+          group.segments.forEach((segment, index) => {
+            const entry = document.createElement("li");
+            const label = document.createElement("p");
+            const seconds = (ms: number) => (ms / 1000).toFixed(3);
+            const reason = segment.endReason === "max_duration" ? "상한 폐기 · 미완료(평가용)"
+              : segment.endReason === "silence" ? "정상 완료" : "파일 끝 · 미완료(실시간 중단 시 폐기)";
+            label.textContent = `${seconds(segment.startMs)}–${seconds(segment.endMs)}초 · ${seconds(segment.endMs - segment.startMs)}초 · ${reason}`;
+            const clip = document.createElement("audio");
+            clip.controls = true;
+            clip.preload = "none";
+            clip.setAttribute("aria-label", `${group.label} ${index + 1} 다시 듣기`);
+            clip.src = url(new Blob([encodeMonoWav(float32ToPcm16(segment.audio), VAD_SAMPLE_RATE)], { type: "audio/wav" }));
+            const seek = document.createElement("button");
+            seek.type = "button";
+            seek.textContent = "원본에서 이 위치 듣기";
+            seek.dataset.startMs = String(segment.startMs);
+            const save = document.createElement("a");
+            save.className = "recording-download";
+            save.href = clip.src;
+            save.download = `${stem}-${group.prefix}-${String(index + 1).padStart(3, "0")}.wav`;
+            save.textContent = segment.endReason === "max_duration" ? "평가용 WAV 저장" : "구간 WAV 저장";
+            entry.append(label, clip, seek, save);
+            group.target.append(entry);
+          });
+        }
+        discardedSection.hidden = !result.discardedSegments.length;
         const report = {
           fileName: selected.name, sha256, durationMs: audio.length * 1000 / VAD_SAMPLE_RATE,
           sampleRateHz: VAD_SAMPLE_RATE, frameSamples: VAD_FRAME_SAMPLES,
@@ -139,6 +152,7 @@ export function setupFileVadLab(beforeAudio: () => void) {
           limitPolicy: "discard_and_continue",
           events: result.events,
           segments: result.segments.map(({ audio: _audio, ...timing }) => timing),
+          discardedSegments: result.discardedSegments.map(({ audio: _audio, ...timing }) => timing),
         };
         download.href = url(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
         download.download = `${stem}-vad.json`;

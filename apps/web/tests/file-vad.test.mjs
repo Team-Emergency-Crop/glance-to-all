@@ -33,6 +33,7 @@ test("returns original sample ranges including V5 padding and end wait", async (
   assert.equal(segment.endReason, "silence");
   assert.deepEqual(segment.audio, env.audio.slice(15 * FRAME));
   assert.equal(result.limitDiscards, 0);
+  assert.deepEqual(result.discardedSegments, []);
   assert.equal(env.releases(), 1);
 });
 
@@ -74,6 +75,11 @@ test("resumes after a 15-second discard and detects a later question at 47 secon
   assert.equal(result.misfires, 0);
   assert.deepEqual(result.events.map(event => event.type), ["speech_start", "max_duration", "speech_start"]);
   assert.ok(env.resets.includes(444), "reset model state after discarding the first utterance");
+  assert.equal(result.discardedSegments.length, 1);
+  assert.deepEqual(result.discardedSegments[0], {
+    startMs: 0, endMs: result.events[1].atMs, detectedAtMs: 32, endReason: "max_duration",
+    audio: env.audio.slice(0, 444 * FRAME),
+  });
   assert.equal(result.segments.length, 1);
   const segment = result.segments[0];
   assert.equal(segment.startMs, 1444 * FRAME * 1000 / RATE);
@@ -92,6 +98,8 @@ test("a speech end on the limit frame stays discarded and cannot leak into the n
   const result = await analyzeVadSamples(env.audio, new AbortController().signal, undefined, async () => env.model);
   assert.equal(result.limitDiscards, 1);
   assert.equal(result.segments.length, 1);
+  assert.equal(result.discardedSegments.length, 1);
+  assert.deepEqual(result.discardedSegments[0].audio, env.audio.slice(0, 444 * FRAME));
   assert.equal(result.segments[0].startMs, result.events.find(event => event.type === "max_duration").atMs);
   assert.equal(result.segments[0].endReason, "silence");
   assert.deepEqual(result.segments[0].audio, env.audio.slice(444 * FRAME));
@@ -101,6 +109,10 @@ test("repeated limit discards still reach EOF and only return the final unfinish
   const env = source(repeat(1000, 0.9), 17);
   const result = await analyzeVadSamples(env.audio, new AbortController().signal, undefined, async () => env.model);
   assert.equal(result.limitDiscards, 2);
+  assert.equal(result.discardedSegments.length, 2);
+  assert.deepEqual(result.discardedSegments[0].audio, env.audio.slice(0, 444 * FRAME));
+  assert.deepEqual(result.discardedSegments[1].audio, env.audio.slice(444 * FRAME, 888 * FRAME));
+  assert.equal(result.discardedSegments[0].endMs, result.discardedSegments[1].startMs);
   assert.equal(result.speechStarts, 3);
   assert.equal(result.misfires, 0);
   assert.deepEqual(result.events.map(event => event.type), ["speech_start", "max_duration", "speech_start", "max_duration", "speech_start"]);
@@ -113,6 +125,31 @@ test("repeated limit discards still reach EOF and only return the final unfinish
   assert.ok(env.resets.includes(444) && env.resets.includes(888));
   assert.equal(env.calls(), 1001);
   assert.equal(env.releases(), 1);
+});
+
+test("discarded audio preserves the actual V5 pre-speech padding and source samples", async () => {
+  const env = source([...repeat(40, 0), ...repeat(460, 0.9), ...repeat(50, 0)]);
+  const result = await analyzeVadSamples(env.audio, new AbortController().signal, undefined, async () => env.model);
+  assert.equal(result.discardedSegments.length, 1);
+  const discarded = result.discardedSegments[0];
+  assert.equal(discarded.startMs, 15 * FRAME * 1000 / RATE);
+  assert.equal(discarded.endMs, 484 * FRAME * 1000 / RATE);
+  assert.equal(discarded.detectedAtMs, 41 * FRAME * 1000 / RATE);
+  assert.equal(discarded.endReason, "max_duration");
+  assert.deepEqual(discarded.audio, env.audio.slice(15 * FRAME, 484 * FRAME));
+  assert.equal(result.segments.length, 1);
+  assert.equal(result.segments[0].startMs, discarded.endMs);
+});
+
+test("a discard after a completed clip cannot copy its padding or audio into the diagnostic WAV", async () => {
+  const env = source([...repeat(16, 0.9), ...repeat(43, 0), ...repeat(444, 0.9)]);
+  const result = await analyzeVadSamples(env.audio, new AbortController().signal, undefined, async () => env.model);
+  assert.equal(result.segments.length, 1);
+  assert.equal(result.discardedSegments.length, 1);
+  const discarded = result.discardedSegments[0];
+  assert.equal(discarded.startMs, result.segments[0].endMs);
+  assert.equal(discarded.endMs, env.audio.length * 1000 / RATE);
+  assert.deepEqual(discarded.audio, env.audio.slice(59 * FRAME));
 });
 
 test("canceling after a limit discard stops continued processing and releases the model", async () => {

@@ -8,12 +8,13 @@ export interface FileVadSegment {
   startMs: number;
   endMs: number;
   detectedAtMs: number;
-  endReason: "silence" | "file_end";
+  endReason: "silence" | "file_end" | "max_duration";
   audio: Float32Array;
 }
 
 export interface FileVadResult {
   segments: FileVadSegment[];
+  discardedSegments: FileVadSegment[];
   events: { type: "speech_start" | "misfire" | "max_duration"; atMs: number; endReason?: "file_end" }[];
   speechStarts: number;
   misfires: number;
@@ -47,8 +48,11 @@ export async function analyzeVadSamples(
   }
   signal.throwIfAborted();
   const model = await createModel(signal);
-  const result: FileVadResult = { segments: [], events: [], speechStarts: 0, misfires: 0, analyzedUntilMs: 0, limitDiscards: 0 };
+  const result: FileVadResult = { segments: [], discardedSegments: [], events: [], speechStarts: 0, misfires: 0, analyzedUntilMs: 0, limitDiscards: 0 };
   let frameEnd = 0;
+  let bufferStart = 0;
+  let speechStart = 0;
+  const padSamples = Math.floor(VAD_TUNING.preSpeechPadMs * VAD_SAMPLE_RATE / (1000 * VAD_FRAME_SAMPLES)) * VAD_FRAME_SAMPLES;
   let detectedAtMs = 0;
   let speaking = false;
   let speechSamples = 0;
@@ -66,12 +70,14 @@ export async function analyzeVadSamples(
       }
     } else if (event.msg === Message.SpeechStart) {
       speaking = true;
+      speechStart = Math.max(bufferStart, frameEnd - padSamples - VAD_FRAME_SAMPLES);
       speechSamples = VAD_TUNING.preSpeechPadMs * VAD_SAMPLE_RATE / 1000 + VAD_FRAME_SAMPLES;
       detectedAtMs = Math.min(frameEnd, audio.length) * 1000 / VAD_SAMPLE_RATE;
       result.speechStarts++;
       result.events.push({ type: "speech_start", atMs: detectedAtMs });
     } else if (event.msg === Message.VADMisfire) {
       speaking = false;
+      bufferStart = frameEnd;
       result.misfires++;
       result.events.push({
         type: "misfire", atMs: Math.min(frameEnd, audio.length) * 1000 / VAD_SAMPLE_RATE,
@@ -79,6 +85,7 @@ export async function analyzeVadSamples(
       });
     } else if (event.msg === Message.SpeechEnd) {
       speaking = false;
+      bufferStart = frameEnd;
       const start = Math.max(0, frameEnd - event.audio.length);
       const end = Math.min(frameEnd, audio.length);
       if (end > start) result.segments.push({
@@ -102,8 +109,14 @@ export async function analyzeVadSamples(
       signal.throwIfAborted();
       result.analyzedUntilMs = Math.min(frameEnd, audio.length) * 1000 / VAD_SAMPLE_RATE;
       if (discardPending) {
+        const end = Math.min(frameEnd, audio.length);
+        result.discardedSegments.push({
+          startMs: speechStart * 1000 / VAD_SAMPLE_RATE, endMs: end * 1000 / VAD_SAMPLE_RATE,
+          detectedAtMs, endReason: "max_duration", audio: audio.slice(speechStart, end),
+        });
         // 같은 프레임의 후속 이벤트까지 폐기한 뒤 다음 프레임부터 새로 분석한다.
         processor.reset();
+        bufferStart = frameEnd;
         speaking = false;
         speechSamples = 0;
         discardPending = false;
