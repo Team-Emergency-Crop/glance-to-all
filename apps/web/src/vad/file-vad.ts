@@ -18,7 +18,7 @@ export interface FileVadResult {
   speechStarts: number;
   misfires: number;
   analyzedUntilMs: number;
-  stoppedByLimit: boolean;
+  limitDiscards: number;
 }
 
 async function loadModel(signal: AbortSignal): Promise<Model> {
@@ -47,19 +47,21 @@ export async function analyzeVadSamples(
   }
   signal.throwIfAborted();
   const model = await createModel(signal);
-  const result: FileVadResult = { segments: [], events: [], speechStarts: 0, misfires: 0, analyzedUntilMs: 0, stoppedByLimit: false };
+  const result: FileVadResult = { segments: [], events: [], speechStarts: 0, misfires: 0, analyzedUntilMs: 0, limitDiscards: 0 };
   let frameEnd = 0;
   let detectedAtMs = 0;
   let speaking = false;
   let speechSamples = 0;
+  let discardPending = false;
   let endReason: FileVadSegment["endReason"] = "silence";
   const handleEvent = (event: FrameProcessorEvent) => {
-    if (result.stoppedByLimit) return;
+    if (discardPending) return;
     if (event.msg === Message.FrameProcessed && speaking) {
       // VadSession과 같은 처리 프레임 기준의 15초 상한을 적용한다.
       speechSamples += event.frame.length;
       if (speechSamples >= VAD_SAMPLE_RATE * MAX_UTTERANCE_MS / 1000) {
-        result.stoppedByLimit = true;
+        discardPending = true;
+        result.limitDiscards++;
         result.events.push({ type: "max_duration", atMs: Math.min(frameEnd, audio.length) * 1000 / VAD_SAMPLE_RATE });
       }
     } else if (event.msg === Message.SpeechStart) {
@@ -99,18 +101,22 @@ export async function analyzeVadSamples(
       await processor.process(frame, handleEvent);
       signal.throwIfAborted();
       result.analyzedUntilMs = Math.min(frameEnd, audio.length) * 1000 / VAD_SAMPLE_RATE;
-      if (result.stoppedByLimit) break;
+      if (discardPending) {
+        // 같은 프레임의 후속 이벤트까지 폐기한 뒤 다음 프레임부터 새로 분석한다.
+        processor.reset();
+        speaking = false;
+        speechSamples = 0;
+        discardPending = false;
+      }
       if (start % (VAD_FRAME_SAMPLES * 32) === 0) {
         onProgress(Math.min(frameEnd / audio.length, 1));
         await new Promise(resolve => setTimeout(resolve, 0));
       }
     }
     signal.throwIfAborted();
-    if (!result.stoppedByLimit) {
-      // EOF의 강제 종료는 실시간의 정상 완료가 아니므로 별도로 표시한다.
-      endReason = "file_end";
-      processor.endSegment(handleEvent);
-    }
+    // EOF의 강제 종료는 실시간의 정상 완료가 아니므로 별도로 표시한다.
+    endReason = "file_end";
+    processor.endSegment(handleEvent);
     onProgress(result.analyzedUntilMs / (audio.length * 1000 / VAD_SAMPLE_RATE));
     return result;
   } finally {

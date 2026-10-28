@@ -6,16 +6,17 @@ import { VAD_FRAME_SAMPLES as FRAME, VAD_SAMPLE_RATE as RATE } from "../src/vad/
 function source(probabilities, extraSamples = 0) {
   let calls = 0;
   let released = 0;
+  const resets = [];
   const audio = Float32Array.from({ length: probabilities.length * FRAME + extraSamples }, (_, index) => (index % 100) / 100);
   const model = {
     process: async () => {
       const probability = probabilities[calls++] ?? 0;
       return { isSpeech: probability, notSpeech: 1 - probability };
     },
-    reset_state() {},
+    reset_state() { resets.push(calls); },
     release: async () => { released++; },
   };
-  return { audio, model, calls: () => calls, releases: () => released };
+  return { audio, model, calls: () => calls, releases: () => released, resets };
 }
 const repeat = (count, value) => Array(count).fill(value);
 
@@ -31,7 +32,7 @@ test("returns original sample ranges including V5 padding and end wait", async (
   assert.deepEqual(result.events, [{ type: "speech_start", atMs: segment.detectedAtMs }]);
   assert.equal(segment.endReason, "silence");
   assert.deepEqual(segment.audio, env.audio.slice(15 * FRAME));
-  assert.equal(result.stoppedByLimit, false);
+  assert.equal(result.limitDiscards, 0);
   assert.equal(env.releases(), 1);
 });
 
@@ -62,16 +63,64 @@ test("a short detection discarded at EOF is distinguished from a natural misfire
   assert.deepEqual(result.segments, []);
 });
 
-test("the live 15-second guard discards the active utterance and stops further analysis", async () => {
-  const env = source(repeat(800, 0.9));
+test("resumes after a 15-second discard and detects a later question at 47 seconds", async () => {
+  const env = source([...repeat(444, 0.9), ...repeat(1025, 0), ...repeat(16, 0.9), ...repeat(43, 0)]);
+  const progress = [];
+  const result = await analyzeVadSamples(env.audio, new AbortController().signal,
+    fraction => progress.push(fraction), async () => env.model);
+  assert.equal(result.analyzedUntilMs, env.audio.length * 1000 / RATE);
+  assert.equal(result.limitDiscards, 1);
+  assert.equal(result.speechStarts, 2);
+  assert.equal(result.misfires, 0);
+  assert.deepEqual(result.events.map(event => event.type), ["speech_start", "max_duration", "speech_start"]);
+  assert.ok(env.resets.includes(444), "reset model state after discarding the first utterance");
+  assert.equal(result.segments.length, 1);
+  const segment = result.segments[0];
+  assert.equal(segment.startMs, 1444 * FRAME * 1000 / RATE);
+  assert.equal(segment.detectedAtMs, 1470 * FRAME * 1000 / RATE);
+  assert.equal(segment.endMs, result.analyzedUntilMs);
+  assert.equal(segment.endReason, "silence");
+  assert.deepEqual(segment.audio, env.audio.slice(1444 * FRAME));
+  assert.equal(env.calls(), env.audio.length / FRAME);
+  assert.equal(progress.at(-1), 1);
+  assert.ok(progress.every((fraction, index) => !index || fraction >= progress[index - 1]));
+  assert.equal(env.releases(), 1);
+});
+
+test("a speech end on the limit frame stays discarded and cannot leak into the next clip", async () => {
+  const env = source([...repeat(401, 0.9), ...repeat(43, 0), ...repeat(16, 0.9), ...repeat(43, 0)]);
   const result = await analyzeVadSamples(env.audio, new AbortController().signal, undefined, async () => env.model);
-  assert.equal(result.stoppedByLimit, true);
-  assert.deepEqual(result.events.map(event => event.type), ["speech_start", "max_duration"]);
-  assert.equal(result.events.at(-1).atMs, result.analyzedUntilMs);
-  assert.equal(result.speechStarts, 1);
-  assert.deepEqual(result.segments, []);
-  assert.ok(result.analyzedUntilMs < 15000);
-  assert.ok(env.calls() < 800);
+  assert.equal(result.limitDiscards, 1);
+  assert.equal(result.segments.length, 1);
+  assert.equal(result.segments[0].startMs, result.events.find(event => event.type === "max_duration").atMs);
+  assert.equal(result.segments[0].endReason, "silence");
+  assert.deepEqual(result.segments[0].audio, env.audio.slice(444 * FRAME));
+});
+
+test("repeated limit discards still reach EOF and only return the final unfinished remainder", async () => {
+  const env = source(repeat(1000, 0.9), 17);
+  const result = await analyzeVadSamples(env.audio, new AbortController().signal, undefined, async () => env.model);
+  assert.equal(result.limitDiscards, 2);
+  assert.equal(result.speechStarts, 3);
+  assert.equal(result.misfires, 0);
+  assert.deepEqual(result.events.map(event => event.type), ["speech_start", "max_duration", "speech_start", "max_duration", "speech_start"]);
+  assert.equal(result.segments.length, 1);
+  assert.equal(result.segments[0].endReason, "file_end");
+  assert.equal(result.segments[0].startMs, 888 * FRAME * 1000 / RATE);
+  assert.equal(result.segments[0].endMs, env.audio.length * 1000 / RATE);
+  assert.deepEqual(result.segments[0].audio, env.audio.slice(888 * FRAME));
+  assert.equal(result.analyzedUntilMs, env.audio.length * 1000 / RATE);
+  assert.ok(env.resets.includes(444) && env.resets.includes(888));
+  assert.equal(env.calls(), 1001);
+  assert.equal(env.releases(), 1);
+});
+
+test("canceling after a limit discard stops continued processing and releases the model", async () => {
+  const env = source(repeat(1600, 0.9));
+  const controller = new AbortController();
+  await assert.rejects(analyzeVadSamples(env.audio, controller.signal,
+    () => { if (env.calls() > 444) controller.abort(); }, async () => env.model), { name: "AbortError" });
+  assert.ok(env.calls() > 444 && env.calls() < 1600);
   assert.equal(env.releases(), 1);
 });
 

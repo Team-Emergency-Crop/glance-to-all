@@ -135,7 +135,8 @@ export function setupFileVadLab(beforeAudio: () => void) {
           sampleRateHz: VAD_SAMPLE_RATE, frameSamples: VAD_FRAME_SAMPLES,
           analysisMode: "file", model: VAD_MODEL, vadWebVersion: "0.0.31", settings: VAD_TUNING,
           maxUtteranceMs: MAX_UTTERANCE_MS, speechStarts: result.speechStarts, misfires: result.misfires,
-          analyzedUntilMs: result.analyzedUntilMs, stoppedByLimit: result.stoppedByLimit,
+          analyzedUntilMs: result.analyzedUntilMs, limitDiscards: result.limitDiscards,
+          limitPolicy: "discard_and_continue",
           events: result.events,
           segments: result.segments.map(({ audio: _audio, ...timing }) => timing),
         };
@@ -143,7 +144,7 @@ export function setupFileVadLab(beforeAudio: () => void) {
         download.download = `${stem}-vad.json`;
         download.hidden = false;
         const completed = result.segments.filter(segment => segment.endReason === "silence").length;
-        status.textContent = `${result.stoppedByLimit ? `15초 상한으로 ${(result.analyzedUntilMs / 1000).toFixed(3)}초에서 중단 · 이후 미분석` : "분석 완료"} · 정상 ${completed}개 · 미완료 ${result.segments.length - completed}개 · 시작 감지 ${result.speechStarts}회 · 짧은 감지 폐기 ${result.misfires}회`;
+        status.textContent = `전체 분석 완료 · 정상 ${completed}개 · 미완료 ${result.segments.length - completed}개 · 시작 감지 ${result.speechStarts}회 · 짧은 감지 폐기 ${result.misfires}회 · 15초 상한 폐기 ${result.limitDiscards}회`;
       } catch (error) {
         if (!listeners.signal.aborted) status.textContent = run.signal.aborted ? "분석을 중단했습니다. 다시 시작할 수 있습니다." : error instanceof Error ? error.message : "파일 분석에 실패했습니다.";
       } finally {

@@ -30,12 +30,12 @@
         <progress id="file-vad-progress" max="1" value="0" aria-label="녹음 파일 분석 진행률"></progress>
         <p id="file-vad-status" role="status">파일을 선택해 분석을 시작하세요.</p>
         <details>
-          <summary>시작 감지·폐기·상한 중단 시각</summary>
+          <summary>시작 감지·짧은 감지 폐기·상한 폐기 시각</summary>
           <ol id="file-vad-events" aria-label="원본 시간축의 VAD 시작과 폐기 이벤트"></ol>
         </details>
         <ol id="file-vad-segments" aria-label="원본 시간축의 VAD 검출 구간"></ol>
         <p class="note">구간 시각에는 앞쪽 패딩과 말끝 대기가 포함됩니다. 질문 종류나 화자는 구분하지 않습니다. 주변 대화도 검출될 수 있습니다.</p>
-        <p class="note">15초 상한에 도달하면 실제 마이크와 같이 그 발화를 버리고 이후 분석을 멈춥니다. 파일 끝에서 강제로 닫은 구간은 미완료로 표시합니다. 파일은 서버나 외부 API로 보내지 않습니다.</p>
+        <p class="note">15초 상한에 도달하면 해당 발화를 버리고 초기화한 뒤 다음 구간부터 분석을 계속합니다. 실제 마이크는 상한에서 입력을 종료하므로 이후 구간은 파일 평가용입니다. 파일 끝에서 강제로 닫은 구간은 미완료로 표시합니다. 파일은 서버나 외부 API로 보내지 않습니다.</p>
       </section>
 
       <section aria-labelledby="playback-heading">
