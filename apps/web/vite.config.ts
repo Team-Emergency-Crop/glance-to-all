@@ -10,6 +10,7 @@ export default defineConfig({
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         audioLab: fileURLToPath(new URL("./audio-lab.html", import.meta.url)),
         captureLab: fileURLToPath(new URL("./capture-lab.html", import.meta.url)),
+        s1Lab: fileURLToPath(new URL("./s1-lab.html", import.meta.url)),
       },
     },
   },
