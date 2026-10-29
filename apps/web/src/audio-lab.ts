@@ -219,7 +219,7 @@ const vad = new VadSession({
     log("오탐 · 유효한 발화로 제출하지 않음");
   },
   onError(message) {
-    // 추론 오류·길이 초과에서도 마이크가 계속 켜져 있지 않도록 정리
+    // 추론 오류에서는 마이크 입력도 정리. 발화 상한은 VAD 내부에서 폐기 후 계속 감지한다.
     log(`VAD 오류 · ${message}`);
     void microphone.stop("VAD를 계속 실행할 수 없어 마이크 입력을 종료했습니다.");
   },

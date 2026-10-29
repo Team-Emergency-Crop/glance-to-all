@@ -19,8 +19,9 @@ function input() {
 
 function engine(start = async () => {}) {
   return {
-    starts: 0, disposals: 0,
+    starts: 0, disposals: 0, resets: 0,
     async start() { this.starts++; await start(); },
+    reset() { this.resets++; },
     async dispose() { this.disposals = 1; },
   };
 }
@@ -176,20 +177,63 @@ test("load failures allow an explicit retry and inference failures invalidate ca
   assert.equal(detector.disposals, 1);
 });
 
-test("processed audio reaching 15 seconds is discarded exactly once", async () => {
+test("a limit discard blocks the rest of its frame and keeps the same detector listening", async () => {
   let options;
-  const env = harness(async (settings) => { options = settings; return engine(); });
+  let creations = 0;
+  const detector = engine();
+  const source = input();
+  const env = harness(async (settings) => { creations++; options = settings; return detector; });
+  await env.session.start(source);
+  const frame = new Float32Array(512);
+  options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  options.onSpeechStart();
+  for (let index = 0; index < 443; index++) options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  options.onSpeechEnd(new Float32Array(240000));
+  options.onSpeechStart();
+  options.onVADMisfire();
+  assert.equal(detector.resets, 1);
+  assert.equal(detector.disposals, 0);
+  assert.equal(env.errors.length, 0);
+  assert.equal(env.starts(), 1);
+  assert.equal(env.misfires(), 0);
+  assert.equal(env.segments.length, 0);
+  assert.equal(env.states.at(-1), "listening");
+  assert.equal(env.probabilities.at(-1), 0);
+
+  options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  options.onSpeechStart();
+  const audio = new Float32Array(32000);
+  options.onSpeechEnd(audio);
+  assert.equal(env.segments.length, 1);
+  assert.equal(env.segments[0].audio, audio);
+  assert.equal(env.starts(), 2);
+  assert.equal(creations, 1);
+  assert.equal(detector.starts, 1);
+  assert.equal(await options.getStream(), source.stream);
+  await env.session.dispose();
+  assert.equal(detector.disposals, 1);
+});
+
+test("stop after a discard invalidates later frames and cannot revive the detector", async () => {
+  let options;
+  const detector = engine();
+  const env = harness(async (settings) => { options = settings; return detector; });
   await env.session.start(input());
   const frame = new Float32Array(512);
   options.onFrameProcessed({ isSpeech: 0.9 }, frame);
   options.onSpeechStart();
-  for (let index = 0; index < 600; index++) options.onFrameProcessed({ isSpeech: 0.9 }, frame);
-  options.onSpeechEnd(new Float32Array(240000));
-  assert.equal(env.errors.length, 1);
-  assert.match(env.errors[0], /15초/);
+  for (let index = 0; index < 443; index++) options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  assert.equal(detector.resets, 1);
+  await env.session.stop();
+  const stateCount = env.states.length;
+  options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  options.onSpeechStart();
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.equal(env.states.length, stateCount);
+  assert.equal(env.states.at(-1), "idle");
   assert.equal(env.segments.length, 0);
-  assert.equal(env.states.at(-1), "error");
-  await env.session.dispose();
+  assert.equal(detector.starts, 1);
+  assert.equal(detector.disposals, 1);
 });
 
 test("disposing while loading prevents later starts, callbacks and state updates", async () => {
