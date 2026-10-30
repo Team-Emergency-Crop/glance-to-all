@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Glance-To-All S1 정지 캡처</title>
+  </head>
+  <body>
+    <main id="s1-lab">
+      <nav aria-label="개발 화면 이동">
+        <a href="/">← 개발 연결 확인</a> · <a href="/capture-lab.html">카메라 실험실</a>
+      </nav>
+      <p class="eyebrow">GLANCE-TO-ALL · VISION S1</p>
+      <h1>S1 정지 캡처</h1>
+      <p>자이로가 정지(STILL)로 판정되면 프레임을 캡처해 S1 품질 값과 Vision으로 보낼 데이터를 보여 줍니다. 데이터는 전송하지 않고 화면에만 출력합니다.</p>
+
+      <section aria-labelledby="live-heading">
+        <h2 id="live-heading">카메라 · 자이로</h2>
+        <div class="status">
+          <span>판정</span>
+          <strong id="gate-state" role="status">시작 전</strong>
+        </div>
+        <div class="preview-frame">
+          <video id="preview" autoplay muted playsinline></video>
+          <div class="roi-box" aria-hidden="true"></div>
+        </div>
+        <div class="hold-meter" aria-hidden="true"><div id="hold-bar"></div></div>
+        <div class="actions">
+          <button id="start" type="button">카메라 · 센서 시작</button>
+          <button id="stop" type="button" disabled>종료</button>
+        </div>
+        <p id="message" role="status">USB로 연결한 폰에서 <code>adb reverse tcp:5173 tcp:5173</code> 실행 후 <code>http://localhost:5173/s1-lab.html</code>을 가로로 여세요.</p>
+        <dl class="device-details">
+          <div><dt>회전 속도 RMS(최근 200ms)</dt><dd id="live-rms">–</dd></div>
+          <div><dt>정지 유지</dt><dd id="live-still">–</dd></div>
+          <div><dt>트랙(해상도 · fps · 노출)</dt><dd id="live-track">–</dd></div>
+        </dl>
+        <div class="form-grid">
+          <label for="threshold">정지 임계값 (rad/s)
+            <input id="threshold" type="number" min="0.01" max="1" step="0.01" value="0.05" />
+          </label>
+          <label for="hold">정지 유지 시간 (ms)
+            <input id="hold" type="number" min="0" max="3000" step="50" value="300" />
+          </label>
+          <label for="fov">가로 화각 (도, 번짐 추정용)
+            <input id="fov" type="number" min="20" max="120" step="1" value="69" />
+          </label>
+        </div>
+        <p class="note">DeviceMotion 값은 S0에서 확인한 대로 deg/s로 보고 rad/s로 바꿉니다. 화각 69°는 S21 메인 카메라(26mm 환산)의 추정값입니다.</p>
+
+        <h3>영상 게이트 비교 (Python QualityGate)</h3>
+        <div class="form-grid">
+          <label for="image-server">확인용 서버 주소
+            <input id="image-server" type="url" value="http://localhost:8765" />
+          </label>
+        </div>
+        <div class="actions">
+          <button id="image-toggle" type="button" disabled>영상 게이트 연결</button>
+        </div>
+        <dl class="device-details">
+          <div><dt>영상 판정</dt><dd id="image-state">연결 안 함</dd></div>
+          <div><dt>image_speed (ROI 너비/초)</dt><dd id="image-speed">–</dd></div>
+          <div><dt>신뢰도 response</dt><dd id="image-response">–</dd></div>
+          <div><dt>자이로 판정과 일치율</dt><dd id="image-agree">–</dd></div>
+        </dl>
+        <p class="note">Mac에서 <code>uv run --directory apps/vision --locked python tools/s1_lab_server.py</code>와 <code>adb reverse tcp:8765 tcp:8765</code>를 실행한 뒤 연결하세요. 5fps · 640폭 프레임을 보내 Vision의 영상 게이트를 그대로 돌리고 자이로 판정과 비교합니다. 전환 구간 제외 일치율은 자이로 판정이 바뀐 시점 앞뒤 0.6초를 뺀 값입니다. 개발 확인용이며 프레임은 저장하지 않습니다.</p>
+      </section>
+
+      <section aria-labelledby="capture-heading">
+        <h2 id="capture-heading">정지 캡처 결과</h2>
+        <p id="capture-status" role="status">정지 상태가 되면 0.2초 간격으로 3장을 찍고 가장 좋은 1장을 고릅니다.</p>
+        <div class="capture-images">
+          <figure>
+            <canvas id="sent-canvas" width="320" height="180"></canvas>
+            <figcaption>전송 이미지 · 노란 상자 = crop_roi</figcaption>
+          </figure>
+          <figure>
+            <canvas id="roi-canvas" width="320" height="180"></canvas>
+            <figcaption>중앙 ROI (S2 탐지 입력 후보)</figcaption>
+          </figure>
+        </div>
+        <table class="burst-table">
+          <caption>버스트 프레임별 S1 값</caption>
+          <thead>
+            <tr><th scope="col">#</th><th scope="col">RMS</th><th scope="col">선명도</th><th scope="col">포화</th><th scope="col">밝기</th><th scope="col">눈부심 계수</th><th scope="col">번짐 추정</th><th scope="col">점수</th></tr>
+          </thead>
+          <tbody id="burst-rows"><tr><td colspan="8">아직 캡처가 없습니다.</td></tr></tbody>
+        </table>
+        <h3>Vision으로 보낼 데이터 (전송 안 함)</h3>
+        <pre id="payload" aria-label="Vision 전송 데이터">아직 캡처가 없습니다.</pre>
+        <div class="actions">
+          <button id="export" type="button">캡처 기록 JSON 저장</button>
+        </div>
+        <p class="note">점수 = 선명도 × 눈부심 계수(S4 베스트 프레임 점수의 S1 부분)입니다. 선명도는 같은 장면 안에서만 비교합니다. 기록 JSON에는 이미지가 들어가지 않으며 이 기기에만 저장됩니다.</p>
+      </section>
+
+      <section aria-labelledby="events-heading">
+        <h2 id="events-heading">이벤트</h2>
+        <pre id="events" role="log" aria-label="S1 이벤트 기록">아직 실행한 동작이 없습니다.</pre>
+      </section>
+    </main>
+    <script type="module" src="/src/s1-lab.ts"></script>
+  </body>
+</html>

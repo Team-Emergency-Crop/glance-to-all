@@ -111,6 +111,8 @@ npm --prefix apps/web run build
 수신부 테스트는 실제 재생 큐와 대체 재생 객체를 연결해 세션·턴·문맥 전환, 늦은 취소,
 순서·용량 제한, 종료/재생 완료 구분, 오류·자원 해제, 측정 시각을 검증합니다.
 
+파일별 시나리오와 자동 테스트가 대신하지 않는 범위는 [Web 테스트 안내](../../tests/README.md)를 참고합니다.
+
 브라우저 동작 참고: [play의 Promise와 자동 재생 거부](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/play),
 [정상 재생 종료 이벤트](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/ended_event),
 [Blob URL 해제](https://developer.mozilla.org/en-US/docs/Web/API/URL/revokeObjectURL_static).

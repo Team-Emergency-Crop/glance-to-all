@@ -52,7 +52,8 @@ GitHub CI는 GPU·외부 API 없이 기존 테스트/빌드·연결·계약·설
 음성 끼어들기와 turn 취소, 모바일 브라우저·HTTPS/WSS, GPU/CUDA 성능·호환성.
 따라서 이 결과는 AI 서비스 E2E 시나리오 통과를 의미하지 않는다.
 
-Vision S0 휴대폰 카메라·자이로 실측과 S1 초기값은 [Vision S0 실측](vision-s0-measurement.md)에 기록한다.
+Vision S0 휴대폰 카메라·자이로 실측과 S1 초기값은 [Vision S0 실측](vision-s0-measurement.md)에,
+S1 품질 게이트 실기기 확인은 [Vision S1 확인](vision-s1-quality.md)에 기록한다.
 
 Notion 문서는 수정 후 재로딩하여 반영을 확인했다. 기존 첨부 이미지는 원안 참고로 보존하고,
 최신 실행 경계는 수정된 설명·서비스 Mermaid 도식으로 구분했다.

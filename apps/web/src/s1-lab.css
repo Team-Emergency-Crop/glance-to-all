@@ -1,0 +1,14 @@
+#s1-lab nav a { color: #214e41; text-underline-offset: 4px; }
+#s1-lab nav a:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }
+#s1-lab code { padding: 1px 5px; background: #f3f5f2; border-radius: 4px; font-size: 0.92em; overflow-wrap: anywhere; }
+#s1-lab h3 { font-size: 16px; margin: 20px 0 8px; }
+.hold-meter { height: 6px; margin: -4px 0 16px; background: #e5e8e3; border-radius: 3px; overflow: hidden; }
+.hold-meter > div { width: 0; height: 100%; background: #214e41; transition: width 80ms linear; }
+.capture-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 16px 0; }
+.capture-images figure { margin: 0; }
+.capture-images canvas { display: block; width: 100%; height: auto; background: #18332d; border-radius: 8px; }
+.capture-images figcaption { margin-top: 6px; font-size: 13px; color: #526a61; }
+.burst-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; display: block; overflow-x: auto; }
+.burst-table caption { text-align: left; padding-bottom: 6px; color: #526a61; }
+.burst-table th, .burst-table td { padding: 6px 8px; border-bottom: 1px solid #dce2d8; text-align: right; white-space: nowrap; }
+.burst-table tr.best td { background: #e8f2ec; font-weight: 600; }

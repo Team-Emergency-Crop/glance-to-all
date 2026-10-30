@@ -1,0 +1,17 @@
+# S1 품질 게이트 설정. 모든 값은 초기값이며 capture-lab 측정·현장 프레임으로 조정한다.
+quality:
+  gyro:              # 단위: rad/s (웹 실험실 초기값과 같다)
+    threshold: 0.05
+    still_hold_ms: 300
+    window_ms: 200
+  image:             # 단위: ROI 너비/초 (영상 백업 게이트, S21 실측 1회 기준 초기값)
+    threshold: 0.03
+    still_hold_ms: 400
+    window_ms: 400
+  gyro_stale_ms: 500
+  roi_fraction: 0.5
+  metrics_max_width: 160
+  saturation_luma: 250
+  image_min_response: 0.05
+  glare_start: 0.02
+  glare_end: 0.25

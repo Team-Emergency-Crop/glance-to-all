@@ -6,6 +6,9 @@ requires-python = ">=3.11,<3.12"
 dependencies = [
   "grpcio-health-checking==1.84.0",
   "glance-contracts",
+  "numpy<2",
+  "opencv-python-headless>=4.11.0.86",
+  "pyyaml>=6.0.3",
 ]
 
 [tool.uv.sources]

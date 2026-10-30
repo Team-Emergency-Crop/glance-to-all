@@ -11,6 +11,7 @@ import { AudioReceiver, RECEIVER_LIMITS } from "./playback/receiver";
 import type { ReceiverSnapshot, ReceiverState } from "./playback/receiver";
 import { createMockClips, runMockScenario } from "./playback/mock";
 import type { MockClip, MockScenario } from "./playback/mock";
+import { setupFileVadLab } from "./file-vad-lab";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const startButton = element<HTMLButtonElement>("mic-start");
@@ -124,6 +125,7 @@ function stopOutput() {
 
 function startMock() {
   if (disposed || document.visibilityState !== "visible" || !receiver) return;
+  fileVadLab.pause();
   stopOutput();
   previewPlayer.pause();
   mockClips ??= createMockClips();
@@ -217,7 +219,7 @@ const vad = new VadSession({
     log("오탐 · 유효한 발화로 제출하지 않음");
   },
   onError(message) {
-    // 추론 오류·길이 초과에서도 마이크가 계속 켜져 있지 않도록 정리
+    // 추론 오류에서는 마이크 입력도 정리. 발화 상한은 VAD 내부에서 폐기 후 계속 감지한다.
     log(`VAD 오류 · ${message}`);
     void microphone.stop("VAD를 계속 실행할 수 없어 마이크 입력을 종료했습니다.");
   },
@@ -269,6 +271,12 @@ function stop(message?: string) {
   void microphone.stop(message);
 }
 
+const fileVadLab = setupFileVadLab(() => {
+  stopOutput();
+  previewPlayer.pause();
+  stop("녹음 파일을 비교하기 위해 마이크 입력을 종료했습니다.");
+});
+
 const listeners = new AbortController();
 const options = { signal: listeners.signal };
 receiverStart.addEventListener("click", startMock, options);
@@ -305,6 +313,7 @@ playbackFiles.addEventListener("change", () => {
 }, options);
 playbackStart.addEventListener("click", () => {
   if (document.visibilityState !== "visible") return;
+  fileVadLab.pause();
   previewPlayer.pause();
   playback.play();
 }, options);
@@ -316,6 +325,7 @@ previewPlayer.addEventListener("play", () => {
   }
   // 자기 녹음 확인용 정책. 실제 답변 재생의 끼어들기 정책과는 별개입니다.
   stopOutput();
+  fileVadLab.pause();
   stop("자기 녹음을 다시 듣기 위해 마이크 입력을 종료했습니다.");
   log("녹음 다시 듣기 시작");
 }, options);
@@ -330,17 +340,19 @@ previewClear.addEventListener("click", () => {
   log("마지막 녹음 삭제");
 }, options);
 startButton.addEventListener("click", () => {
-  if (document.visibilityState === "visible") void start();
+  if (document.visibilityState === "visible") { fileVadLab.pause(); void start(); }
 }, options);
 stopButton.addEventListener("click", () => stop(), options);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
+    fileVadLab.pause();
     stopOutput();
     previewPlayer.pause();
     stop("탭이 숨겨져 마이크 입력을 종료했습니다. 돌아온 뒤 직접 다시 시작하세요.");
   }
 }, options);
 window.addEventListener("pagehide", () => {
+  fileVadLab.pause();
   stopOutput();
   clearPreview();
   stop("페이지를 벗어나 마이크 입력을 종료했습니다.");
@@ -356,6 +368,7 @@ if (import.meta.hot) {
     mockController = null;
     receiver?.dispose();
     playback.dispose();
+    fileVadLab.dispose();
     clearPreview();
     void vad.dispose();
     void microphone.dispose();

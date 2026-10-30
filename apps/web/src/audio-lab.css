@@ -22,3 +22,13 @@
 .receiver-timings caption { text-align: left; margin: 16px 0 8px; }
 .receiver-timings th, .receiver-timings td { text-align: left; padding: 8px; border-bottom: 1px solid #dce2d8; }
 .receiver-timings td:first-child { min-width: 110px; overflow-wrap: anywhere; }
+#file-vad-input { max-width: 100%; font: inherit; }
+#file-vad-progress { width: 100%; margin-top: 16px; }
+#file-vad-original, .file-vad-segment-list audio { display: block; width: 100%; margin: 12px 0; }
+#file-vad-original[hidden] { display: none; }
+.file-vad-segment-list { padding-left: 24px; }
+.file-vad-segment-list li { padding: 12px 0; border-bottom: 1px solid #dce2d8; overflow-wrap: anywhere; }
+.file-vad-segment-list p { margin: 0 0 8px; }
+#file-vad-events { padding-left: 24px; }
+#file-vad-events li { margin: 12px 0; line-height: 1.8; }
+#file-vad-name { overflow-wrap: anywhere; }
