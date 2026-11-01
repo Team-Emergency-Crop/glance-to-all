@@ -5,8 +5,9 @@ import json
 import struct
 import unittest
 
+from glance_core.orchestration.rag_port import FakeRag, TextDelta
 from glance_core.orchestration.sessions import SessionStore
-from glance_core.orchestration.voice_turn import run_voice_turn
+from glance_core.orchestration.voice_turn import INSUFFICIENT_EVIDENCE_MESSAGE, run_voice_turn
 from glance_core.voice import AudioFileResult, AudioPayload, TranscriptResult, VoiceError
 
 PCM = b"\x00\x00" * 160
@@ -52,8 +53,9 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     async def send_binary(self, data):
         self.out.append(("binary", data))
 
-    def run_turn(self, voice, turn_id):
-        return run_voice_turn(self.session, turn_id, PCM, voice, self.send_event, self.send_binary)
+    def run_turn(self, voice, turn_id, rag=None):
+        rag = rag or FakeRag()
+        return run_voice_turn(self.session, turn_id, PCM, voice, rag, self.send_event, self.send_binary)
 
     async def test_round_trip_order_header_and_chunk_seq(self):
         turn_id = self.session.start_turn("U1")
@@ -114,6 +116,78 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
                 "retryable": True,
             },
         )
+
+    async def test_speaks_rag_answer_and_records_history(self):
+        turn_id = self.session.start_turn("U1")
+        voice = FakeVoice()
+        await self.run_turn(voice, turn_id)
+        spoken = "".join(voice.synthesized)
+        self.assertEqual(spoken.replace(" ", ""), "".join(FakeRag.DELTAS).replace(" ", ""))
+        roles = [(m.role, m.text) for m in self.session.history.snapshot()]
+        self.assertEqual(len(roles), 2)
+        self.assertEqual(roles[0][1], voice.text)
+        self.assertEqual(roles[1][1].replace(" ", ""), "".join(FakeRag.DELTAS).replace(" ", ""))
+
+    async def test_context_passed_to_rag_has_previous_dialogue_only(self):
+        self.session.history.add_user("앞선 질문")
+        self.session.history.add_assistant("앞선 답")
+        seen = []
+
+        class SpyRag:
+            async def stream_answer(self, context, question):
+                seen.append((context, question))
+                yield TextDelta("답변입니다.")
+
+        turn_id = self.session.start_turn("U1")
+        await self.run_turn(FakeVoice(), turn_id, SpyRag())
+        context, question = seen[0]
+        self.assertEqual(question, "이 유물은 무엇인가요?")
+        self.assertEqual(context.ref.turn_id, turn_id)
+        self.assertEqual([m.text for m in context.recent_dialogue], ["앞선 질문", "앞선 답"])
+
+    async def test_insufficient_evidence_reads_notice_as_normal_result(self):
+        turn_id = self.session.start_turn("U1")
+        voice = FakeVoice()
+        await self.run_turn(voice, turn_id, FakeRag(insufficient=True))
+        self.assertEqual("".join(voice.synthesized), INSUFFICIENT_EVIDENCE_MESSAGE)
+        self.assertEqual(self.out[-1][1]["type"], "turn_end")
+        self.assertFalse(any(e["type"] == "error" for k, e in self.out if k == "event"))
+
+    async def test_cancelled_turn_does_not_record_assistant(self):
+        gate = asyncio.Event()
+        voice = FakeVoice()
+
+        async def block():
+            await gate.wait()
+
+        voice.on_synthesize = block
+        turn_id = self.session.start_turn("U1")
+        task = asyncio.create_task(self.run_turn(voice, turn_id))
+        self.session.set_turn_task(turn_id, task)
+        while not voice.synthesized:
+            await asyncio.sleep(0)
+        self.session.start_turn("U2")
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        messages = self.session.history.snapshot()
+        self.assertEqual([m.text for m in messages], [voice.text])
+
+    async def test_unexpected_exception_becomes_internal_error_event(self):
+        class BrokenRag:
+            async def stream_answer(self, context, question):
+                raise RuntimeError("boom")
+                yield  # pragma: no cover
+
+        turn_id = self.session.start_turn("U9")
+        await self.run_turn(FakeVoice(), turn_id, BrokenRag())
+        event = self.out[-1][1]
+        self.assertEqual(event["type"], "error")
+        self.assertEqual(event["payload"]["code"], "INTERNAL_ERROR")
+        self.assertEqual(event["payload"]["turn_id"], turn_id)
+        self.assertEqual(event["payload"]["client_utterance_id"], "U9")
+        self.assertFalse(event["payload"]["retryable"])
+        self.assertNotIn("boom", event["payload"]["message"])
+        self.assertEqual([m.text for m in self.session.history.snapshot()], ["이 유물은 무엇인가요?"])
 
     async def test_new_turn_cancels_previous_task_without_late_output(self):
         gate = asyncio.Event()
