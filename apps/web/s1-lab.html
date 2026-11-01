@@ -12,7 +12,7 @@
         <a href="/">← 개발 연결 확인</a> · <a href="/capture-lab.html">카메라 실험실</a>
       </nav>
       <p class="eyebrow">GLANCE-TO-ALL · VISION S1</p>
-      <h1>S1 정지 캡처</h1>
+      <h1>S1 정지 캡처 · S2 검출</h1>
       <p>자이로가 정지(STILL)로 판정되면 프레임을 캡처해 S1 품질 값과 Vision으로 보낼 데이터를 보여 줍니다. 데이터는 전송하지 않고 화면에만 출력합니다.</p>
 
       <section aria-labelledby="live-heading">
@@ -73,13 +73,17 @@
         <div class="capture-images">
           <figure>
             <canvas id="sent-canvas" width="320" height="180"></canvas>
-            <figcaption>전송 이미지 · 노란 상자 = crop_roi</figcaption>
+            <figcaption>전송 이미지 · 노란 점선 = crop_roi · 초록 = S2 검출 · 분홍 = 중앙 검출</figcaption>
           </figure>
           <figure>
             <canvas id="roi-canvas" width="320" height="180"></canvas>
             <figcaption>중앙 ROI (S2 탐지 입력 후보)</figcaption>
           </figure>
         </div>
+        <div class="actions">
+          <button id="detect-toggle" type="button">S2 검출 켜기</button>
+        </div>
+        <p id="detect-status" role="status">S2 검출 꺼짐. 켜면 정지 캡처마다 전송 이미지를 위 확인용 서버의 <code>/detect</code>로 보내 박스를 그립니다.</p>
         <table class="burst-table">
           <caption>버스트 프레임별 S1 값</caption>
           <thead>
@@ -92,7 +96,7 @@
         <div class="actions">
           <button id="export" type="button">캡처 기록 JSON 저장</button>
         </div>
-        <p class="note">점수 = 선명도 × 눈부심 계수(S4 베스트 프레임 점수의 S1 부분)입니다. 선명도는 같은 장면 안에서만 비교합니다. 기록 JSON에는 이미지가 들어가지 않으며 이 기기에만 저장됩니다.</p>
+        <p class="note">점수 = 선명도 × 눈부심 계수(S4 베스트 프레임 점수의 S1 부분)입니다. S2 검출의 중앙 검출은 화면 중앙에 가장 가까운 박스입니다(S3 선택 규칙 전 임시). 선명도는 같은 장면 안에서만 비교합니다. 기록 JSON에는 이미지가 들어가지 않으며 이 기기에만 저장됩니다.</p>
       </section>
 
       <section aria-labelledby="events-heading">
