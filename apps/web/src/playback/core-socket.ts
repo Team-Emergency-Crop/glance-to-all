@@ -1,0 +1,259 @@
+import { AudioReceiver, RECEIVER_LIMITS } from "./receiver.ts";
+import type { AudioTurnRef } from "./receiver.ts";
+import type { SpeechSegment } from "../vad/vad.ts";
+import { float32ToPcm16 } from "../vad/wav.ts";
+import { MAX_UTTERANCE_MS, VAD_SAMPLE_RATE } from "../vad/settings.ts";
+
+const MAX_HEADER_BYTES = 4096;
+const MAX_EVENT_BYTES = 64 * 1024;
+const MAX_INPUT_BYTES = VAD_SAMPLE_RATE * 2 * MAX_UTTERANCE_MS / 1000;
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 128;
+const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Core 메시지 객체가 올바르지 않습니다.");
+  return value as Record<string, unknown>;
+}
+
+/** Core PR #6: [uint32 big-endian JSON 길이][UTF-8 JSON][완성 WAV]. */
+export function decodeCoreAudioFrame(frame: ArrayBuffer) {
+  if (frame.byteLength < 4 || frame.byteLength > 4 + MAX_HEADER_BYTES + RECEIVER_LIMITS.maxPhraseBytes) {
+    throw new Error("Core 음성 프레임 크기가 올바르지 않습니다.");
+  }
+  const headerLength = new DataView(frame).getUint32(0, false);
+  if (!headerLength || headerLength > MAX_HEADER_BYTES || 4 + headerLength >= frame.byteLength) {
+    throw new Error("Core 음성 헤더 길이가 올바르지 않습니다.");
+  }
+  const header = object(JSON.parse(decoder.decode(new Uint8Array(frame, 4, headerLength))));
+  const wav = frame.slice(4 + headerLength);
+  if (!id(header.session_id) || !id(header.turn_id) || !integer(header.chunk_seq)
+    || header.mime_type !== "audio/wav" || !integer(header.sample_rate_hz)
+    || header.sample_rate_hz < 8000 || header.sample_rate_hz > 96000
+    || !integer(header.sample_count) || header.sample_count === 0
+    || typeof header.duration_ms !== "number" || !Number.isFinite(header.duration_ms)
+    || Math.abs(header.duration_ms - header.sample_count * 1000 / header.sample_rate_hz) > 0.01
+    || wav.byteLength > RECEIVER_LIMITS.maxPhraseBytes) {
+    throw new Error("Core 음성 메타데이터가 올바르지 않습니다.");
+  }
+  const view = new DataView(wav);
+  const tag = (offset: number) => String.fromCharCode(...new Uint8Array(wav, offset, 4));
+  if (wav.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE"
+    || view.getUint32(4, true) + 8 !== wav.byteLength) throw new Error("Core WAV가 잘렸거나 형식이 다릅니다.");
+  let formatValid = false;
+  let samplesValid = false;
+  for (let offset = 12; offset < wav.byteLength;) {
+    if (offset + 8 > wav.byteLength) throw new Error("Core WAV 청크가 잘렸습니다.");
+    const size = view.getUint32(offset + 4, true);
+    if (offset + 8 + size + size % 2 > wav.byteLength) throw new Error("Core WAV 청크 길이가 올바르지 않습니다.");
+    if (tag(offset) === "fmt ") {
+      formatValid = size >= 16 && view.getUint16(offset + 8, true) === 1
+        && view.getUint16(offset + 10, true) === 1
+        && view.getUint32(offset + 12, true) === header.sample_rate_hz
+        && view.getUint16(offset + 22, true) === 16;
+    }
+    if (tag(offset) === "data") samplesValid = size === header.sample_count * 2;
+    offset += 8 + size + size % 2;
+  }
+  if (!formatValid || !samplesValid) throw new Error("Core WAV와 음성 메타데이터가 일치하지 않습니다.");
+  return {
+    sessionId: header.session_id, turnId: header.turn_id, index: header.chunk_seq,
+    audio: new Blob([wav], { type: "audio/wav" }),
+  };
+}
+
+export type CoreSocketState = "idle" | "connecting" | "ready" | "error";
+interface CoreSocketCallbacks {
+  onState(state: CoreSocketState, message: string, sessionId: string | null): void;
+  onTranscript(text: string): void;
+  onError(message: string): void;
+}
+
+/** 실제 WS와 기존 수신부를 연결한다. 세션·턴은 Core가 발급한다. */
+export class CoreAudioSocket {
+  private socket: WebSocket | null = null;
+  private sessionId: string | null = null;
+  private utterance: { id: string; state: "recording" | "submitted" | "discarded" } | null = null;
+  private ref: AudioTurnRef | null = null;
+  private turnUtteranceId: string | null = null;
+  private lastSeq = -1;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+  private receiver: AudioReceiver;
+  private callbacks: CoreSocketCallbacks;
+
+  constructor(receiver: AudioReceiver, callbacks: CoreSocketCallbacks) {
+    this.receiver = receiver;
+    this.callbacks = callbacks;
+  }
+
+  get ready() { return !!this.sessionId && this.socket?.readyState === WebSocket.OPEN; }
+
+  connect(url: string): void {
+    if (this.disposed || this.socket) return;
+    const socket = new WebSocket(url);
+    this.socket = socket;
+    socket.binaryType = "arraybuffer";
+    this.callbacks.onState("connecting", "Core 세션을 연결하고 있습니다.", null);
+    const current = () => this.socket === socket && !this.disposed;
+    this.timer = setTimeout(() => { if (current()) this.fail("Core 세션 응답 시간이 초과됐습니다."); }, 15000);
+    socket.onmessage = ({ data }) => {
+      if (!current()) return;
+      try { this.receive(data); }
+      catch (error) { this.fail(error instanceof Error ? error.message : "Core 메시지를 처리하지 못했습니다."); }
+    };
+    socket.onerror = () => { if (current()) this.fail("Core 연결에 실패했습니다. 서버와 접속 주소를 확인하세요."); };
+    socket.onclose = () => { if (current()) this.fail("Core 연결이 종료됐습니다. 입력을 정리한 뒤 다시 연결하세요."); };
+  }
+
+  speechStart(): string | null {
+    if (!this.ready) return null;
+    const utteranceId = crypto.randomUUID();
+    this.utterance = { id: utteranceId, state: "recording" };
+    this.receiver.speechStart(utteranceId);
+    return this.send({ type: "speech_start", client_utterance_id: utteranceId }) ? utteranceId : null;
+  }
+
+  speechEnd(segment: SpeechSegment): void {
+    if (!this.ready || this.utterance?.state !== "recording") return;
+    try {
+      if (segment.sampleRate !== VAD_SAMPLE_RATE || !segment.audio.length || segment.audio.length * 2 > MAX_INPUT_BYTES) {
+        throw new Error("Core 입력은 16kHz mono PCM16이며 최대 15초입니다.");
+      }
+      const pcm = float32ToPcm16(segment.audio);
+      if (this.socket!.bufferedAmount > MAX_INPUT_BYTES) throw new Error("Core 음성 전송이 밀렸습니다. 다시 연결하세요.");
+      this.socket!.send(pcm);
+      this.utterance.state = "submitted";
+      this.send({ type: "speech_end", byte_length: pcm.byteLength, client_utterance_id: this.utterance.id });
+    } catch (error) {
+      this.discardSpeech();
+      this.callbacks.onError(error instanceof Error ? error.message : "음성을 전송하지 못했습니다.");
+    }
+  }
+
+  discardSpeech(): void {
+    if (this.utterance?.state === "recording") this.cancel();
+  }
+
+  cancel(): void {
+    if (this.ready && this.utterance && this.utterance.state !== "discarded") {
+      this.utterance.state = "discarded";
+      this.send({ type: "speech_misfire", client_utterance_id: this.utterance.id });
+    }
+    this.receiver.stop();
+  }
+
+  disconnect(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    this.socket = null;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.sessionId = null;
+    this.utterance = null;
+    this.ref = null;
+    this.turnUtteranceId = null;
+    this.lastSeq = -1;
+    socket?.close();
+    this.receiver.disconnect();
+    if (!this.disposed) this.callbacks.onState("idle", "Core 연결을 종료했습니다.", null);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.disconnect();
+  }
+
+  private send(event: object): boolean {
+    if (!this.ready) return false;
+    try { this.socket!.send(JSON.stringify(event)); return true; }
+    catch { this.fail("Core에 메시지를 보내지 못했습니다."); return false; }
+  }
+
+  private fail(message: string): void {
+    this.disconnect();
+    if (!this.disposed) {
+      this.callbacks.onState("error", message, null);
+      this.callbacks.onError(message);
+    }
+  }
+
+  private currentTurn(turnId: unknown): boolean {
+    return !!this.ref && this.ref.turnId === turnId
+      && this.utterance?.id === this.turnUtteranceId && this.utterance.state !== "discarded";
+  }
+
+  private receive(data: unknown): void {
+    if (data instanceof ArrayBuffer) {
+      const phrase = decodeCoreAudioFrame(data);
+      if (phrase.sessionId !== this.sessionId || !this.currentTurn(phrase.turnId)) return;
+      const result = this.receiver.receive({ ...phrase, ref: this.ref!, label: `응답 구절 ${phrase.index + 1}` });
+      if (result.accepted) this.receiver.play();
+      else if (["capacity", "invalid_audio", "out_of_order"].includes(result.reason)) {
+        this.cancel();
+        this.callbacks.onError(`Core 음성을 받을 수 없습니다: ${result.reason}`);
+      }
+      return;
+    }
+    if (typeof data !== "string" || new TextEncoder().encode(data).byteLength > MAX_EVENT_BYTES) {
+      throw new Error("Core 메시지 형식이나 크기가 올바르지 않습니다.");
+    }
+    const event = object(JSON.parse(data));
+    if (event.type === "session.created") {
+      if (!id(event.session_id) || (this.sessionId !== null && this.sessionId !== event.session_id)) {
+        throw new Error("Core 세션 식별자가 올바르지 않습니다.");
+      }
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = null;
+      this.sessionId = event.session_id;
+      this.receiver.connect(this.sessionId);
+      this.callbacks.onState("ready", "Core 연결 완료. 마이크를 시작하면 질문을 전송합니다.", this.sessionId);
+      return;
+    }
+    if (event.type === "pong") return;
+    if (event.type === "error" && !event.payload) {
+      throw new Error("이 Core 서버는 음성 이벤트를 지원하지 않습니다. PR #6 버전을 확인하세요.");
+    }
+    if (!this.sessionId || event.session_id !== this.sessionId) return;
+    if (!integer(event.seq)) throw new Error("Core 이벤트 순번이 올바르지 않습니다.");
+    if (event.seq <= this.lastSeq) return;
+    this.lastSeq = event.seq;
+    const payload = object(event.payload);
+    if (event.type === "turn_start") {
+      if (!id(payload.turn_id) || !id(payload.client_utterance_id)) throw new Error("Core 턴 식별자가 올바르지 않습니다.");
+      if (payload.client_utterance_id !== this.utterance?.id || this.utterance.state === "discarded") return;
+      // shortcut: PR #6은 문맥 버전이 없다. 더미 왕복에만 0을 쓰며 작품 연동 전에 Core의 버전을 받아야 한다.
+      this.ref = { sessionId: this.sessionId, turnId: payload.turn_id, artworkContextVersion: 0 };
+      this.turnUtteranceId = payload.client_utterance_id;
+      this.receiver.activate(this.ref);
+    } else if (event.type === "transcript") {
+      if (this.currentTurn(payload.turn_id)) {
+        if (typeof payload.text !== "string") throw new Error("Core 전사 결과가 올바르지 않습니다.");
+        this.callbacks.onTranscript(payload.text);
+      }
+    } else if (event.type === "turn_end") {
+      if (this.currentTurn(payload.turn_id)) {
+        if (!integer(payload.total_chunks)) throw new Error("Core 출력 개수가 올바르지 않습니다.");
+        if (!this.receiver.finish(this.ref!, payload.total_chunks)) {
+          this.callbacks.onError(this.receiver.snapshot.error ?? "Core 출력 종료를 처리하지 못했습니다.");
+        }
+      }
+    } else if (event.type === "turn_cancel") {
+      if (this.currentTurn(payload.turn_id)) {
+        this.receiver.cancel(this.ref!);
+        this.utterance!.state = "discarded";
+      }
+    } else if (event.type === "error") {
+      if (payload.turn_id && !this.currentTurn(payload.turn_id)) return;
+      if (payload.client_utterance_id && payload.client_utterance_id !== this.utterance?.id) return;
+      if (typeof payload.code !== "string" || typeof payload.message !== "string") throw new Error("Core 오류 형식이 올바르지 않습니다.");
+      if (payload.turn_id || payload.client_utterance_id) {
+        this.receiver.stop();
+        if (this.utterance) this.utterance.state = "discarded";
+      }
+      this.callbacks.onError(`${payload.code}: ${payload.message}`);
+    } else {
+      throw new Error("지원하지 않는 Core 음성 이벤트입니다.");
+    }
+  }
+}

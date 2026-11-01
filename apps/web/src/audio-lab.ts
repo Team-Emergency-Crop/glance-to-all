@@ -12,6 +12,7 @@ import type { ReceiverSnapshot, ReceiverState } from "./playback/receiver";
 import { createMockClips, runMockScenario } from "./playback/mock";
 import type { MockClip, MockScenario } from "./playback/mock";
 import { setupFileVadLab } from "./file-vad-lab";
+import { CoreAudioSocket } from "./playback/core-socket";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const startButton = element<HTMLButtonElement>("mic-start");
@@ -71,6 +72,10 @@ const playback = new PlaybackQueue({
   },
   onEvent(type, item) {
     receiver?.observePlaybackEvent(type, item);
+    if (type === "error" && core.ready) {
+      core.cancel();
+      element("core-message").textContent = "응답을 재생하지 못해 턴을 취소했습니다. 재생 오류를 확인한 뒤 다시 질문하세요.";
+    }
     const labels = { started: "시작", ended: "정상 완료", stopped: "중단·큐 비우기", error: "실패" };
     log(`구절 재생 ${labels[type]}${item ? ` · ${item.label}` : ""}`);
   },
@@ -113,18 +118,43 @@ function renderReceiver(snapshot: ReceiverSnapshot) {
 receiver = new AudioReceiver(playback, {
   onChange: renderReceiver,
   onSpeechStart(notice) {
-    log(`speech_start 모의 기록 · ${notice.clientUtteranceId} · 이전 턴 ${notice.interruptedTurn?.turnId ?? "없음"} · 서버 전송 미연결`);
+    log(`로컬 출력 중단 · 발화 ${notice.clientUtteranceId} · 이전 턴 ${notice.interruptedTurn?.turnId ?? "없음"}`);
+  },
+});
+
+const coreConnect = element<HTMLButtonElement>("core-connect");
+const coreDisconnect = element<HTMLButtonElement>("core-disconnect");
+const core = new CoreAudioSocket(receiver, {
+  onState(state, message, sessionId) {
+    const labels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
+    element("core-state").textContent = labels[state];
+    element("core-session").textContent = sessionId ?? "없음";
+    element("core-message").textContent = message;
+    coreConnect.disabled = state === "connecting" || state === "ready";
+    coreDisconnect.disabled = state !== "connecting" && state !== "ready";
+    if (state === "idle" || state === "error") stop("Core 연결을 종료해 마이크 입력도 중단했습니다.");
+    log(`Core · ${labels[state]} · ${message}`);
+  },
+  onTranscript(text) {
+    element("core-transcript").textContent = text || "전사 결과 없음";
+    log(`STT · ${text || "전사 결과 없음"}`);
+  },
+  onError(message) {
+    element("core-message").textContent = message;
+    log(`Core 오류 · ${message}`);
   },
 });
 
 function stopOutput() {
   mockController?.abort();
   mockController = null;
-  receiver?.stop();
+  if (core.ready) core.cancel();
+  else receiver?.stop();
 }
 
 function startMock() {
   if (disposed || document.visibilityState !== "visible" || !receiver) return;
+  core.disconnect();
   fileVadLab.pause();
   stopOutput();
   previewPlayer.pause();
@@ -200,9 +230,10 @@ const vad = new VadSession({
   },
   onSpeechStart() {
     previewPlayer.pause();
-    // 별도 interrupt 없이 speech_start에 대응하는 로컬 중단과 연결 콜백을 실행한다.
-    // 모의 생산자는 늦은 구절을 계속 보낼 수 있으며 수신 연결부에서 폐기한다.
-    receiver?.speechStart(crypto.randomUUID());
+    if (core.ready) {
+      core.speechStart();
+      element("core-transcript").textContent = "질문 전사 대기 중";
+    } else receiver?.speechStart(crypto.randomUUID());
     log("발화 시작 감지");
   },
   onSpeechEnd(segment) {
@@ -211,12 +242,18 @@ const vad = new VadSession({
     element("segment-samples").textContent = segment.audio.length.toLocaleString("ko-KR");
     element("segment-duration").textContent = `${(segment.durationMs / 1000).toFixed(2)}초`;
     log(`발화 완료 #${segmentCount} · ${segment.audio.length} samples · ${segment.sampleRate} Hz · ${segment.durationMs.toFixed(0)} ms`);
+    core.speechEnd(segment);
     showPreview(segment);
   },
   onVADMisfire() {
     misfireCount++;
     element("misfire-count").textContent = String(misfireCount);
     log("오탐 · 유효한 발화로 제출하지 않음");
+    core.discardSpeech();
+  },
+  onSpeechDiscarded() {
+    core.discardSpeech();
+    log("15초 상한 폐기 · Core 입력을 닫고 다음 발화를 계속 감지");
   },
   onError(message) {
     // 추론 오류에서는 마이크 입력도 정리. 발화 상한은 VAD 내부에서 폐기 후 계속 감지한다.
@@ -230,6 +267,7 @@ const microphone = new MicrophoneSession({
   onChange(state, message, info) {
     if (state === "stopping" || state === "idle" || state === "error") {
       generation++;
+      core.discardSpeech();
       void vad.stop();
     }
     element("mic-status").textContent = stateLabels[state];
@@ -266,12 +304,14 @@ async function start() {
 
 function stop(message?: string) {
   generation++;
+  core.discardSpeech();
   // 콜백 무효화와 마이크 해제는 즉시 시작. 모델 로딩 완료를 기다리지 않음
   void vad.stop();
   void microphone.stop(message);
 }
 
 const fileVadLab = setupFileVadLab(() => {
+  core.disconnect();
   stopOutput();
   previewPlayer.pause();
   stop("녹음 파일을 비교하기 위해 마이크 입력을 종료했습니다.");
@@ -279,6 +319,17 @@ const fileVadLab = setupFileVadLab(() => {
 
 const listeners = new AbortController();
 const options = { signal: listeners.signal };
+coreConnect.addEventListener("click", () => {
+  if (document.visibilityState !== "visible") return;
+  stopOutput();
+  fileVadLab.pause();
+  previewPlayer.pause();
+  stop("Core 연결 후 마이크 시작을 눌러 질문하세요.");
+  element("core-transcript").textContent = "아직 질문하지 않았습니다.";
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  core.connect(`${protocol}//${location.host}/ws/session`);
+}, options);
+coreDisconnect.addEventListener("click", () => core.disconnect(), options);
 receiverStart.addEventListener("click", startMock, options);
 receiverStop.addEventListener("click", stopOutput, options);
 receiverFiles.addEventListener("change", () => {
@@ -300,6 +351,7 @@ playbackFiles.addEventListener("change", () => {
   const files = Array.from(playbackFiles.files ?? []);
   playbackFiles.value = ""; // 같은 파일도 다시 선택할 수 있게 한다.
   if (!files.length) return;
+  core.disconnect();
   stopOutput();
   files.sort((left, right) => left.name.localeCompare(right.name, "ko-KR", { numeric: true }));
   try {
@@ -324,6 +376,7 @@ previewPlayer.addEventListener("play", () => {
     return;
   }
   // 자기 녹음 확인용 정책. 실제 답변 재생의 끼어들기 정책과는 별개입니다.
+  core.disconnect();
   stopOutput();
   fileVadLab.pause();
   stop("자기 녹음을 다시 듣기 위해 마이크 입력을 종료했습니다.");
@@ -345,6 +398,7 @@ startButton.addEventListener("click", () => {
 stopButton.addEventListener("click", () => stop(), options);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
+    core.disconnect();
     fileVadLab.pause();
     stopOutput();
     previewPlayer.pause();
@@ -352,6 +406,7 @@ document.addEventListener("visibilitychange", () => {
   }
 }, options);
 window.addEventListener("pagehide", () => {
+  core.disconnect();
   fileVadLab.pause();
   stopOutput();
   clearPreview();
@@ -366,6 +421,7 @@ if (import.meta.hot) {
     listeners.abort();
     mockController?.abort();
     mockController = null;
+    core.dispose();
     receiver?.dispose();
     playback.dispose();
     fileVadLab.dispose();
