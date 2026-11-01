@@ -1,0 +1,169 @@
+"""가짜 voice로 세션 턴 관리와 run_voice_turn 왕복을 확인한다. 네트워크는 쓰지 않는다."""
+
+import asyncio
+import json
+import struct
+import unittest
+
+from glance_core.orchestration.sessions import SessionStore
+from glance_core.orchestration.voice_turn import run_voice_turn
+from glance_core.voice import AudioFileResult, AudioPayload, TranscriptResult, VoiceError
+
+PCM = b"\x00\x00" * 160
+
+
+def wav_result() -> AudioFileResult:
+    audio = AudioPayload(b"\x01\x00" * 240, 24000)
+    return AudioFileResult(data=audio.to_wav(), sample_rate_hz=24000, channels=1, sample_count=240)
+
+
+class FakeVoice:
+    def __init__(self, text="이 유물은 무엇인가요?", transcribe_error=None):
+        self.text = text
+        self.transcribe_error = transcribe_error
+        self.synthesized: list[str] = []
+        self.on_synthesize = None
+
+    async def transcribe(self, audio):
+        if self.transcribe_error:
+            raise self.transcribe_error
+        return TranscriptResult(text=self.text)
+
+    async def synthesize(self, text):
+        self.synthesized.append(text)
+        if self.on_synthesize:
+            await self.on_synthesize()
+        return wav_result()
+
+
+def unpack(frame: bytes):
+    (length,) = struct.unpack(">I", frame[:4])
+    return json.loads(frame[4 : 4 + length].decode("utf-8")), frame[4 + length :]
+
+
+class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.session = SessionStore().create()
+        self.out: list[tuple[str, object]] = []
+
+    async def send_event(self, event):
+        self.out.append(("event", event))
+
+    async def send_binary(self, data):
+        self.out.append(("binary", data))
+
+    def run_turn(self, voice, turn_id):
+        return run_voice_turn(self.session, turn_id, PCM, voice, self.send_event, self.send_binary)
+
+    async def test_round_trip_order_header_and_chunk_seq(self):
+        turn_id = self.session.start_turn("U1")
+        voice = FakeVoice()
+        await self.run_turn(voice, turn_id)
+
+        kinds = [kind for kind, _ in self.out]
+        self.assertEqual(kinds[0], "event")
+        self.assertEqual(kinds[-1], "event")
+        self.assertTrue(all(kind == "binary" for kind in kinds[1:-1]))
+        transcript, end = self.out[0][1], self.out[-1][1]
+        self.assertEqual(transcript["type"], "transcript")
+        self.assertEqual(transcript["payload"], {"turn_id": turn_id, "text": voice.text})
+        frames = [data for kind, data in self.out if kind == "binary"]
+        self.assertGreater(len(frames), 1)
+        self.assertEqual(end["type"], "turn_end")
+        self.assertEqual(end["payload"], {"turn_id": turn_id, "total_chunks": len(frames)})
+        self.assertEqual([e["seq"] for k, e in self.out if k == "event"], [0, 1])
+        for expected_seq, frame in enumerate(frames):
+            header, wav = unpack(frame)
+            self.assertEqual(
+                header,
+                {
+                    "session_id": self.session.session_id,
+                    "turn_id": turn_id,
+                    "chunk_seq": expected_seq,
+                    "mime_type": "audio/wav",
+                    "sample_rate_hz": 24000,
+                    "sample_count": 240,
+                    "duration_ms": 10.0,
+                },
+            )
+            self.assertEqual(wav[:4], b"RIFF")
+        self.assertEqual(len(voice.synthesized), len(frames))
+
+    async def test_empty_transcript_skips_tts(self):
+        turn_id = self.session.start_turn()
+        voice = FakeVoice(text="  ")
+        await self.run_turn(voice, turn_id)
+        self.assertEqual(voice.synthesized, [])
+        self.assertEqual([e["type"] for _, e in self.out], ["transcript", "turn_end"])
+        self.assertEqual(self.out[-1][1]["payload"]["total_chunks"], 0)
+
+    async def test_voice_error_becomes_error_event(self):
+        turn_id = self.session.start_turn("U3")
+        error = VoiceError("RATE_LIMIT", "stt", "호출 한도 초과", retryable=True)
+        await self.run_turn(FakeVoice(transcribe_error=error), turn_id)
+        self.assertEqual(len(self.out), 1)
+        event = self.out[0][1]
+        self.assertEqual(event["type"], "error")
+        self.assertEqual(
+            event["payload"],
+            {
+                "turn_id": turn_id,
+                "client_utterance_id": "U3",
+                "code": "RATE_LIMIT",
+                "message": "호출 한도 초과",
+                "retryable": True,
+            },
+        )
+
+    async def test_new_turn_cancels_previous_task_without_late_output(self):
+        gate = asyncio.Event()
+        voice = FakeVoice()
+
+        async def block():
+            await gate.wait()
+
+        voice.on_synthesize = block
+        old_id = self.session.start_turn("U1")
+        old_task = asyncio.create_task(self.run_turn(voice, old_id))
+        self.session.set_turn_task(old_id, old_task)
+        while not voice.synthesized:
+            await asyncio.sleep(0)
+
+        new_id = self.session.start_turn("U2")
+        self.assertNotEqual(new_id, old_id)
+        self.assertEqual(self.session.utterance_id, "U2")
+        with self.assertRaises(asyncio.CancelledError):
+            await old_task
+        gate.set()
+        await asyncio.sleep(0)
+        # 이전 턴은 transcript만 보냈고 binary·turn_end는 나가지 않았다.
+        self.assertEqual([e["type"] for k, e in self.out if k == "event"], ["transcript"])
+        self.assertFalse(any(k == "binary" for k, _ in self.out))
+
+    async def test_stale_turn_output_is_dropped_even_if_not_cancelled(self):
+        voice = FakeVoice()
+        old_id = self.session.start_turn()
+
+        async def replace_turn():
+            self.session.start_turn()  # task가 연결되지 않아 취소되지 않는 경우
+
+        voice.on_synthesize = replace_turn
+        await self.run_turn(voice, old_id)
+        self.assertEqual([k for k, _ in self.out], ["event"])
+
+    async def test_cancel_turn_clears_state(self):
+        turn_id = self.session.start_turn("U1")
+        task = asyncio.create_task(asyncio.sleep(10))
+        self.session.set_turn_task(turn_id, task)
+        self.assertTrue(self.session.is_current(turn_id))
+        self.session.cancel_turn()
+        self.assertIsNone(self.session.turn_id)
+        self.assertIsNone(self.session.utterance_id)
+        self.assertIsNone(self.session.turn_task)
+        self.assertFalse(self.session.is_current(turn_id))
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+
+if __name__ == "__main__":
+    unittest.main()
