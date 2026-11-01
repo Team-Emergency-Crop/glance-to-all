@@ -64,6 +64,9 @@ def main() -> None:
     onnx_path = dest / ONNX_NAME
     shutil.move(exported, onnx_path)
 
+    session = onnxruntime.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    output_shape = session.get_outputs()[0].shape
+    end2end = session.get_modelmeta().custom_metadata_map.get("end2end") == "True"
     onnx_model = YOLO(onnx_path, task="detect")
     # device를 cpu로 두어야 ultralytics가 onnxruntime-gpu를 설치하려 하지 않는다.
     onnx_cpu = evaluate_test(onnx_model, data_yaml, config, "cpu", dest / "eval", batch=1)
@@ -80,8 +83,12 @@ def main() -> None:
         "classes": ["artifact"],
         "input": {"shape": [1, 3, config["imgsz"], config["imgsz"]], "color": "RGB", "scale": "0~1",
                   "resize": "letterbox (긴 변을 imgsz에 맞추고 회색 114로 채움)"},
-        "output": "NMS 포함 end-to-end: [1, N, 6] = x1, y1, x2, y2 (입력 픽셀), conf, class",
+        # end2end가 아니면 NMS가 없으므로 런타임이 conf 필터 후 nms_iou로 NMS를 한다.
+        "output": {"shape": output_shape, "end2end": end2end,
+                   "layout": "x1, y1, x2, y2, conf, class (N개)" if end2end
+                   else "4+클래스 수 × 후보: cx, cy, w, h (입력 픽셀), 클래스별 score"},
         "conf": config["conf"],
+        "nms_iou": config["nms_iou"],
         "opset": args.opset,
         "source": {"weights": str(best.relative_to(out)), "weights_sha256": sha256_file(best),
                    "snapshot": result["snapshot"], "labels_sha256": snapshot_manifest["labels_sha256"],

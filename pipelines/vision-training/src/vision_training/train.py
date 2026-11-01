@@ -98,14 +98,15 @@ def build_dataset(out: Path, snapshot: str) -> tuple[Path, dict]:
 
 def evaluate_test(model, data_yaml: Path, config: dict, device: str, save_dir: Path, batch: int) -> dict:
     """test 세트로 mAP·중앙 타깃 적중률·빈 장면 오탐률·추론 시간을 잰다. model은 .pt·.onnx(batch 1) 모두 된다."""
-    metrics = model.val(data=str(data_yaml), split="test", imgsz=config["imgsz"], batch=batch,
+    metrics = model.val(data=str(data_yaml), split="test", imgsz=config["imgsz"], batch=batch, iou=config["nms_iou"],
                         device=device, project=str(save_dir), name="test", plots=True, verbose=False)
     test_images = sorted((data_yaml.parent / "images" / "test").glob("*.jpg"))
     pairs, infer_ms = [], []
     for start in range(0, len(test_images), batch):
         chunk = test_images[start:start + batch]
         for path, result in zip(chunk, model.predict([str(p) for p in chunk], imgsz=config["imgsz"],
-                                                     conf=config["conf"], device=device, verbose=False)):
+                                                     conf=config["conf"], iou=config["nms_iou"], device=device,
+                                                     verbose=False)):
             truth = read_boxes(data_yaml.parent / "labels" / "test" / f"{path.stem}.txt")
             pairs.append((truth, [tuple(b) for b in result.boxes.xywhn.tolist()]))
             infer_ms.append(result.speed["inference"])

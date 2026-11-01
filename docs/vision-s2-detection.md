@@ -65,13 +65,41 @@
 
 | 항목 | 값 |
 | --- | --- |
-| 파일 | `artifact_det.onnx`, 9.85 MB, sha256 `4ab3e18a89295103e2343d4b4dc8c06fb503dfb6fc73e621cb15cd801d1ed231` |
-| 규격 | 입력 1×3×640×640 RGB 0~1 letterbox, 출력 NMS 포함 [1, N, 6] (x1, y1, x2, y2, conf, class), opset 17 |
+| 파일 | `artifact_det.onnx`, 9.85 MB, sha256 `3322090c74685deca733314ab6aef693a4252a7b3e51b0db6680f4eeb87d43e6` |
+| 규격 | 입력 1×3×640×640 RGB 0~1 letterbox, 출력 [1, 5, 8400] (후보별 cx, cy, w, h, score, NMS 없음 → 런타임이 conf 0.25·NMS IoU 0.7 적용), opset 17 |
 | 원본 | `runs/v1_sample480_yolo26n/weights/best.pt` (sha256 `a6250389…`), ultralytics 8.4.193, onnxruntime 1.31.1 |
 | PT(GPU) → ONNX(CPU) test | mAP50 0.881 → 0.883 · mAP50-95 0.812 → 0.809 · 중앙 적중 95.8% → 95.9% · 빈 장면 오탐 3/19 → 3/19 |
-| CPU 추론 | 8.0 ms/장 (서버 24코어 onnxruntime). Intel Mac 실측은 앱 연결 단계에서 잰다 |
+| CPU 추론 | 8.1 ms/장 (서버 24코어 onnxruntime) |
 
 변환 차이는 배치 크기(32 → 1)에 따른 letterbox 차이 수준이다. 메타데이터는 서버 `models/<run>/manifest.json`에 있다.
+
+## 런타임 연결 (apps/vision)
+
+[S2 검출 모듈](../apps/vision/src/glance_vision/detection/)은 ONNX를 OpenCV DNN(`opencv-python-headless` 4.11, 추가 의존성 없음)으로 실행한다.
+test 832장을 ultralytics ONNX 예측과 비교했다(Intel Mac).
+
+| 항목 | 결과 |
+| --- | --- |
+| 박스 일치 | 832장 모두 박스 수 같음, 1,111개 박스 모두 IoU 1.0 · 신뢰도 차이 0 |
+| 중앙 적중률 · 빈 장면 오탐 | 95.9% (780/813) · 3/19 |
+| 처리 시간 (960×540 → 640, 전처리 포함) | 중앙값 114 ms · 90% 121 ms |
+
+폰 확인은 [S1 정지 캡처 페이지](../apps/web/s1-lab.html)의 "S2 검출 켜기"로 한다.
+정지 캡처의 전송 이미지(960폭 JPEG)를 확인용 서버 `/detect`로 보내 박스와 중앙 검출을 그린다. 결과는 캡처 기록 JSON에도 남는다.
+
+### 폰 확인 (2026-11-01)
+
+Galaxy S21 · USB `adb reverse`, 정지 캡처 14건 중 13건에 검출을 실행했다. 원본 기록 JSON은 기기 정보가 있어 로컬에만 둔다.
+
+| 항목 | 결과 |
+| --- | --- |
+| 흐름 | 정지 캡처 → 960×540 JPEG(28~75 KB) → `/detect` → 박스 표시가 끊김 없이 동작 |
+| Mac 처리 시간 | 100~140 ms (첫 호출 216 ms) |
+| 검출 | 박스 있음 7건(중앙 검출 conf 0.35~0.87), 없음 6건 |
+
+- 렌즈가 가려진 검은 프레임(밝기 0, 선명도 0)도 자이로 STILL로 캡처되어 전송됐다. S1/S4에서 어둡거나 무늬 없는 프레임을 거르는 조건이 필요하다.
+- 화면 가장자리의 큰 박스 하나(중심 x 0.20)도 "중앙 검출"로 뽑혔다. 중앙에서 먼 박스를 배제하는 규칙은 S3(중심성 감쇠)에서 넣는다.
+- 이미지를 저장하지 않으므로 이 기록만으로는 검출 정답 여부를 판단할 수 없다.
 
 ## 한계
 
