@@ -44,8 +44,11 @@ type ImageGateResult = {
 type DetectionResult = {
   model: string;
   frame: [number, number];
-  detections: Array<{ box: [number, number, number, number]; conf: number }>;
-  center_index: number | null;
+  detections: Array<{ box: [number, number, number, number]; conf: number; centrality: number; size_weight: number; score: number }>;
+  target_index: number | null;
+  crop_box: [number, number, number, number] | null;
+  outcome: "TARGET" | "NO_ARTWORK";
+  detect_ms: number;
   elapsed_ms: number;
 };
 
@@ -73,6 +76,9 @@ const holdInput = element<HTMLInputElement>("hold");
 const fovInput = element<HTMLInputElement>("fov");
 const sentCanvas = element<HTMLCanvasElement>("sent-canvas");
 const roiCanvas = element<HTMLCanvasElement>("roi-canvas");
+const cropCanvas = element<HTMLCanvasElement>("crop-canvas");
+// S3 크롭에서 화면 밖은 서버(targeting.pad_value)와 같은 회색으로 채웁니다.
+const CROP_PAD = "rgb(114, 114, 114)";
 
 const setText = (id: string, text: string) => {
   element(id).textContent = text;
@@ -521,7 +527,7 @@ async function showResult(frames: BurstFrame[]) {
   };
   // 영상 게이트·S2 검출 결과는 전송 데이터가 아니라 확인용으로만 기록합니다.
   const imageAtCapture = imageActive && latestImage ? { ...latestImage, t: round(latestImage.t, 1) } : null;
-  const detection = detectActive ? await detectCapture(blob) : null;
+  const detection = detectActive ? await detectCapture(blob, source, source.width / sendWidth) : null;
   history.push({ payload, image_gate_at_capture: imageAtCapture, detection });
   if (history.length > MAX_HISTORY) history.shift();
   setText("payload", JSON.stringify(payload, null, 2));
@@ -531,25 +537,27 @@ async function showResult(frames: BurstFrame[]) {
 }
 
 // ---------------------------------------------------------------- S2 검출 확인
-// 정지 캡처의 전송 이미지(Vision이 받을 그대로)를 확인용 서버의 S2 검출기에 보내고 박스를 전송 이미지 위에 그립니다.
-async function detectCapture(blob: Blob): Promise<DetectionResult | null> {
-  setText("detect-status", "S2 검출 중…");
+// 정지 캡처의 전송 이미지(Vision이 받을 그대로)를 확인용 서버의 S2 검출·S3 선택에 보내고 결과를 그립니다.
+// source는 원본 해상도 캔버스, scale은 원본 픽셀 / 전송 이미지 픽셀입니다(크롭 미리보기를 선명하게 보려고 원본에서 자릅니다).
+async function detectCapture(blob: Blob, source: HTMLCanvasElement, scale: number): Promise<DetectionResult | null> {
+  setText("detect-status", "S2·S3 실행 중…");
   try {
     const response = await fetch(`${imageServer()}/detect`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
     const result = body as DetectionResult;
     drawDetections(result);
-    const center = result.center_index === null ? null : result.detections[result.center_index];
-    setText(
-      "detect-status",
-      `S2 검출 ${result.detections.length}개 · 중앙 ${center ? `conf ${center.conf.toFixed(2)}` : "없음"} · Mac 처리 ${result.elapsed_ms.toFixed(0)} ms · ${result.model}`,
-    );
-    log(`S2 검출 · ${result.detections.length}개 · 중앙 ${center ? center.conf.toFixed(2) : "없음"} · ${result.elapsed_ms.toFixed(0)} ms`);
+    drawCrop(result, source, scale);
+    const target = result.target_index === null ? null : result.detections[result.target_index];
+    const summary = target
+      ? `S3 타깃 conf ${target.conf.toFixed(2)} · 중심성 ${target.centrality.toFixed(2)} · 점수 ${target.score.toFixed(2)}`
+      : "S3 타깃 없음 → NO_ARTWORK";
+    setText("detect-status", `S2 검출 ${result.detections.length}개 · ${summary} · Mac 처리 ${result.elapsed_ms.toFixed(0)} ms · ${result.model}`);
+    log(`S2 ${result.detections.length}개 · ${summary} · ${result.elapsed_ms.toFixed(0)} ms`);
     return result;
   } catch (error) {
-    setText("detect-status", `S2 검출 실패: ${errorText(error)} (서버 실행과 adb reverse tcp:8765 tcp:8765 확인)`);
-    log(`S2 검출 실패: ${errorText(error)}`);
+    setText("detect-status", `S2·S3 실패: ${errorText(error)} (서버 실행과 adb reverse tcp:8765 tcp:8765 확인)`);
+    log(`S2·S3 실패: ${errorText(error)}`);
     return null;
   }
 }
@@ -561,20 +569,36 @@ function drawDetections(result: DetectionResult) {
   context.font = `${line * 7}px sans-serif`;
   result.detections.forEach((detection, index) => {
     const [x1, y1, x2, y2] = detection.box;
-    const isCenter = index === result.center_index;
-    context.strokeStyle = isCenter ? "#ff2d95" : "#22c55e";
-    context.lineWidth = isCenter ? line * 2 : line;
+    const isTarget = index === result.target_index;
+    context.strokeStyle = isTarget ? "#ff2d95" : "#22c55e";
+    context.lineWidth = isTarget ? line * 2 : line;
     context.strokeRect(x1, y1, x2 - x1, y2 - y1);
     context.fillStyle = context.strokeStyle;
-    context.fillText(detection.conf.toFixed(2), x1 + line, Math.max(line * 7, y1 - line));
+    context.fillText(`${detection.conf.toFixed(2)} / ${detection.score.toFixed(2)}`, x1 + line, Math.max(line * 7, y1 - line));
   });
+}
+
+function drawCrop(result: DetectionResult, source: HTMLCanvasElement, scale: number) {
+  const context = cropCanvas.getContext("2d")!;
+  context.fillStyle = CROP_PAD;
+  context.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+  if (!result.crop_box) return;
+  // 크롭 영역 중 화면 안쪽만 원본에서 옮기고, 나머지는 회색으로 둡니다(서버 crop_square와 같은 모양).
+  const [x1, y1, x2, y2] = result.crop_box.map((value) => value * scale);
+  const sx = Math.max(0, x1);
+  const sy = Math.max(0, y1);
+  const sw = Math.min(source.width, x2) - sx;
+  const sh = Math.min(source.height, y2) - sy;
+  if (sw <= 0 || sh <= 0) return;
+  const k = cropCanvas.width / (x2 - x1);
+  context.drawImage(source, sx, sy, sw, sh, (sx - x1) * k, (sy - y1) * k, sw * k, sh * k);
 }
 
 function toggleDetect() {
   detectActive = !detectActive;
-  detectToggle.textContent = detectActive ? "S2 검출 끄기" : "S2 검출 켜기";
-  setText("detect-status", detectActive ? "S2 검출 켜짐 · 다음 정지 캡처부터 실행합니다." : "S2 검출 꺼짐");
-  log(detectActive ? "S2 검출 켜기" : "S2 검출 끄기");
+  detectToggle.textContent = detectActive ? "S2·S3 끄기" : "S2·S3 켜기";
+  setText("detect-status", detectActive ? "S2·S3 켜짐 · 다음 정지 캡처부터 실행합니다." : "S2·S3 꺼짐");
+  log(detectActive ? "S2·S3 켜기" : "S2·S3 끄기");
 }
 
 // ---------------------------------------------------------------- 기록 저장

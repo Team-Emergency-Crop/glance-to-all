@@ -1,7 +1,8 @@
-"""S1 영상 게이트·S2 검출 확인용 로컬 서버 (개발 전용).
+"""S1 영상 게이트·S2 검출·S3 타깃 선택 확인용 로컬 서버 (개발 전용).
 
 웹 S1 실험실(/s1-lab.html)이 보낸 프레임에 QualityGate를 그대로 적용하고, 영상 기반 판정 결과를 돌려준다.
-/detect는 정지 캡처의 전송 이미지에 S2 검출기(ArtifactDetector)를 돌려 박스를 돌려준다.
+/detect는 정지 캡처의 전송 이미지에 S2 검출기(ArtifactDetector)와 S3 타깃 선택(select_target)을 돌려
+박스·점수·선택된 타깃의 크롭 영역을 돌려준다. 타깃이 없으면 이후 단계(S5·S6) 없이 NO_ARTWORK가 된다.
 검출 모델(config/s2_detection.yaml의 model)이 없으면 /detect만 꺼진다.
 Core·gRPC·계약과 무관한 확인 도구이며 127.0.0.1에만 열린다. 프레임은 저장하지 않는다.
 
@@ -20,15 +21,18 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from glance_vision.detection import ArtifactDetector, closest_to_center, load_detection_config
+from glance_vision.detection import ArtifactDetector, load_detection_config
 from glance_vision.quality import QualityGate, load_quality_config
+from glance_vision.targeting import load_targeting_config, select_target
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s1_quality.yaml"
 DETECTION_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s2_detection.yaml"
+TARGETING_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s3_targeting.yaml"
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_SESSIONS = 8
 
 config = load_quality_config(CONFIG_PATH)
+targeting_config = load_targeting_config(TARGETING_CONFIG_PATH)
 try:
     detector: ArtifactDetector | None = ArtifactDetector(load_detection_config(DETECTION_CONFIG_PATH))
     detector_error = ""
@@ -64,8 +68,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if urlparse(self.path).path != "/health":
             return self._send(404, {"error": "not found"})
-        detection = ({"model": detector.name, "conf": detector.conf, "nms_iou": detector.nms_iou} if detector
-                     else {"error": detector_error})
+        detection = ({"model": detector.name, "conf": detector.conf, "nms_iou": detector.nms_iou,
+                      "targeting": vars(targeting_config)} if detector else {"error": detector_error})
         self._send(200, {"status": "ok", "config": {"image": vars(config.image), "image_min_response": config.image_min_response},
                          "detection": detection})
 
@@ -112,15 +116,24 @@ class Handler(BaseHTTPRequestHandler):
         try:
             started = time.perf_counter()
             detections, width, height = detector.detect_jpeg(self.rfile.read(length))
+            detect_ms = (time.perf_counter() - started) * 1000
+            result = select_target(detections, width, height, targeting_config)
             elapsed_ms = (time.perf_counter() - started) * 1000
         except ValueError as error:
             return self._send(400, {"error": str(error)})
-        center = closest_to_center(detections, width, height)
+        # 검출 목록은 신뢰도 순, S3 점수는 같은 순서의 목록으로 돌려준다.
+        scores = {id(c.detection): c for c in result.candidates}
+        target = result.target
         self._send(200, {
             "model": detector.name,
             "frame": [width, height],
-            "detections": [d.as_dict() for d in detections],
-            "center_index": None if center is None else detections.index(center),
+            "detections": [{**d.as_dict(), "centrality": round(scores[id(d)].centrality, 4),
+                            "size_weight": round(scores[id(d)].size_weight, 4), "score": round(scores[id(d)].score, 4)}
+                           for d in detections],
+            "target_index": None if target is None else detections.index(target.detection),
+            "crop_box": result.crop_box,
+            "outcome": "TARGET" if target else "NO_ARTWORK",
+            "detect_ms": round(detect_ms, 1),
             "elapsed_ms": round(elapsed_ms, 1),
         })
 
@@ -133,6 +146,7 @@ def main() -> None:
     server = HTTPServer(("127.0.0.1", port), Handler)
     print(f"S1 lab server: http://127.0.0.1:{port} (image gate {vars(config.image)})", flush=True)
     print(f"S2 detection: {detector.name if detector else '꺼짐 - ' + detector_error}", flush=True)
+    print(f"S3 targeting: {vars(targeting_config)}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
