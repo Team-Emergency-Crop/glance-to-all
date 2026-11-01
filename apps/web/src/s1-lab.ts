@@ -41,6 +41,14 @@ type ImageGateResult = {
   response: number | null;
 };
 
+type DetectionResult = {
+  model: string;
+  frame: [number, number];
+  detections: Array<{ box: [number, number, number, number]; conf: number }>;
+  center_index: number | null;
+  elapsed_ms: number;
+};
+
 type WakeLockHandle = { release(): Promise<void> };
 type WakeLockApi = { request(type: "screen"): Promise<WakeLockHandle> };
 type MotionPermission = { requestPermission?: () => Promise<"granted" | "denied"> };
@@ -104,6 +112,8 @@ const imagePairs: Array<[t: number, gyroRms: number, gyroState: string, speed: n
 const imageCanvas = document.createElement("canvas");
 const imageServerInput = element<HTMLInputElement>("image-server");
 const imageToggle = element<HTMLButtonElement>("image-toggle");
+const detectToggle = element<HTMLButtonElement>("detect-toggle");
+let detectActive = false;
 const metricsCanvas = document.createElement("canvas");
 const metricsContext = metricsCanvas.getContext("2d", { willReadFrequently: true });
 
@@ -509,14 +519,62 @@ async function showResult(frames: BurstFrame[]) {
       fov_deg_estimate: Number(fovInput.value),
     },
   };
-  // 영상 게이트 결과는 전송 데이터가 아니라 확인용으로만 기록합니다.
+  // 영상 게이트·S2 검출 결과는 전송 데이터가 아니라 확인용으로만 기록합니다.
   const imageAtCapture = imageActive && latestImage ? { ...latestImage, t: round(latestImage.t, 1) } : null;
-  history.push({ payload, image_gate_at_capture: imageAtCapture });
+  const detection = detectActive ? await detectCapture(blob) : null;
+  history.push({ payload, image_gate_at_capture: imageAtCapture, detection });
   if (history.length > MAX_HISTORY) history.shift();
   setText("payload", JSON.stringify(payload, null, 2));
   const imageNote = imageAtCapture ? ` · 영상 판정 ${imageAtCapture.source === "none" ? "대기" : imageAtCapture.imageState}` : "";
   setText("capture-status", `캡처 #${frameSeq} 완료 · ${frames.length}장 중 ${bestIndex + 1}번 선택 · 전송 이미지 ${(blob.size / 1024).toFixed(0)} KB${imageNote}`);
   log(`캡처 #${frameSeq} · 선명도 ${best.metrics.sharpness.toFixed(0)} · 포화 ${(best.metrics.satRatio * 100).toFixed(1)}%`);
+}
+
+// ---------------------------------------------------------------- S2 검출 확인
+// 정지 캡처의 전송 이미지(Vision이 받을 그대로)를 확인용 서버의 S2 검출기에 보내고 박스를 전송 이미지 위에 그립니다.
+async function detectCapture(blob: Blob): Promise<DetectionResult | null> {
+  setText("detect-status", "S2 검출 중…");
+  try {
+    const response = await fetch(`${imageServer()}/detect`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+    const result = body as DetectionResult;
+    drawDetections(result);
+    const center = result.center_index === null ? null : result.detections[result.center_index];
+    setText(
+      "detect-status",
+      `S2 검출 ${result.detections.length}개 · 중앙 ${center ? `conf ${center.conf.toFixed(2)}` : "없음"} · Mac 처리 ${result.elapsed_ms.toFixed(0)} ms · ${result.model}`,
+    );
+    log(`S2 검출 · ${result.detections.length}개 · 중앙 ${center ? center.conf.toFixed(2) : "없음"} · ${result.elapsed_ms.toFixed(0)} ms`);
+    return result;
+  } catch (error) {
+    setText("detect-status", `S2 검출 실패: ${errorText(error)} (서버 실행과 adb reverse tcp:8765 tcp:8765 확인)`);
+    log(`S2 검출 실패: ${errorText(error)}`);
+    return null;
+  }
+}
+
+function drawDetections(result: DetectionResult) {
+  const context = sentCanvas.getContext("2d")!;
+  const line = Math.max(2, Math.round(sentCanvas.width / 240));
+  context.setLineDash([]);
+  context.font = `${line * 7}px sans-serif`;
+  result.detections.forEach((detection, index) => {
+    const [x1, y1, x2, y2] = detection.box;
+    const isCenter = index === result.center_index;
+    context.strokeStyle = isCenter ? "#ff2d95" : "#22c55e";
+    context.lineWidth = isCenter ? line * 2 : line;
+    context.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    context.fillStyle = context.strokeStyle;
+    context.fillText(detection.conf.toFixed(2), x1 + line, Math.max(line * 7, y1 - line));
+  });
+}
+
+function toggleDetect() {
+  detectActive = !detectActive;
+  detectToggle.textContent = detectActive ? "S2 검출 끄기" : "S2 검출 켜기";
+  setText("detect-status", detectActive ? "S2 검출 켜짐 · 다음 정지 캡처부터 실행합니다." : "S2 검출 꺼짐");
+  log(detectActive ? "S2 검출 켜기" : "S2 검출 끄기");
 }
 
 // ---------------------------------------------------------------- 기록 저장
@@ -552,6 +610,7 @@ thresholdInput.onchange = applyGateOptions;
 holdInput.onchange = applyGateOptions;
 element<HTMLButtonElement>("export").onclick = exportHistory;
 imageToggle.onclick = () => (imageActive ? stopImageGate() : void startImageGate());
+detectToggle.onclick = toggleDetect;
 // 탭이 숨겨지면 카메라·센서를 멈추고, 다시 보여도 자동으로 켜지 않습니다.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") void stop();
