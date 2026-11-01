@@ -26,23 +26,26 @@ function engine(start = async () => {}) {
   };
 }
 
-function harness(factory) {
+function harness(factory, callbacks = {}) {
   const states = [];
   const segments = [];
   const errors = [];
   const probabilities = [];
   let speechStarts = 0;
   let misfires = 0;
+  let discards = 0;
   const session = new VadSession({
     onState: (state) => states.push(state),
     onProbability: (value) => probabilities.push(value),
     onSpeechStart: () => { speechStarts++; },
     onSpeechEnd: (segment) => segments.push(segment),
     onVADMisfire: () => { misfires++; },
+    onSpeechDiscarded: () => { discards++; },
     onError: (message) => errors.push(message),
     onLog() {},
+    ...callbacks,
   }, factory);
-  return { session, states, segments, errors, probabilities, starts: () => speechStarts, misfires: () => misfires };
+  return { session, states, segments, errors, probabilities, starts: () => speechStarts, misfires: () => misfires, discards: () => discards };
 }
 
 test("passes the existing stream/context and delivers 16kHz speech metadata", async () => {
@@ -192,6 +195,7 @@ test("a limit discard blocks the rest of its frame and keeps the same detector l
   options.onSpeechStart();
   options.onVADMisfire();
   assert.equal(detector.resets, 1);
+  assert.equal(env.discards(), 1);
   assert.equal(detector.disposals, 0);
   assert.equal(env.errors.length, 0);
   assert.equal(env.starts(), 1);
@@ -234,6 +238,20 @@ test("stop after a discard invalidates later frames and cannot revive the detect
   assert.equal(env.segments.length, 0);
   assert.equal(detector.starts, 1);
   assert.equal(detector.disposals, 1);
+});
+
+test("stopping inside the discard callback cannot report listening again", async () => {
+  let options;
+  const env = harness(async settings => { options = settings; return engine(); }, {
+    onSpeechDiscarded() { void env.session.stop(); },
+  });
+  await env.session.start(input());
+  const frame = new Float32Array(512);
+  options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  options.onSpeechStart();
+  for (let index = 0; index < 443; index++) options.onFrameProcessed({ isSpeech: 0.9 }, frame);
+  assert.equal(env.states.at(-1), "idle");
+  assert.equal(env.segments.length, 0);
 });
 
 test("disposing while loading prevents later starts, callbacks and state updates", async () => {

@@ -1,7 +1,7 @@
 # Web 테스트가 검증하는 동작
 
-2026-10-28 기준, `apps/web/tests`의 자동 테스트와 별도 브라우저 검증 범위를 정리한다.
-음성 관련 7개 파일에 70개, 프레임·센서 관련 2개 파일에 14개가 있어 전체 실행은 84개다.
+2026-10-31 기준, `apps/web/tests`의 자동 테스트와 별도 브라우저 검증 범위를 정리한다.
+음성 관련 8개 파일에 78개, 프레임·센서 관련 3개 파일에 20개가 있어 전체 실행은 98개다.
 숫자는 실행 케이스 수이며 음성 검출 정확도나 코드 커버리지 비율을 뜻하지 않는다.
 반복문에서 생성하는 테스트도 실행 수에 포함한다.
 
@@ -13,33 +13,37 @@
 # Web 전체
 npm.cmd --prefix apps/web test
 
-# 상한 폐기와 이후 감지: 세션·엔진·파일 분석 25개
+# 상한 폐기와 이후 감지: 세션·엔진·파일 분석 26개
 node --test apps/web/tests/vad.test.mjs apps/web/tests/vad-engine.test.mjs apps/web/tests/file-vad.test.mjs
 
 # 구절 수신·재생 30개
 node --test apps/web/tests/receiver.test.mjs apps/web/tests/playback.test.mjs
 
+# 실제 Core 계약의 송수신·프레임 검사 7개 (소켓과 재생은 대체)
+node --test apps/web/tests/core-socket.test.mjs
+
 # 별도 형식·빌드 검사
 npm.cmd --prefix apps/web run build
 ```
 
-직전 구현 검증에서 Node.js 24.20.0으로 전체 84개와 빌드가 통과했다.
+이번 연동 변경에서는 Node.js 24.20.0으로 전체 테스트와 빌드를 확인한다.
 빌드는 VAD 자산 준비·TypeScript 검사·Vite 빌드이며, 마이크나 모델의 실제 인식 품질을 검사하지 않는다.
-이번 문서 작성에서는 앱 코드를 변경하지 않았으므로 전체 테스트·빌드를 다시 실행하지 않았다.
 
 ## 파일별 역할
 
 | 파일 | 실행 수 | 실제로 실행하는 대상 | 대체하는 부분 |
 | --- | ---: | --- | --- |
 | [microphone.test.mjs](microphone.test.mjs) | 11 | MicrophoneSession의 시작·종료·권한 대기 처리 | getUserMedia, 트랙, AudioContext, 입력 크기 측정·화면 갱신 API |
-| [vad.test.mjs](vad.test.mjs) | 10 | VadSession의 상태·콜백·취소 정책 | VAD 엔진, 입력 스트림·컨텍스트 |
+| [vad.test.mjs](vad.test.mjs) | 11 | VadSession의 상태·콜백·취소 정책 | VAD 엔진, 입력 스트림·컨텍스트 |
 | [vad-engine.test.mjs](vad-engine.test.mjs) | 3 | VadSession + createVadEngine의 직렬 처리 + 라이브러리 FrameProcessor | MicVAD 생성·장치 연결·ONNX 확률 추론 |
 | [file-vad.test.mjs](file-vad.test.mjs) | 12 | analyzeVadSamples + 라이브러리 FrameProcessor, 일부 입력 검증 | ONNX 모델. 합성 샘플과 미리 정한 음성 확률을 사용 |
 | [wav.test.mjs](wav.test.mjs) | 4 | Float32 → PCM16 변환과 WAV 바이트 생성 | 없음. 숫자 배열·바이트를 직접 비교 |
 | [playback.test.mjs](playback.test.mjs) | 10 | PlaybackQueue의 순서·중단·오류·URL 정리 | Audio 객체·재생 이벤트·Blob URL API |
 | [receiver.test.mjs](receiver.test.mjs) | 20 | AudioReceiver + PlaybackQueue + 일부 Mock 생산자 | Audio 객체·재생 이벤트·시계·Blob URL API. 서버 통신 없음 |
+| [core-socket.test.mjs](core-socket.test.mjs) | 7 | CoreAudioSocket의 입출력 계약·프레임 파싱 + AudioReceiver | WebSocket·재생 sink. 실제 Core·공급자 호출 없음 |
 | [frame-metrics.test.mjs](frame-metrics.test.mjs) | 6 | 프레임 지표와 중앙 ROI 계산 | 실제 카메라 대신 합성 픽셀 배열 |
 | [motion.test.mjs](motion.test.mjs) | 8 | 회전 크기·MotionGate·최근 구간 RMS 계산 | 실제 센서 대신 수치·시각 샘플 |
+| [still-capture.test.mjs](still-capture.test.mjs) | 6 | 정지 프레임 점수·노출·화각·ROI 변환 | 실제 카메라 대신 수치 입력 |
 
 ## 음성 입력·발화 검출
 
@@ -77,6 +81,7 @@ npm.cmd --prefix apps/web run build
 | 로딩 실패 후 재시도·추론 오류 통지 | 명시적 재시도가 가능하고, 오류가 난 실행의 후속 콜백은 차단한다. |
 | 15초 상한과 같은 프레임의 후속 콜백 | reset을 한 번 요청하고 그 프레임의 시작·종료·오탐을 차단한다. 오류나 엔진 종료 없이 다음 프레임의 새 완료 음성을 받는다. 스트림·엔진 생성·시작은 중복되지 않는다. |
 | 상한 폐기 직후 사용자 종료 | 늦은 프레임·시작·종료 이벤트가 감지를 되살리거나 완료 결과를 만들지 않는다. |
+| 상한 폐기 콜백 안에서 종료 | 연결 오류 등으로 종료한 뒤 `listening` 상태를 다시 표시하지 않는다. |
 | 로딩 중 dispose | 이후 엔진 시작·상태 변경·발화 콜백을 막고 늦은 엔진을 정리한다. |
 
 여기서 reset 호출 횟수가 맞는다고 해서 실제 버퍼·ONNX 상태가 비워진 것을 증명하지는 않는다.
@@ -173,7 +178,23 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 
 실제 WebSocket·Core 턴 생성·서버 취소·TTS 공급자는 연결하지 않는다.
 콜백이 실행됐다는 검사는 Core로 메시지가 전달됐다는 검증이 아니다.
-현재 VAD 상한 폐기도 Core에 통지하는 별도 이벤트가 구현된 상태는 아니다.
+이 테스트 파일은 VAD 상한의 실제 송신을 검사하지 않는다. 새 `onSpeechDiscarded`와 Core 연결부의 `speech_misfire`는 아래 검사와 브라우저 검증에서 구분한다.
+
+### core-socket.test.mjs: Core 계약의 송수신
+
+대상: [core-socket.ts](../src/playback/core-socket.ts)와 실제 `AudioReceiver`. 소켓과 재생 sink를 대체한다.
+
+| 상황 | 확인하는 결과 |
+| --- | --- |
+| binary 헤더·WAV 검증 | big-endian 길이, 세션·턴·번호·MIME·레이트·샘플 수·길이를 읽고 잘못된 메타데이터·범위·잘린 WAV를 거절한다. |
+| 정상 왕복 | 발화 ID를 공유한 시작 → raw PCM 한 개 → 실제 바이트 수의 종료를 보내며 WAV 헤더를 붙이지 않는다. Core 턴을 받아 전사·음성을 전달하고 EOF 뒤 실제 재생 종료를 기다린다. |
+| 오탐·상한 폐기와 다음 발화 | PCM 없이 misfire 한 번만 보내고 늦은 turn_start를 무시하며 새 ID로 다음 입력을 제출한다. |
+| 끼어들기·이전 결과 | 새 시작은 서버 확인 전에 출력을 비운다. 이전 턴의 음성·전사·취소·오류·종료와 다른 세션의 음성은 새 턴에 적용되지 않는다. |
+| 빈 전사·종료 개수 불일치 | 오디오 0개 정상 종료와 수신 개수 불일치 오류를 구분한다. |
+| 잘못된 입력·메시지·재연결 | 초과 입력은 해당 발화를 닫는다. 잘못된 JSON은 연결을 정리하며 이전 소켓 콜백은 새 연결을 바꾸지 않는다. |
+| 송신 실패 | 예외를 밖으로 흘리지 않고 현재 입력과 출력을 정리해 오류를 알린다. |
+
+실제 서버가 이 이벤트를 수용하는지, Gemini 응답·브라우저 재생이 가능한지는 아래 별도 검사로 확인한다.
 
 ## 프레임·센서 테스트
 
@@ -183,16 +204,22 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 | --- | --- | --- |
 | frame-metrics.test.mjs | 균일 영상·체커보드·흐린 합성 영상의 선명도 관계, 평균 밝기·밝은 픽셀 비율, 잘못된 크기 거절, 중앙 ROI 위치와 입력 검증 | 실제 카메라 화질, 실환경 임계값 적합성, 작품 인식 |
 | motion.test.mjs | 3축 회전 크기·단위 변환, 정지 유지 시간, 움직임 급증 후 재대기, 임계값 경계, 오래되거나 잘못된 샘플, 센서 공백, 재설정, 최근 구간 RMS | 실제 센서 권한·노이즈·장치별 측정 품질, 관람 상황의 정지 판단 정확도 |
+| still-capture.test.mjs | 반사·흐림 점수, 노출 단위, 화각 변환, 최대 점수 인덱스·ROI 스케일 | 실제 카메라 품질·작품 인식 |
 
 ## 별도 브라우저 검증과 남은 확인
 
-아래 기록은 `npm test`의 84개에 포함되지 않는다. 자동 브라우저 검사는 원본 미디어와 보조 스크립트가 있는 개인 로컬 환경에서 실행했고, 실제 마이크 확인은 사용자 보고로 구분한다.
+아래 기록은 `npm test`에 포함되지 않는다. 자동 브라우저 검사는 원본 미디어와 보조 스크립트가 있는 개인 로컬 환경에서 실행했고, 실제 마이크 확인은 사용자 보고로 구분한다.
 
 | 경로 | 확인한 내용 | 범위의 한계 |
 | --- | --- | --- |
 | 실제 M4A 8개의 파일 평가 | 브라우저 디코딩·실제 V5 추론·전체 길이 분석·원본 해시 유지·JSON·정상/상한 폐기 WAV 분리·재생 전환·분석 취소와 URL 정리 | 음성 내용의 정확한 일치와 STT 성공률, 물리 마이크 입력 품질을 보장하지 않음 |
 | 녹음으로 만든 MediaStream의 실시간 경로 | 실제 ONNX·AudioWorklet, 상한 후 같은 입력·컨텍스트·모델 유지, 후속 완료 WAV 생성, 사용자 종료·재시작 | 실제 마이크와 이어폰을 사용한 검사가 아님. 트랙 종료·탭 숨김은 이벤트를 발생시켜 검사 |
 | 실제 마이크 사용자 확인 | 상한 폐기 후에도 입력이 유지되고, 이후 15초 이내로 말한 음성을 WAV로 내보낼 수 있음을 확인. 웹 미리듣기에서도 가청 끊김 없이 첫음절부터 말끝까지 들렸다고 보고 | 해당 실험의 사용자 보고 기준. 장치·브라우저 상세, 다운로드 파일 헤더·정확한 길이, 초기화 전후의 감지 공백 정량 측정은 별도 확인 |
+| 10/31 Core PR #6 + 실제 Gemini 왕복 | rec17 질문을 V5·AudioWorklet에 공급, raw PCM 142,336바이트 전송, “이 작품에 대해서 설명해 주세요.” 전사, TTS WAV 3개 수신·순서 재생 완료, 마이크 유지·연결 종료 정리 | 녹음 기반 합성 MediaStream과 headless Chrome을 사용한다. 자동 재생 허용 플래그를 사용해 일반 Chrome의 정책·물리 마이크·AirPods 청취를 대신하지 않음 |
+| 10/31 실제 서버 취소·상한 | 실제 TTS 재생 중 새 VAD 발화로 로컬 중단·Core `barge_in` 취소. 진행 중 입력 종료는 `misfire` 취소. rec19 평가용 구간으로 상한을 발생시켜 PCM 제출 없이 `speech_misfire` 송신·마이크 유지 확인 | 실제 소리 중단 지연·배경 화자 분리·다음 질문 의미 보존을 측정한 것이 아님. 폐기 자료를 STT에 제출하지 않음 |
+
+10/31 Core 검증 버전은 PR #6의 `9ce972c`이며 서버는 분리한 worktree에서 실행했다.
+로컬 원시 기록은 `.runtime/core-audio-integration/{normal,interrupt,cap}.json`에 둔다. AirPods 실기기 검증은 아직 하지 않았다.
 
 실시간 검사에서는 상한 1회 뒤에 붙인 짧은 녹음이 4.480초 WAV로 생성됐다.
 파일 평가의 같은 원본에서 나온 상한 횟수와 실시간 횟수는 달랐고, 그 차이의 원인은 분리 측정하지 않았다.
