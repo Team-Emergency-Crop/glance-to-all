@@ -22,6 +22,7 @@ from glance_core.api.events import (
 )
 from glance_core.clients.vision import VisionClient
 from glance_core.config import Settings
+from glance_core.orchestration.rag_port import FakeRag
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.voice_turn import run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
     settings = Settings()
     app.state.vision = VisionClient(settings.vision_address, settings.vision_timeout)
     app.state.sessions = SessionStore()
+    app.state.rag = FakeRag()  # 실제 RAG가 연결되기 전까지 가짜를 쓴다.
     # 키가 없거나 설정이 잘못돼도 Core는 뜨고, 음성 응답만 VOICE_NOT_CONFIGURED로 거절한다.
     voice: GeminiVoice | None
     try:
@@ -242,7 +244,9 @@ async def session_socket(websocket: WebSocket):
                         # speech_start에서 발급한 turn_id를 그대로 쓴다. 수신 루프를 막지 않도록 task로 돌린다.
                         turn_id = session.turn_id
                         task = asyncio.create_task(
-                            run_voice_turn(session, turn_id, received, voice, send_json, send_bytes)
+                            run_voice_turn(
+                                session, turn_id, received, voice, websocket.app.state.rag, send_json, send_bytes
+                            )
                         )
                         task.add_done_callback(consume_turn_result)
                         session.set_turn_task(turn_id, task)

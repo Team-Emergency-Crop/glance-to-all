@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from glance_core.orchestration.artwork_state import ArtworkTracker
+from glance_core.orchestration.turn_context import DialogueHistory
 
 
 @dataclass
@@ -16,6 +17,8 @@ class Session:
     _event_seq: int = field(default=0, repr=False)
     # 프레임별 Vision 관측으로 확정한 현재 작품.
     artwork: ArtworkTracker = field(default_factory=ArtworkTracker, repr=False)
+    # RAG에 넘길 최근 대화.
+    history: DialogueHistory = field(default_factory=DialogueHistory, repr=False)
 
     def next_event_seq(self) -> int:
         """서버 이벤트 seq. 세션 안에서 0부터 하나씩 늘린다."""
