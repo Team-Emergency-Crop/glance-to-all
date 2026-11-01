@@ -113,6 +113,9 @@ async def recognize_frame(session_id: str, request: Request, frame_seq: int = Qu
         raise HTTPException(
             status, detail={"code": error.code().name, "message": error.details()}
         ) from error
+    # 작품이 바뀌어도 진행 중인 턴 취소·이벤트 전송은 하지 않는다(정책 미정).
+    selected = response.selected_artwork if response.HasField("selected_artwork") else None
+    session.artwork.observe(response.outcome, selected)
     return MessageToDict(response, preserving_proto_field_name=True)
 
 

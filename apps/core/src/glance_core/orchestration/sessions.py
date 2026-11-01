@@ -2,6 +2,8 @@ import asyncio
 from dataclasses import dataclass, field
 from uuid import uuid4
 
+from glance_core.orchestration.artwork_state import ArtworkTracker
+
 
 @dataclass
 class Session:
@@ -12,6 +14,8 @@ class Session:
     utterance_id: str | None = None
     turn_task: asyncio.Task | None = field(default=None, repr=False)
     _event_seq: int = field(default=0, repr=False)
+    # 프레임별 Vision 관측으로 확정한 현재 작품.
+    artwork: ArtworkTracker = field(default_factory=ArtworkTracker, repr=False)
 
     def next_event_seq(self) -> int:
         """서버 이벤트 seq. 세션 안에서 0부터 하나씩 늘린다."""
