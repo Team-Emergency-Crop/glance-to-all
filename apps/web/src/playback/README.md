@@ -47,7 +47,7 @@ npm --prefix apps/web run build
 ## 완성 WAV 수신 연결부
 
 `receiver.ts`의 `AudioReceiver`가 Core 상태와 완성 WAV를 기존 큐에 연결합니다.
-네트워크 JSON Schema나 WebSocket 파서는 아니며, 실제 Core 송수신·서버 생성 취소는 미연결입니다.
+네트워크 JSON Schema나 WebSocket 파서는 아닙니다. 실제 송수신은 `core-socket.ts`의 `CoreAudioSocket`이 담당합니다.
 Core의 확정된 최신 상태를 순서대로 적용하는 연결부에서 아래 함수를 호출합니다.
 
 | 함수 | 입력과 효과 |
@@ -59,7 +59,7 @@ Core의 확정된 최신 상태를 순서대로 적용하는 연결부에서 아
 | `play()` | 사용자 동작에서 최초 재생을 시작합니다. 이미 시작한 큐에는 나중에 받은 구절도 이어집니다. |
 | `finish(ref, totalPhrases)` | 순서대로 모든 WAV를 전달한 뒤 호출합니다. 수신 개수가 맞고 모든 구절이 정상 종료돼야 `completed`입니다. |
 | `cancel(ref)` / `stop()` | 대상 턴의 취소 / 무조건 로컬 중단입니다. 이전 턴의 늦은 취소는 현재 출력을 중단하지 않습니다. |
-| `speechStart(clientUtteranceId)` | 로컬 출력을 먼저 멈춘 뒤 `onSpeechStart` 콜백을 호출합니다. Core 전송은 해당 콜백에 추후 연결합니다. |
+| `speechStart(clientUtteranceId)` | 로컬 출력을 먼저 멈춘 뒤 `onSpeechStart` 콜백을 호출합니다. 실제 연결부는 같은 발화 ID로 Core에 시작을 보냅니다. |
 | `disconnect()` / `dispose()` | 연결 해제 / 인스턴스 종료 시 출력을 정리합니다. |
 
 `PlaybackQueue.onChange`는 `observePlaybackState`, `onEvent`는 `observePlaybackEvent`로 전달해야
@@ -110,6 +110,31 @@ npm --prefix apps/web run build
 
 수신부 테스트는 실제 재생 큐와 대체 재생 객체를 연결해 세션·턴·문맥 전환, 늦은 취소,
 순서·용량 제한, 종료/재생 완료 구분, 오류·자원 해제, 측정 시각을 검증합니다.
+
+## 실제 Core 연결
+
+현재 [Core PR #6](https://github.com/Team-Emergency-Crop/glance-to-all/pull/6)의 `/ws/session` 계약을 사용합니다.
+`CoreAudioSocket`은 기존 `AudioReceiver`와 `PlaybackQueue`를 재사용하며 세션·턴은 Core가 발급합니다.
+
+1. Core를 실행하고 Web의 `/audio-lab.html`에서 **Core 연결 → 마이크 시작**을 누릅니다.
+2. 장치명과 VAD `말 대기`를 확인하고 질문합니다. 완료된 음성을 raw PCM16LE 한 메시지로 보내고 같은 발화 ID의 `speech_end`를 보냅니다.
+3. 전사와 아래 수신 상태를 확인합니다. `turn_end.total_chunks`는 현재 계약에서 WAV 개수이며, 마지막 구절이 실제 `ended`에 도달해야 재생 완료입니다.
+4. 재생 중 말하면 로컬 큐를 즉시 비우고 새 `speech_start`를 보냅니다. Core가 이전 턴을 취소하며, 이전 턴의 늦은 음성·전사·오류·취소는 무시합니다.
+5. 오탐·15초 상한·진행 중 마이크 종료는 해당 ID의 `speech_misfire`로 닫습니다. 응답 중단 버튼도 같은 이벤트로 활성 턴을 취소합니다.
+
+출력은 `[4B big-endian JSON 길이][UTF-8 JSON 헤더][완성 PCM16 mono WAV]`입니다.
+헤더의 세션·턴·구절 번호·MIME·샘플레이트·샘플 수·길이와 WAV 내용을 대조한 뒤 Blob을 큐에 담습니다.
+연결 준비는 최대 15초 기다리며, 잘못된 프레임·연결 종료는 입력과 출력을 정리합니다. 서버 턴 오류는 알리고 다음 질문을 기다립니다. 자동 재시도는 하지 않습니다.
+파일 분석·모의 실험·녹음 다시 듣기·로컬 재생 파일 선택·탭 숨김·페이지 이탈·HMR은 실제 연결과 출력을 정리합니다.
+마이크만 종료하면 진행 중 입력은 버리되, 이미 제출한 질문의 응답은 계속 받을 수 있습니다.
+
+PR #6은 작품 문맥 버전을 보내지 않아 **더미 해설에만 내부 버전 0을 사용**합니다. 작품 인식·자동 해설·RAG 연결 전에 Core의 문맥 버전과 무발화 턴 계약을 맞춰야 합니다.
+발화 중 PCM 스트리밍, 자동 재연결, 서버로 재생 완료 통지는 구현하지 않았습니다.
+브라우저 자동 재생 거부·AirPods 라우팅·음질과 실제 청취 지연은 별도 실기기 확인 대상입니다.
+
+```powershell
+node --test apps/web/tests/core-socket.test.mjs
+```
 
 파일별 시나리오와 자동 테스트가 대신하지 않는 범위는 [Web 테스트 안내](../../tests/README.md)를 참고합니다.
 

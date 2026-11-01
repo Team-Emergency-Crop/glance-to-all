@@ -51,12 +51,20 @@ element<HTMLButtonElement>("connect").onclick = () => {
   if (socket && socket.readyState !== WebSocket.CLOSED) return;
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   socket = new WebSocket(`${protocol}//${location.host}/ws/session`);
+  socket.binaryType = "arraybuffer";
   element<HTMLButtonElement>("connect").disabled = true;
   socket.onopen = () => {
     element<HTMLButtonElement>("ping").disabled = false;
     element<HTMLButtonElement>("disconnect").disabled = false;
   };
-  socket.onmessage = (event) => log(JSON.parse(event.data));
+  socket.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) {
+      log(`음성 프레임 ${event.data.byteLength} bytes · 재생은 오디오 실험실에서 확인하세요.`);
+      return;
+    }
+    try { log(JSON.parse(event.data)); }
+    catch { log("서버 메시지의 JSON 형식을 확인하세요."); }
+  };
   socket.onerror = () => log("WebSocket 연결 오류");
   socket.onclose = () => {
     element<HTMLButtonElement>("connect").disabled = false;

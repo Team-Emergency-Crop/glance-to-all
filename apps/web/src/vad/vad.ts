@@ -97,6 +97,7 @@ export function createVadOptions(
 export type VadState = "idle" | "loading" | "listening" | "speaking" | "error";
 
 interface VadSessionCallbacks extends VadCallbacks {
+  onSpeechDiscarded?(): void;
   onState(state: VadState, message: string): void;
   onProbability(probability: number): void;
   onError(message: string): void;
@@ -197,6 +198,8 @@ export class VadSession {
           run.speaking = false;
           run.speechSamples = 0;
           run.engine?.reset();
+          this.callbacks.onSpeechDiscarded?.();
+          if (!this.isCurrent(run) || !run.acceptingEvents) return;
           this.callbacks.onProbability(0);
           const message = "15초 상한 발화를 폐기했습니다. 마이크 입력을 유지하고 다음 말을 기다립니다.";
           this.callbacks.onState("listening", message);
