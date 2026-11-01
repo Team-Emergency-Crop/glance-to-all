@@ -1,0 +1,68 @@
+# S2 학습 데이터 준비 초기값. 추출 결과(프레임 수·샘플)를 보고 조정한다.
+
+split:
+  # 작품 폴더마다 이름순 마지막 영상을 test로 떼고, 나머지 영상의 끝 val_tail 비율을 val로 쓴다.
+  val_tail: 0.2
+  # train 구간과 val 구간 사이에서 버리는 시간(초). 거의 같은 프레임이 양쪽에 들어가지 않게 한다.
+  gap_s: 2.0
+
+extract:
+  fps: 2.0
+  # 긴 변 기준. S1 전송 이미지(960폭 JPEG q0.7)와 같은 형태로 저장한다.
+  out_long_side: 960
+  jpeg_quality: 70
+  # 선명도는 S1과 같이 긴 변 160px로 줄여 4방향 Laplacian 분산으로 계산한다.
+  metrics_long_side: 160
+  # 영상(구간)별 선명도 중앙값 × blur_ratio 미만이면 흐린 프레임으로 제외한다.
+  blur_ratio: 0.5
+  # 직전에 남긴 프레임과 32×18 회색 축소본의 평균 절대 차이가 이 값 미만이면 중복으로 제외한다(0~255).
+  dedup_mad: 3.0
+  # 동시에 처리할 영상 수(영상마다 ffmpeg 프로세스 하나).
+  jobs: 4
+
+autolabel:
+  # 라벨 초안 전용 모델. 실시간 추론에는 쓰지 않는다. 가중치는 실행 폴더(~/data/models)에 받는다.
+  model: yolov8x-worldv2.pt
+  # 문구별로 찾은 박스를 모두 artifact 하나로 합친다. 놓치는 전시품 종류가 있으면 문구를 더한다.
+  # "museum exhibit"·"ancient artifact"처럼 넓은 문구는 진열장·벽 전체를 잡아 뺐다.
+  prompts:
+    - painting
+    - framed picture
+    - calligraphy scroll
+    - statue
+    - sculpture
+    - marble bust
+    - figurine
+    - buddha statue
+    - golden crown
+    - bronze bell
+    - vase
+    - ceramic pot
+    - bowl
+    - jar
+    - incense burner
+    - bronze vessel
+  imgsz: 960
+  batch: 16
+  # 초안은 놓치는 것보다 지우는 편이 빠르므로 낮게 둔다.
+  conf: 0.10
+  # 문구가 달라도 같은 물체면 하나로 합친다(클래스 구분 없는 NMS).
+  iou: 0.5
+  # 라벨 기준: 주 작품이 아닌 전시품은 짧은 변 64px(960×540 기준) 이상만 라벨한다.
+  # 첫 초안(2026-10-30)은 32로 만들었다.
+  min_short_side: 64
+  # 화면 대부분을 덮는 박스는 진열장·벽을 잡은 경우가 많아 뺀다.
+  max_area_ratio: 0.85
+
+train:
+  # 스냅샷끼리 비교할 때는 아래 값을 바꾸지 않는다(train 라벨 양만 달라지게).
+  imgsz: 640
+  epochs: 100
+  # val 성능이 이 epoch 동안 오르지 않으면 멈춘다.
+  patience: 30
+  batch: 32
+  seed: 0
+  # 평가: 이 신뢰도 이상인 박스만 실제로 쓴다고 보고 중앙 타깃 적중률·오탐률을 센다.
+  conf: 0.25
+  # 화면 중앙에 가장 가까운 예측 박스가 정답 중앙 박스와 이 IoU 이상 겹치면 적중.
+  center_iou: 0.5
