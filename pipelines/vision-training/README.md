@@ -22,10 +22,13 @@ GPU 서버의 `~/data`에 두고 재생성 경로와 해시만 [manifest](../../
 | 5. 라벨 스냅샷 | `uv run python -m vision_training.labelstudio snapshot --name v1 --out ~/data/s2 --token-file <토큰 파일>` | `snapshots/v1/` (고정 라벨, manifest) |
 | 6·7. 학습·평가 | `cd ~/data/models && uv run --project ~/work/vision-training python -m vision_training.train --out ~/data/s2 --snapshot v1 --model yolo26n.pt` | `runs/v1_yolo26n/`, `runs/summary.csv` |
 | 8. ONNX | `cd ~/data/models && uv run --project ~/work/vision-training python -m vision_training.export --out ~/data/s2 --run v1_yolo26n` | `models/v1_yolo26n/artifact_det.onnx`, `manifest.json` (해시·입력 규격·PT/ONNX test 비교) |
+| S5. 임베딩 비교 | `cd ~/data/models && uv run --project ~/work/vision-training python -m vision_training.embed eval --out ~/data/s2 --db ~/data/vision-db --snapshot v1_sample480 --det-run v1_sample480_yolo26n` | `~/data/vision-db/eval/result_*.json`, `museum_crops/` |
+| S5. 임베딩 DB | `... embed export ... --model dinov2_vits14 --pool cls --sources api site` | `~/data/vision-db/models/<name>/embed.onnx`, `gallery.npy`, `gallery.json`, `manifest.json` |
 
 - 스냅샷은 검수 도중 상태를 버전으로 고정합니다. test·val과 학습 설정(`s2_data.yaml`의 `train`)을 그대로 두고 버전마다 학습하면,
   train 라벨 양에 따른 성능 변화를 `runs/summary.csv`에서 비교할 수 있습니다.
 - 결과 기록은 [Vision S2 작품 탐지 학습](../../docs/vision-s2-detection.md)에 있습니다.
+- S5는 박물관 사진(`~/data/vision-db/museum/art_NN/`)과 S2 스냅샷 train 프레임으로 DINOv2 임베딩 DB를 만듭니다. 기록은 [Vision S4·S5](../../docs/vision-s5-embedding.md)에 있습니다.
 - 평가는 mAP50·mAP50-95, 중앙 타깃 적중률(화면 중앙에 가장 가까운 예측 박스가 정답 중앙 박스와 IoU 0.5 이상),
   빈 장면 오탐률(빈 라벨 이미지에서 신뢰도 0.25 이상 박스를 낸 비율), GPU 추론 시간입니다.
 
