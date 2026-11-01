@@ -116,24 +116,30 @@ npm --prefix apps/web run build
 현재 [Core PR #6](https://github.com/Team-Emergency-Crop/glance-to-all/pull/6)의 `/ws/session` 계약을 사용합니다.
 `CoreAudioSocket`은 기존 `AudioReceiver`와 `PlaybackQueue`를 재사용하며 세션·턴은 Core가 발급합니다.
 
-1. Core를 실행하고 Web의 `/audio-lab.html`에서 **Core 연결 → 마이크 시작**을 누릅니다.
-2. 장치명과 VAD `말 대기`를 확인하고 질문합니다. 완료된 음성을 raw PCM16LE 한 메시지로 보내고 같은 발화 ID의 `speech_end`를 보냅니다.
+1. Core를 실행하고 Web의 `/audio-lab.html`에서 **관람 시작**을 한 번 누릅니다. 마이크 권한 요청이 나오면 허용합니다. 단독 마이크 실험 중이라면 먼저 종료합니다.
+2. **음성 입력 준비 완료**, 장치명과 VAD `말 대기`를 확인하고 질문합니다. 별도 마이크 시작은 필요 없습니다. 완료된 음성을 raw PCM16LE 한 메시지로 보내고 같은 발화 ID의 `speech_end`를 보냅니다.
 3. 전사와 아래 수신 상태를 확인합니다. `turn_end.total_chunks`는 현재 계약에서 WAV 개수이며, 마지막 구절이 실제 `ended`에 도달해야 재생 완료입니다.
 4. 재생 중 말하면 로컬 큐를 즉시 비우고 새 `speech_start`를 보냅니다. Core가 이전 턴을 취소하며, 이전 턴의 늦은 음성·전사·오류·취소는 무시합니다.
-5. 오탐·15초 상한·진행 중 마이크 종료는 해당 ID의 `speech_misfire`로 닫습니다. 응답 중단 버튼도 같은 이벤트로 활성 턴을 취소합니다.
+5. 오탐·15초 상한은 해당 ID의 `speech_misfire`로 닫고 다음 질문을 기다립니다. 응답 중단 버튼도 같은 이벤트로 활성 턴을 취소합니다. **관람 종료**는 입력·감지·출력과 Core 연결을 함께 정리합니다.
+
+`visit-session.ts`의 `VisitSession`이 기존 CoreAudioSocket·MicrophoneSession·VadSession의 준비 수명을 묶습니다.
+최초 클릭에서 마이크의 AudioContext 활성화를 먼저 시작하고, Core 세션과 마이크가 모두 준비되면 같은 입력으로 VAD를 시작합니다.
+VAD 시작까지 끝나야 준비 완료이며, 준비 중 종료·입력/연결 실패에서는 전체 관람 연결을 정리합니다.
+정리 중에는 다시 시작하지 않고, 탭 복귀 후에도 사용자가 명시적으로 재시작합니다.
+입력 준비 완료는 작품 확정이나 응답 재생 허용을 보장하지 않습니다. 기존 마이크 버튼은 Core 없는 단독 실험용입니다.
 
 출력은 `[4B big-endian JSON 길이][UTF-8 JSON 헤더][완성 PCM16 mono WAV]`입니다.
 헤더의 세션·턴·구절 번호·MIME·샘플레이트·샘플 수·길이와 WAV 내용을 대조한 뒤 Blob을 큐에 담습니다.
 연결 준비는 최대 15초 기다리며, 잘못된 프레임·연결 종료는 입력과 출력을 정리합니다. 서버 턴 오류는 알리고 다음 질문을 기다립니다. 자동 재시도는 하지 않습니다.
 파일 분석·모의 실험·녹음 다시 듣기·로컬 재생 파일 선택·탭 숨김·페이지 이탈·HMR은 실제 연결과 출력을 정리합니다.
-마이크만 종료하면 진행 중 입력은 버리되, 이미 제출한 질문의 응답은 계속 받을 수 있습니다.
+관람 중에는 단독 마이크 버튼을 잠그고 관람 종료를 사용합니다. 서버의 턴별 STT/TTS 오류는 다음 질문을 받을 수 있도록 관람 연결을 유지합니다.
 
 PR #6은 작품 문맥 버전을 보내지 않아 **더미 해설에만 내부 버전 0을 사용**합니다. 작품 인식·자동 해설·RAG 연결 전에 Core의 문맥 버전과 무발화 턴 계약을 맞춰야 합니다.
 발화 중 PCM 스트리밍, 자동 재연결, 서버로 재생 완료 통지는 구현하지 않았습니다.
 브라우저 자동 재생 거부·AirPods 라우팅·음질과 실제 청취 지연은 별도 실기기 확인 대상입니다.
 
 ```powershell
-node --test apps/web/tests/core-socket.test.mjs
+node --test apps/web/tests/visit-session.test.mjs apps/web/tests/core-socket.test.mjs
 ```
 
 파일별 시나리오와 자동 테스트가 대신하지 않는 범위는 [Web 테스트 안내](../../tests/README.md)를 참고합니다.
