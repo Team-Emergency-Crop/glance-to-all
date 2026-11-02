@@ -84,14 +84,14 @@ flowchart LR
     Core["Core · core:8000 · 1 worker"]
     Sessions["메모리 SessionStore · 세션 ID / 다음 frame_seq"]
     Vision["Vision gRPC · vision:50051"]
-    Stub["VisionPipeline · 모델 미연결"]
+    Stub["VisionPipeline · S2 검출 → S3 크롭 → S5 검색 → S6 판정"]
 
     Browser --> Vite
     Vite <-->|"HTTP / WebSocket proxy"| Core
     Core <--> Sessions
     Core <-->|"gRPC · health / RecognizeFrame"| Vision
     Vision --> Stub
-    Stub -->|"UNIMPLEMENTED → HTTP 501"| Core
+    Stub -->|"outcome · candidates (모델 파일 없으면 UNIMPLEMENTED → HTTP 501)"| Core
 ```
 
 | 경계 / 기능 | 현재 동작 | 개발 시 참고 |
@@ -100,7 +100,7 @@ flowchart LR
 | `GET /api/vision/status` | gRPC transport health 확인 | `recognition_ready=false` |
 | `GET /api/ready` | HTTP 503 | 인식·음성·RAG 미연결 |
 | `WS /ws/session` | `session.created`, `ping` → `pong`, 미지원 이벤트 오류 | 연결이 닫히면 세션 제거 |
-| `POST /api/sessions/{session_id}/frames?frame_seq=N` | 활성 세션·JPEG Content-Type·크기·번호 검증 후 Vision 호출 | 실제 디코딩/추론 미구현으로 현재 HTTP 501 |
+| `POST /api/sessions/{session_id}/frames?frame_seq=N` | 활성 세션·JPEG Content-Type·크기·번호 검증 후 Vision 호출 | Vision 모델(`data/artifacts/vision`)이 있으면 판정 결과, 없으면(CI·Compose 기본) HTTP 501 |
 | Voice·RAG·VAD·미디어 재생 | 확장 위치와 설명만 존재 | 실제 SDK·이벤트·모델은 담당자가 추가 |
 
 Core와 Vision은 각각 `pyproject.toml`·`uv.lock`·`.venv`를 갖습니다.
@@ -126,7 +126,7 @@ sequenceDiagram
 
     Web->>Core: 세션 연결 후 JPEG + frame_seq 전송
     Core->>Vision: RecognizeFrame(session_id, request_id, frame_seq, image)
-    Vision->>Vision: 로컬 영역 검출 → crop → ArtworkIdentifier
+    Vision->>Vision: 로컬 영역 검출 → 중앙 타깃 crop → 임베딩 검색 → 판정
     Vision-->>Core: outcome + candidates + selected_artwork + model_version
     Core->>Core: 세션 유효성 / 응답 순서 / 확정 조건 검증
     alt 미확정 · UNKNOWN · NO_ARTWORK
