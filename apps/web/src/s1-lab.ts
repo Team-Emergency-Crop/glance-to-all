@@ -41,6 +41,21 @@ type ImageGateResult = {
   response: number | null;
 };
 
+type DetectionResult = {
+  model: string;
+  frame: [number, number];
+  detections: Array<{ box: [number, number, number, number]; conf: number; centrality: number; size_weight: number; score: number }>;
+  target_index: number | null;
+  crop_box: [number, number, number, number] | null;
+  outcome: "TARGET" | "NO_ARTWORK";
+  // S5: 타깃 크롭과 작품 DB의 작품별 최고 유사도 상위 목록. 타깃이 없거나 임베딩 모델이 없으면 null.
+  matches: Array<{ artwork_key: string; score: number }> | null;
+  embedding_model: string | null;
+  detect_ms: number;
+  embed_ms: number | null;
+  elapsed_ms: number;
+};
+
 type WakeLockHandle = { release(): Promise<void> };
 type WakeLockApi = { request(type: "screen"): Promise<WakeLockHandle> };
 type MotionPermission = { requestPermission?: () => Promise<"granted" | "denied"> };
@@ -65,6 +80,9 @@ const holdInput = element<HTMLInputElement>("hold");
 const fovInput = element<HTMLInputElement>("fov");
 const sentCanvas = element<HTMLCanvasElement>("sent-canvas");
 const roiCanvas = element<HTMLCanvasElement>("roi-canvas");
+const cropCanvas = element<HTMLCanvasElement>("crop-canvas");
+// S3 크롭에서 화면 밖은 서버(targeting.pad_value)와 같은 회색으로 채웁니다.
+const CROP_PAD = "rgb(114, 114, 114)";
 
 const setText = (id: string, text: string) => {
   element(id).textContent = text;
@@ -104,6 +122,8 @@ const imagePairs: Array<[t: number, gyroRms: number, gyroState: string, speed: n
 const imageCanvas = document.createElement("canvas");
 const imageServerInput = element<HTMLInputElement>("image-server");
 const imageToggle = element<HTMLButtonElement>("image-toggle");
+const detectToggle = element<HTMLButtonElement>("detect-toggle");
+let detectActive = false;
 const metricsCanvas = document.createElement("canvas");
 const metricsContext = metricsCanvas.getContext("2d", { willReadFrequently: true });
 
@@ -509,14 +529,83 @@ async function showResult(frames: BurstFrame[]) {
       fov_deg_estimate: Number(fovInput.value),
     },
   };
-  // 영상 게이트 결과는 전송 데이터가 아니라 확인용으로만 기록합니다.
+  // 영상 게이트·S2 검출 결과는 전송 데이터가 아니라 확인용으로만 기록합니다.
   const imageAtCapture = imageActive && latestImage ? { ...latestImage, t: round(latestImage.t, 1) } : null;
-  history.push({ payload, image_gate_at_capture: imageAtCapture });
+  const detection = detectActive ? await detectCapture(blob, source, source.width / sendWidth) : null;
+  history.push({ payload, image_gate_at_capture: imageAtCapture, detection });
   if (history.length > MAX_HISTORY) history.shift();
   setText("payload", JSON.stringify(payload, null, 2));
   const imageNote = imageAtCapture ? ` · 영상 판정 ${imageAtCapture.source === "none" ? "대기" : imageAtCapture.imageState}` : "";
   setText("capture-status", `캡처 #${frameSeq} 완료 · ${frames.length}장 중 ${bestIndex + 1}번 선택 · 전송 이미지 ${(blob.size / 1024).toFixed(0)} KB${imageNote}`);
   log(`캡처 #${frameSeq} · 선명도 ${best.metrics.sharpness.toFixed(0)} · 포화 ${(best.metrics.satRatio * 100).toFixed(1)}%`);
+}
+
+// ---------------------------------------------------------------- S2 검출 확인
+// 정지 캡처의 전송 이미지(Vision이 받을 그대로)를 확인용 서버의 S2 검출·S3 선택에 보내고 결과를 그립니다.
+// source는 원본 해상도 캔버스, scale은 원본 픽셀 / 전송 이미지 픽셀입니다(크롭 미리보기를 선명하게 보려고 원본에서 자릅니다).
+async function detectCapture(blob: Blob, source: HTMLCanvasElement, scale: number): Promise<DetectionResult | null> {
+  setText("detect-status", "S2·S3 실행 중…");
+  try {
+    const response = await fetch(`${imageServer()}/detect`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+    const result = body as DetectionResult;
+    drawDetections(result);
+    drawCrop(result, source, scale);
+    const target = result.target_index === null ? null : result.detections[result.target_index];
+    const summary = target
+      ? `S3 타깃 conf ${target.conf.toFixed(2)} · 중심성 ${target.centrality.toFixed(2)} · 점수 ${target.score.toFixed(2)}`
+      : "S3 타깃 없음 → NO_ARTWORK";
+    const search = result.matches
+      ? ` · S5 ${result.matches.slice(0, 3).map((m) => `${m.artwork_key} ${m.score.toFixed(2)}`).join(", ")}`
+      : "";
+    setText("detect-status", `S2 검출 ${result.detections.length}개 · ${summary}${search} · Mac 처리 ${result.elapsed_ms.toFixed(0)} ms · ${result.model}`);
+    log(`S2 ${result.detections.length}개 · ${summary}${search} · ${result.elapsed_ms.toFixed(0)} ms`);
+    return result;
+  } catch (error) {
+    setText("detect-status", `S2·S3 실패: ${errorText(error)} (서버 실행과 adb reverse tcp:8765 tcp:8765 확인)`);
+    log(`S2·S3 실패: ${errorText(error)}`);
+    return null;
+  }
+}
+
+function drawDetections(result: DetectionResult) {
+  const context = sentCanvas.getContext("2d")!;
+  const line = Math.max(2, Math.round(sentCanvas.width / 240));
+  context.setLineDash([]);
+  context.font = `${line * 7}px sans-serif`;
+  result.detections.forEach((detection, index) => {
+    const [x1, y1, x2, y2] = detection.box;
+    const isTarget = index === result.target_index;
+    context.strokeStyle = isTarget ? "#ff2d95" : "#22c55e";
+    context.lineWidth = isTarget ? line * 2 : line;
+    context.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    context.fillStyle = context.strokeStyle;
+    context.fillText(`${detection.conf.toFixed(2)} / ${detection.score.toFixed(2)}`, x1 + line, Math.max(line * 7, y1 - line));
+  });
+}
+
+function drawCrop(result: DetectionResult, source: HTMLCanvasElement, scale: number) {
+  const context = cropCanvas.getContext("2d")!;
+  context.fillStyle = CROP_PAD;
+  context.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+  if (!result.crop_box) return;
+  // 크롭 영역 중 화면 안쪽만 원본에서 옮기고, 나머지는 회색으로 둡니다(서버 crop_square와 같은 모양).
+  const [x1, y1, x2, y2] = result.crop_box.map((value) => value * scale);
+  const sx = Math.max(0, x1);
+  const sy = Math.max(0, y1);
+  const sw = Math.min(source.width, x2) - sx;
+  const sh = Math.min(source.height, y2) - sy;
+  if (sw <= 0 || sh <= 0) return;
+  const k = cropCanvas.width / (x2 - x1);
+  context.drawImage(source, sx, sy, sw, sh, (sx - x1) * k, (sy - y1) * k, sw * k, sh * k);
+}
+
+function toggleDetect() {
+  detectActive = !detectActive;
+  detectToggle.textContent = detectActive ? "S2·S3 끄기" : "S2·S3 켜기";
+  setText("detect-status", detectActive ? "S2·S3 켜짐 · 다음 정지 캡처부터 실행합니다." : "S2·S3 꺼짐");
+  log(detectActive ? "S2·S3 켜기" : "S2·S3 끄기");
 }
 
 // ---------------------------------------------------------------- 기록 저장
@@ -552,6 +641,7 @@ thresholdInput.onchange = applyGateOptions;
 holdInput.onchange = applyGateOptions;
 element<HTMLButtonElement>("export").onclick = exportHistory;
 imageToggle.onclick = () => (imageActive ? stopImageGate() : void startImageGate());
+detectToggle.onclick = toggleDetect;
 // 탭이 숨겨지면 카메라·센서를 멈추고, 다시 보여도 자동으로 켜지 않습니다.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") void stop();

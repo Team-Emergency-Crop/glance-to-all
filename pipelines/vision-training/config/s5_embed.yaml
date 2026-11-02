@@ -1,0 +1,56 @@
+# S5 임베딩 DB(Offline A)·검색 평가 초기값. 평가 결과를 보고 조정한다.
+
+crop:
+  # 런타임 S3(apps/vision/config/s3_targeting.yaml)와 같은 값을 써야 쿼리와 DB 크롭이 같아진다.
+  margin: 0.12
+  pad_value: 114
+
+museum:
+  # 박물관 사진에서 작품 박스를 고르는 점수(S3와 같은 conf × 중심성 × 크기). 사진은 작품을 크게 찍어 σ를 넓게 둔다.
+  center_sigma: 0.25
+  size_full: 0.02
+  # 이 신뢰도 이상 검출이 없으면 사진 전체를 정사각 패딩해 쓴다.
+  conf: 0.25
+  # S2 박스가 작품 일부만 잡는 단독 촬영 사진은 사진 전체를 쓴다(museum_crops 미리보기로 확인).
+  # 금허리띠 일부, 뿔잔 윗부분 잘림, 두 조각 중 하나만, 향로 뚜껑만 잡힌 사진이다.
+  full_image: [art_01/2.jpg, art_02/1.jpg, art_13/1.jpg]
+  # DB에서 뺄 사진(현장 작품과 다른 유물 등). 작품6 사진은 2026-11-02에 맞는 사진으로 바꿨다.
+  exclude: []
+
+site:
+  # 현장 프레임 크롭: 화면 중앙에 가장 가까운 정답 박스가 중앙에서 이 거리 이내인 프레임만 쓴다(S3 평가와 같은 기준).
+  centered_max: 0.2
+
+query:
+  # det 쿼리: S2 모델 예측에서 S3 초기값(σ 0.1, min_score 0.1)으로 고른 타깃을 크롭한다.
+  conf: 0.25
+  center_sigma: 0.1
+  size_full: 0.02
+  min_score: 0.1
+
+augment:
+  # 박물관 사진 1장당 만드는 증강 수. 크롭 박스를 흔든 뒤 사진 효과를 무작위로 더한다.
+  per_image: 10
+  seed: 0
+  # 박스 중심 이동(한 변 대비)과 크기 배율. S2 박스 오차를 흉내 낸다.
+  box_shift: 0.08
+  box_scale: [0.85, 1.2]
+  # 네 모서리를 한 변 대비 이 비율까지 옮긴다(비스듬히 본 시점).
+  perspective: 0.12
+  rotate_deg: 8
+  contrast: [0.6, 1.3]
+  brightness: [-30, 30]
+  # 채널별 색 배율(조명 색온도).
+  color_gain: [0.9, 1.1]
+  blur_sigma: [0.0, 1.5]
+  # 긴 변을 이 크기로 줄였다가 다시 키운다(멀리서 찍힌 작은 작품).
+  low_res: [80, 224]
+  glare_prob: 0.3
+  jpeg_quality: [40, 90]
+
+embed:
+  # DINOv2 입력. 224 = 14 × 16 패치. 정사각 크롭을 그대로 줄인다(종횡비 유지).
+  input_size: 224
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  batch: 64

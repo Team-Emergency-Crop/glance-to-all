@@ -7,6 +7,7 @@
 .capture-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 16px 0; }
 .capture-images figure { margin: 0; }
 .capture-images canvas { display: block; width: 100%; height: auto; background: #18332d; border-radius: 8px; }
+#crop-canvas { max-width: 240px; }
 .capture-images figcaption { margin-top: 6px; font-size: 13px; color: #526a61; }
 .burst-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; display: block; overflow-x: auto; }
 .burst-table caption { text-align: left; padding-bottom: 6px; color: #526a61; }

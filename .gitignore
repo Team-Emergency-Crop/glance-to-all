@@ -16,4 +16,6 @@ infra/*.pem
 infra/*.key
 data/raw/
 data/artifacts/
+*.pt
+*.onnx
 apps/web/public/vad/

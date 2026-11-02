@@ -75,6 +75,17 @@ services:
       timeout: 3s
       retries: 12
 
+  # RAG 색인 구축 시 선택 실행: docker compose up -d qdrant
+  qdrant:
+    <<: *runtime
+    image: qdrant/qdrant:v1.19.1
+    profiles: [rag]
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+
 volumes:
+  qdrant_storage:
   caddy_data:
   caddy_config:

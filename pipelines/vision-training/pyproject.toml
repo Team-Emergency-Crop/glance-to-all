@@ -1,0 +1,41 @@
+[project]
+name = "glance-vision-training"
+version = "0.1.0"
+description = "Glance-To-All Vision S2 detection data preparation and training; separate from the runtime"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy>=2",
+  # ultralytics가 opencv-python을 요구하므로 headless 대신 같은 패키지를 쓴다.
+  "opencv-python>=4.11.0.86",
+  "pyyaml>=6.0.3",
+]
+
+[dependency-groups]
+# GPU 학습 서버(Linux)에서만 설치한다: uv sync --group train
+train = [
+  "torch>=2.9; sys_platform == 'linux'",
+  "torchvision>=0.24; sys_platform == 'linux'",
+  "ultralytics>=8.3; sys_platform == 'linux'",
+  # YOLO-World 텍스트 인코더. 없으면 ultralytics가 실행 중에 설치하려 하므로 lock에 고정한다.
+  "clip @ git+https://github.com/ultralytics/CLIP.git ; sys_platform == 'linux'",
+  # 8단계 ONNX 내보내기·검증. 없으면 ultralytics가 실행 중에 설치하려 한다.
+  "onnx>=1.17; sys_platform == 'linux'",
+  "onnxslim>=0.1.71; sys_platform == 'linux'",
+  "onnxruntime>=1.22; sys_platform == 'linux'",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vision_training"]
