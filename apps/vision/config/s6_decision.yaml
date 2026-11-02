@@ -1,0 +1,7 @@
+# S6 판정 기준값. 임베딩 모델마다 다르므로 모델을 바꾸면 tools/s6_eval.py(val)로 다시 정한다. 결과는 docs/vision-s6-decision.md.
+decision:
+  high: 0.8
+  margin: 0.1
+  low: 0.7
+  candidates: 3
+  embedding_model: dinov2_vits14_cls_api-site

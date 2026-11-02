@@ -1,0 +1,18 @@
+# Production model access; enable with COMPOSE_FILE=compose.yaml:compose.models.yaml.
+services:
+  vision:
+    group_add:
+      - "${VISION_MODELS_GID:?Set the model owner group GID}"
+    volumes:
+      - type: bind
+        source: ${VISION_MODELS_HOST_PATH:?Set the published Vision model directory}
+        target: /app/data/artifacts/vision
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import grpc; from grpc_health.v1 import health_pb2, health_pb2_grpc; r = health_pb2_grpc.HealthStub(grpc.insecure_channel('127.0.0.1:50051')).Check(health_pb2.HealthCheckRequest(service='glance.v1.VisionService'), timeout=2); assert r.status == health_pb2.HealthCheckResponse.SERVING"

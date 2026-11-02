@@ -1,0 +1,157 @@
+import asyncio
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from glance.v1 import common_pb2, vision_pb2
+from glance_vision.decision import (
+    NO_ARTWORK,
+    RECOGNIZED,
+    UNCERTAIN,
+    UNKNOWN,
+    CatalogEntry,
+    DecisionConfig,
+    decide,
+    load_catalog,
+    load_decision_config,
+)
+from glance_vision.decision.config import config_from_dict
+from glance_vision.embedding import Match
+from glance_vision.grpc_server import VisionService
+from glance_vision.pipeline import VisionPipeline
+
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+CATALOG = {
+    "art_01": CatalogEntry("art_01", "760_85", "금관과 금허리띠"),
+    "art_02": CatalogEntry("art_02", "760_27001", "뿔잔"),
+    "art_10": CatalogEntry("art_10", None, None),
+}
+CONFIG = DecisionConfig(high=0.8, margin=0.1, low=0.7, candidates=3)
+
+
+def matches(*pairs):
+    return [Match(key, score) for key, score in pairs]
+
+
+class DecideTest(unittest.TestCase):
+    def test_no_target(self):
+        self.assertEqual(decide(None, CATALOG, CONFIG).outcome, NO_ARTWORK)
+
+    def test_recognized_sets_selected_and_candidates(self):
+        d = decide(matches(("art_01", 0.93), ("art_10", 0.70), ("art_02", 0.65)), CATALOG, CONFIG)
+        self.assertEqual((d.outcome, d.selected.artwork_id), (RECOGNIZED, "760_85"))
+        # ID가 없는 작품은 candidates에서 뺀다.
+        self.assertEqual([e.key for e, _ in d.candidates], ["art_01", "art_02"])
+
+    def test_small_margin_is_uncertain(self):
+        # Trash 항아리 사례: 높은 유사도지만 1·2위 차이가 거의 없음
+        d = decide(matches(("art_02", 0.83), ("art_01", 0.828)), CATALOG, CONFIG)
+        self.assertEqual((d.outcome, d.reason), (UNCERTAIN, "low_margin"))
+        self.assertIsNone(d.selected)
+
+    def test_mid_and_low_score(self):
+        self.assertEqual(decide(matches(("art_01", 0.75), ("art_02", 0.4)), CATALOG, CONFIG).outcome, UNCERTAIN)
+        self.assertEqual(decide(matches(("art_01", 0.6), ("art_02", 0.4)), CATALOG, CONFIG).outcome, UNKNOWN)
+
+    def test_artwork_without_catalog_id_is_unknown(self):
+        d = decide(matches(("art_10", 0.95), ("art_01", 0.6)), CATALOG, CONFIG)
+        self.assertEqual((d.outcome, d.reason), (UNKNOWN, "no_catalog_id"))
+        self.assertIsNone(d.selected)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_yaml_files(self):
+        config = load_decision_config(CONFIG_DIR / "s6_decision.yaml")
+        self.assertLessEqual(config.low, config.high)
+        catalog = load_catalog(CONFIG_DIR / "artworks.yaml")
+        self.assertEqual(len(catalog), 17)
+        self.assertEqual(catalog["art_01"].artwork_id, "760_85")
+        # 17점 모두 확정. RAG 자료에 제목이 없는 record_id는 title이 비어 있다.
+        self.assertTrue(all(entry.artwork_id for entry in catalog.values()))
+        self.assertEqual((catalog["art_10"].artwork_id, catalog["art_10"].title), ("760_50000", None))
+
+    def test_rejects_bad_values(self):
+        with self.assertRaises(ValueError):
+            config_from_dict({"high": 0.6, "low": 0.7})
+        with self.assertRaises(ValueError):
+            config_from_dict({"tau": 0.5})
+
+
+class FakeContext:
+    async def abort(self, code, message):
+        raise RuntimeError(code)
+
+
+class FakePipeline:
+    ready = True
+
+    def recognize(self, request):
+        return vision_pb2.RecognizeFrameResponse(metadata=request.metadata, frame_seq=request.frame_seq,
+                                                 outcome=vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK)
+
+
+def request(image=b"\xff\xd8\xff\xd9"):
+    return vision_pb2.RecognizeFrameRequest(
+        metadata=common_pb2.RequestMetadata(session_id="s", request_id="r"), frame_seq=7, image=image,
+        mime_type="image/jpeg")
+
+
+class ServiceTest(unittest.TestCase):
+    def test_echoes_metadata_and_frame_seq(self):
+        response = asyncio.run(VisionService(FakePipeline()).RecognizeFrame(request(), FakeContext()))
+        self.assertEqual((response.metadata.request_id, response.frame_seq), ("r", 7))
+
+    def test_unloaded_pipeline_is_unimplemented(self):
+        import grpc
+
+        with self.assertRaises(RuntimeError) as caught:
+            asyncio.run(VisionService(VisionPipeline()).RecognizeFrame(request(), FakeContext()))
+        self.assertEqual(caught.exception.args[0], grpc.StatusCode.UNIMPLEMENTED)
+
+
+class PartialLoadTest(unittest.TestCase):
+    def test_missing_embedding_keeps_pipeline_not_ready(self):
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config"
+            shutil.copytree(CONFIG_DIR, config)
+            (config / "s5_embedding.yaml").write_text("embedding:\n  model_dir: /nonexistent\n", encoding="utf-8")
+            pipeline = VisionPipeline(config)
+            with self.assertRaises((FileNotFoundError, ValueError)):
+                pipeline.load()
+            self.assertFalse(pipeline.ready)
+
+
+def models_present() -> bool:
+    try:
+        VisionPipeline().load()
+        return True
+    except (FileNotFoundError, ValueError):
+        return False
+
+
+@unittest.skipUnless(models_present(), "모델이 data/artifacts에 없음")
+class PipelineTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pipeline = VisionPipeline()
+        cls.pipeline.load()
+
+    def test_blank_frame_is_no_artwork(self):
+        jpeg = cv2.imencode(".jpg", np.full((540, 960, 3), 128, np.uint8))[1].tobytes()
+        response = self.pipeline.recognize(request(jpeg))
+        self.assertEqual(response.outcome, vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK)
+        self.assertEqual(response.frame_seq, 7)
+        self.assertIn("+", response.model_version)
+
+    def test_bad_jpeg_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            self.pipeline.process(b"not a jpeg")
+
+
+if __name__ == "__main__":
+    unittest.main()

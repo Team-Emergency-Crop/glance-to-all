@@ -3,6 +3,9 @@
 import asyncio
 import base64
 import binascii
+from collections.abc import Callable, Sequence
+import logging
+import time
 
 from google import genai
 from google.genai import types
@@ -11,25 +14,53 @@ from .audio import AudioFileResult, AudioPayload, TranscriptResult, VoiceError, 
 from .config import VoiceSettings
 
 
+logger = logging.getLogger(__name__)
+
 MAX_TTS_CHARACTERS = 1000
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 
 
-class GeminiVoice:
-    def __init__(self, settings: VoiceSettings, *, client: genai.Client | None = None):
-        self.settings = settings
-        self._client = client or genai.Client(
-            vertexai=False,
-            api_key=settings.api_key,
-            http_options=types.HttpOptions(
-                timeout=int(settings.timeout_seconds * 1000),
-                retry_options=types.HttpRetryOptions(attempts=1),
-            ),
-        )
-        self._interactions = self._client.aio.interactions
+class _KeySlot:
+    """키 하나와 그 클라이언트. 키 값은 클라이언트 내부에만 있고 repr에는 번호만 나온다."""
+
+    def __init__(self, number: int, client: genai.Client):
+        self.number = number
+        self.client = client
+        self.interactions = client.aio.interactions
         # SDK 2.31의 Interactions는 attempts=1을 재시도 1회로 번역한다.
         # 이 경로도 명시적으로 끈다. SDK 변경 시 HTTP 429/500의 1회 호출 검사를 유지한다.
-        self._interactions.sdk_configuration.retry_config.strategy = "none"
+        self.interactions.sdk_configuration.retry_config.strategy = "none"
+        self.cooldown_until = 0.0
+
+    def __repr__(self) -> str:
+        return f"<_KeySlot #{self.number}>"
+
+
+class GeminiVoice:
+    def __init__(
+        self,
+        settings: VoiceSettings,
+        *,
+        client: genai.Client | None = None,
+        clients: Sequence[genai.Client] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.settings = settings
+        self._clock = clock
+        if clients is None:
+            clients = [client] if client is not None else [
+                genai.Client(
+                    vertexai=False,
+                    api_key=key,
+                    http_options=types.HttpOptions(
+                        timeout=int(settings.timeout_seconds * 1000),
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                )
+                for key in settings.api_keys
+            ]
+        self._slots = [_KeySlot(index + 1, item) for index, item in enumerate(clients)]
+        self._current = 0
         self._closed = False
 
     async def __aenter__(self) -> "GeminiVoice":
@@ -41,17 +72,16 @@ class GeminiVoice:
     async def aclose(self):
         if not self._closed:
             self._closed = True
-            try:
-                await self._client.aio.aclose()
-            finally:
-                self._client.close()
+            for slot in self._slots:
+                try:
+                    await slot.client.aio.aclose()
+                finally:
+                    slot.client.close()
 
-    async def _request(self, stage: str, **body):
-        if self._closed:
-            raise VoiceError("VOICE_CLOSED", stage, "음성 어댑터가 종료됐습니다.")
+    async def _call(self, slot: _KeySlot, stage: str, body: dict):
         try:
             async with asyncio.timeout(self.settings.timeout_seconds):
-                result = await self._interactions.create(
+                result = await slot.interactions.create(
                     **body, store=False, stream=False,
                 )
         except TimeoutError:
@@ -63,7 +93,7 @@ class GeminiVoice:
                 failure = VoiceError(f"{stage.upper()}_TIMEOUT", stage, "음성 API 응답 대기 시간이 초과됐습니다.", retryable=True)
             elif type(error).__name__ == "APIConnectionError":
                 failure = VoiceError("NETWORK_ERROR", stage, "음성 API 연결을 확인한 뒤 다시 시도하세요.", retryable=True)
-            elif status == 429:
+            elif status == 429 or getattr(error, "status", None) == "RESOURCE_EXHAUSTED":
                 failure = VoiceError("RATE_LIMIT", stage, "API 사용 한도에 도달했습니다. 한도를 확인한 뒤 다시 시도하세요.", retryable=True)
             elif status in (401, 403):
                 failure = VoiceError("API_ACCESS_DENIED", stage, "API 키와 프로젝트의 모델 접근 권한을 확인하세요.")
@@ -76,6 +106,35 @@ class GeminiVoice:
         if result.status != "completed":
             raise VoiceError("PROVIDER_RESPONSE_INVALID", stage, "음성 API가 정상 완료 결과를 반환하지 않았습니다.")
         return result
+
+    async def _request(self, stage: str, **body):
+        """현재 키부터 쉬지 않는 키를 한 번씩 시도한다. 한도 오류일 때만 다음 키로 넘어간다.
+
+        요청은 비스트리밍이라 응답 전 실패만 존재하므로, 한도 오류는 항상 안전하게 재시도할 수 있다.
+        """
+        if self._closed:
+            raise VoiceError("VOICE_CLOSED", stage, "음성 어댑터가 종료됐습니다.")
+        count = len(self._slots)
+        last: VoiceError | None = None
+        failed_number: int | None = None
+        for offset in range(count):
+            slot = self._slots[(self._current + offset) % count]
+            if slot.cooldown_until > self._clock():
+                continue
+            if failed_number is not None:
+                logger.warning("Gemini 키 #%d 한도 도달, 키 #%d로 전환", failed_number, slot.number)
+            try:
+                result = await self._call(slot, stage, body)
+            except VoiceError as failure:
+                if failure.code != "RATE_LIMIT":
+                    raise
+                slot.cooldown_until = self._clock() + self.settings.key_cooldown_seconds
+                last = failure
+                failed_number = slot.number
+                continue
+            self._current = (self._current + offset) % count
+            return result
+        raise last or VoiceError("RATE_LIMIT", stage, "API 사용 한도에 도달했습니다. 한도를 확인한 뒤 다시 시도하세요.", retryable=True)
 
     async def transcribe(self, audio: AudioPayload) -> TranscriptResult:
         wav = audio.to_wav()

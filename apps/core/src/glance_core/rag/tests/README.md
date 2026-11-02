@@ -1,0 +1,70 @@
+# RAG 테스트
+
+## 기본 단위 테스트
+
+저장소 루트에서 실행한다. 별도의 실제 API 호출 플래그가 없으면 외부 연결 테스트 3개는 skip된다.
+
+```bash
+uv run --project apps/core --locked python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
+```
+
+`test_retriever.py`, `test_service.py`는 기존 대역 기반 실행 흐름 검증이다.
+`test_live_support.py`는 아래 smoke 도구의 설정·JSON/SSE 파서를 네트워크 없이 검사한다.
+
+## 실제 연결 smoke 테스트
+
+`test_live_connections.py`는 **뿔잔(`760_27001`)**과 **“뿔잔을 가야에서 만들었다고 보는 이유는 무엇인가요?”**로 연결을 검사한다.
+정답률·검색 순위·Jev 판단의 옳고 그름·답변 만족도·속도는 통과 조건으로 삼지 않는다.
+
+1. 실제 OpenAI 질의 임베딩으로 Qdrant `glance_text_v1`을 검색하고, 해당 record_id의 청크 본문과 메타데이터가 반환되는지 확인한다.
+2. 실제 Jev에 두 질문을 한 요청으로 보내 검색/재작성 판단이 올바른 형식으로 반환되는지 확인한다. `RagService`의 fallback을 거치지 않으므로 API 실패가 성공으로 숨겨지지 않는다.
+3. 실제 검색기와 OpenAI 생성기를 `RagService`에 주입해 `SourcesFound`와 `TextDelta`, 비어 있지 않은 답변, Responses API의 정상 완료까지 확인한다.
+
+각 테스트는 독립적으로 실행한다. 전체 한 번 실행 시 임베딩 2회, Jev 1회, 답변 생성 1회를 요청하며 자동 재시도는 하지 않는다.
+기존 collection은 조회만 하고 만들거나 삭제·적재하지 않는다. 테스트용 artwork_id와 KB record_id가 같다는 매핑을 명시적으로 등록한다.
+
+### 환경과 실행
+
+`apps/core/.env`의 `RAG_EMBEDDING_API_KEY`, `RAG_LLM_API_KEY`, `RAG_DECISION_API_KEY`와 모델·collection 설정을 사용한다.
+`RAG_QDRANT_API_KEY`는 인증을 사용하지 않는 로컬 Qdrant에서 비워 둔다. 키를 파일 밖으로 출력하거나 테스트 결과에 저장하지 않는다.
+실행을 명시했는데 키·설정·DB·API 연결이 없으면 skip하지 않고 실패한다.
+
+호스트에서 실행할 때의 명령:
+
+```bash
+RAG_RUN_LIVE_TESTS=1 RAG_SMOKE_QDRANT_URL=http://localhost:6333 \
+  uv run --project apps/core --locked --env-file apps/core/.env \
+  python -m unittest discover -s apps/core/src/glance_core/rag/tests -p test_live_connections.py -v
+```
+
+Core 컨테이너에서는 같은 네트워크의 `http://qdrant:6333`을 사용한다. 테스트 파일 자체는 `.env`를 자동 로드하지 않으며 실행 명령이 주입한다.
+임베딩 키가 비어 있고 이번 테스트에서만 LLM용 OpenAI 키를 함께 사용하려면 위 명령에 `RAG_SMOKE_REUSE_LLM_KEY=1`을 추가한다.
+이 옵션은 개인 `.env`를 변경하지 않으며, 해당 OpenAI 키에 임베딩 호출 권한도 있어야 한다.
+
+연결 확인을 위해 테스트 프로세스에서 검색 정책 `always`, 재작성 `off`, 검색 방식 `dense`, 재정렬 비활성을 사용한다.
+Jev는 독립 테스트에서 직접 호출한다. 조건부 라우팅·질의 재작성까지의 실제 시나리오 연동은 이번 검증 범위에 포함하지 않는다.
+생성 요청은 설정된 모델에 `reasoning.effort=none`, `max_output_tokens=1024`, `store=false`, `stream=true`를 사용한다.
+현재 선택한 `gpt-6-luna`를 기준으로 한 호출 옵션이며, 생성 모델을 바꾸면 지원 옵션을 확인해야 한다.
+
+### 운영 코드와의 경계
+
+`live_support.py`는 실제 HTTP 요청을 보내는 **테스트 전용 어댑터**다. 표준 라이브러리로 REST/SSE를 읽어 Core 환경에 새 의존성을 추가하지 않는다.
+동기 네트워크 작업은 스레드에서 실행하며 socket timeout으로 제한한다. 운영 수준의 즉시 네트워크 취소·connection pooling·재시도는 제공하지 않는다.
+`main.py`의 `FakeRag`나 운영 어댑터를 교체하지 않는다. 통과는 이 테스트에서 실제 공급자 연결과 RAG 이벤트 반환을 확인했다는 뜻이다.
+
+사용한 API 규격: [OpenAI streaming](https://developers.openai.com/api/docs/guides/streaming-responses),
+[Jev native API](https://docs.typesafe.ai/introduction/quickstart),
+[Qdrant v1.19 Query API](https://api.qdrant.tech/v-1-19-x/api-reference/search/query-points).
+
+## 2026-11-02 실행 확인
+
+| 확인 항목 | 실제 실행 결과 |
+| --- | --- |
+| OpenAI 질의 임베딩 → Qdrant 검색 | 통과. `760_27001`에 연결된 본문 포함 근거 3개 반환 |
+| Jev `jev-1.14.0` | 통과. 한 요청에서 두 Choice 판단의 형식 확인 |
+| OpenAI `gpt-6-luna` → 답변 스트림 | 실패. HTTP 403, `model_not_found` |
+
+접근 설정 조정 후 생성 테스트만 다시 실행했으나 동일한 403이 반환되었다.
+실행 프로세스가 현재 `apps/core/.env`의 LLM 키와 모델명을 사용하는 것은 확인했다.
+따라서 답변 스트림·완성 답변의 실제 반환은 아직 확인되지 않았으며, 다른 모델로 자동 대체하지 않았다.
+이 실행은 임베딩 키가 비어 있어 명시적인 재사용 옵션으로 LLM용 OpenAI 키를 임베딩에도 사용했다.

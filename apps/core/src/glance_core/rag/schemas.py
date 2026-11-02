@@ -1,1 +1,235 @@
-# RAG 요청, 대화 메시지, 검색 근거와 생성 출력의 자료형을 정의하는 모듈입니다.
+"""
+Core 입력을 내부 불변 자료형으로 복사하고 검색 근거를 표현합니다.
+
+출력 이벤트는 Core의 기존 클래스를 그대로 재사용한다.
+모양이 같은 별도 클래스를 만들면 Core text_deltas()의 isinstance 검사를 통과하지 못합니다.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from enum import Enum
+from typing import Mapping
+
+from glance.v1 import common_pb2
+from glance_core.orchestration.rag_port import (
+    InsufficientEvidence, RagEvent, SourcesFound, TextDelta,
+)
+
+
+class RagAdapterError(RuntimeError):
+    """
+    공급자 응답/계약 오류. 근거 부족이라는 정상 결과와 구분합니다.
+    """
+
+
+class RetrievalStatus(str, Enum):
+    """생성기에 전달할 실제 검색 상태. 질문의 의도 분류와 구분합니다."""
+
+    NOT_REQUESTED = "not_requested"  # 대화/history만 사용하도록 검색을 생략함
+    FOUND = "found"                  # 검색 근거가 있으며 출처를 전달할 수 있음
+    EMPTY = "empty"                  # 검색은 완료했지만 근거를 찾지 못함
+    UNAVAILABLE = "unavailable"      # 확정 작품 또는 KB 매핑이 없어 검색하지 못함
+
+
+@dataclass(frozen=True)
+class DialogueMessage:
+    """
+    이전 대화 한 건. 텍스트는 Knowledge Base 근거가 아닌 대화 참고 정보입니다.
+    """
+
+    role: str
+    text: str
+
+
+@dataclass(frozen=True)
+class RagRequest:
+    """
+    Core가 넘긴 작업 시작 시점의 문맥. 현재 질문은 history와 별도입니다.
+    """
+
+    session_id: str
+    request_id: str
+    turn_id: str
+    artwork_context_version: int
+    artwork_id: str
+    artwork_title: str
+    artist_id: str
+    language: str
+    question: str
+    recent_dialogue: tuple[DialogueMessage, ...]
+
+    @classmethod
+    def from_core(cls, context: common_pb2.TurnContext, question: str) -> RagRequest:
+        """
+        가변 protobuf의 값만 복사합니다. caller의 문맥을 수정하거나 보관하지 않습니다.
+        """
+        if not isinstance(context, common_pb2.TurnContext):
+            raise TypeError("context는 common_pb2.TurnContext여야 합니다")
+        if not isinstance(question, str):
+            raise TypeError("question은 문자열이어야 합니다")
+
+        roles = {common_pb2.DIALOGUE_ROLE_USER: "user", common_pb2.DIALOGUE_ROLE_ASSISTANT: "assistant"}
+        history = tuple(
+            DialogueMessage(roles[m.role], m.text)
+            for m in context.recent_dialogue if m.role in roles and m.text.strip()
+        )
+
+        return cls(
+            session_id=context.ref.metadata.session_id, request_id=context.ref.metadata.request_id,
+            turn_id=context.ref.turn_id, artwork_context_version=context.ref.artwork_context_version,
+            artwork_id=context.artwork.artwork_id.strip(), artwork_title=context.artwork.title,
+            artist_id=context.artwork.artist_id, language=context.language or "ko-KR",
+            question=question.strip(), recent_dialogue=history,
+        )
+
+
+@dataclass(frozen=True)
+class Decision:
+    """
+    검색 필요 여부와, 검색한다면 질의 보완이 필요한지의 독립 판단입니다.
+
+    두 값은 원래 판단 결과를 보존합니다. 최종 옵션을 적용한 서비스가 검색을
+    생략할 때 재작성도 생략합니다. confidence는 정답 확률이 아닙니다.
+    """
+
+    needs_retrieval: bool = True
+    needs_rewrite: bool = False
+    confidence: float = 1.0
+
+    def __post_init__(self) -> None:
+        """
+        공급자가 반환한 boolean과 confidence 범위를 검사합니다.
+        """
+        if not isinstance(self.needs_retrieval, bool):
+            raise RagAdapterError("needs_retrieval은 boolean이어야 합니다")
+        if not isinstance(self.needs_rewrite, bool):
+            raise RagAdapterError("needs_rewrite는 boolean이어야 합니다")
+
+        if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)) or not math.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
+            raise RagAdapterError("decision confidence는 0~1이어야 합니다")
+
+
+@dataclass(frozen=True)
+class RetrievalScope:
+    """
+    검증된 작품 → Knowledge Base 연결.
+    - Dense/BM25 모두 동일한 record_ids 필터를 사용합니다.
+    """
+
+    artwork_id: str
+    record_ids: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        """
+        전시품 ID의 빈 목록이나 중복을 허용하지 않습니다.
+        """
+        if not isinstance(self.record_ids, (tuple, list)):
+            raise ValueError("record_ids는 배열이어야 합니다")
+
+        object.__setattr__(self, "record_ids", tuple(self.record_ids))
+        if not isinstance(self.artwork_id, str) or not self.artwork_id.strip() or not self.record_ids or any(not isinstance(x, str) or not x.strip() for x in self.record_ids):
+            raise ValueError("검색 범위에는 작품 ID와 비어 있지 않은 record_ids가 필요합니다")
+
+        if len(set(self.record_ids)) != len(self.record_ids):
+            raise ValueError("record_ids가 중복되었습니다")
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """
+    청크 본문과 원출처. score의 척도는 검색기마다 달라 공통 threshold로 쓰지 않습니다.
+    """
+
+    chunk_id: str
+    parent_doc_id: str
+    text: str
+    title: str
+    doc_type: str
+    source: str
+    source_url: str | None
+    record_ids: tuple[str, ...]
+    score: float | None = None
+
+    def __post_init__(self) -> None:
+        """
+        깨진 payload를 정상 검색 결과처럼 LLM에 전달하지 않습니다.
+        """
+        if not isinstance(self.record_ids, (tuple, list)):
+            raise RagAdapterError("근거의 record_ids는 배열이어야 합니다")
+
+        object.__setattr__(self, "record_ids", tuple(self.record_ids))
+        for name in ("chunk_id", "parent_doc_id", "text", "title", "source"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise RagAdapterError(f"근거의 {name}가 비어 있습니다")
+
+        if self.doc_type not in ("exhibit", "background"):
+            raise RagAdapterError("근거의 doc_type이 올바르지 않습니다")
+        if self.source_url is not None and not isinstance(self.source_url, str):
+            raise RagAdapterError("source_url은 문자열 또는 None이어야 합니다")
+        if not self.record_ids or any(not isinstance(x, str) or not x.strip() for x in self.record_ids):
+            raise RagAdapterError("근거에 record_ids가 없습니다")
+        if self.score is not None and (isinstance(self.score, bool) or not isinstance(self.score, (int, float)) or not math.isfinite(self.score)):
+            raise RagAdapterError("근거 점수는 유한한 숫자여야 합니다")
+
+    @classmethod
+    def from_payload(cls, payload: Mapping, score: float | None = None) -> Evidence:
+        """
+        knowledge-index의 Qdrant payload를 읽으며 URL 누락은 그대로 보존합니다.
+        """
+        try:
+            meta = payload["metadata"]
+            records = meta["record_ids"]
+            if not isinstance(records, (list, tuple)):
+                raise TypeError("record_ids는 배열이어야 합니다")
+
+            return cls(
+                chunk_id=payload["chunk_id"], parent_doc_id=payload["parent_doc_id"],
+                text=payload["text"], title=payload["title"], doc_type=payload["doc_type"],
+                source=meta["source"], source_url=meta.get("source_url"),
+                record_ids=tuple(records), score=score,
+            )
+
+        except (KeyError, TypeError) as error:
+            raise RagAdapterError("Qdrant 근거 payload 형식 오류") from error
+
+    def source_label(self) -> str:
+        """
+        기존 SourcesFound(list[str]) 계약에 맞춰 출처와 근거 식별자를 보존합니다.
+        """
+        location = f" · {self.source_url}" if self.source_url else ""
+
+        return f"{self.source} · {self.title}{location} [{self.parent_doc_id}; {self.chunk_id}]"
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    """
+    공통 생성 입력에 넣을 검색 결과. 빈 근거의 원인도 명시적으로 보존합니다.
+
+    서버 오류/timeout은 이 자료형으로 숨기지 않고 예외로 전파합니다.
+    이 상태는 RAG 내부 자료형이며 Core의 이벤트 계약을 변경하지 않습니다.
+    """
+
+    status: RetrievalStatus
+    evidence: tuple[Evidence, ...] = ()
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        """검색 상태와 근거의 모순을 생성 모델 호출 전에 거절합니다."""
+        try:
+            object.__setattr__(self, "status", RetrievalStatus(self.status))
+        except (ValueError, TypeError) as error:
+            raise RagAdapterError("지원하지 않는 검색 상태입니다") from error
+        if not isinstance(self.evidence, (tuple, list)) or any(not isinstance(item, Evidence) for item in self.evidence):
+            raise RagAdapterError("검색 결과에는 Evidence 배열이 필요합니다")
+        object.__setattr__(self, "evidence", tuple(self.evidence))
+        if (self.status == RetrievalStatus.FOUND) != bool(self.evidence):
+            raise RagAdapterError("FOUND 상태에만 비어 있지 않은 검색 근거가 있어야 합니다")
+        if self.status == RetrievalStatus.UNAVAILABLE:
+            if not isinstance(self.reason, str) or not self.reason.strip():
+                raise RagAdapterError("검색 불가 상태에는 사유가 필요합니다")
+        elif self.reason is not None:
+            raise RagAdapterError("검색 불가 사유는 UNAVAILABLE 상태에서만 사용합니다")

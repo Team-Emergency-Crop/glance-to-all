@@ -120,4 +120,94 @@ Actions의 CD 수동 실행은 `check_only=true`가 기본이며 SSH 접속과 D
 접속 검사 성공은 Docker/GPU/HTTPS 또는 실제 배포 완료를 의미하지 않습니다.
 문제가 생기면 서버에서 이전 성공 SHA를 checkout하고 같은 배포 명령을 실행합니다.
 
-Vision은 현재 모델 미연결 scaffold입니다. GPU 컨테이너 접근과 실제 모델 추론은 별도 검증합니다.
+## 학습 계정의 모델을 배포에서 사용
+
+비전 담당자는 `gta_training`에만 접속합니다. 다음 고정 경로에 export 폴더를 복사하거나
+그 폴더를 가리키는 심볼릭 링크를 두면, 다음 CD가 자동으로 가져와 배포합니다.
+담당자가 게시 스크립트를 실행하거나 `gta_deploy`에 접속할 필요는 없습니다.
+
+```text
+/home/gta_training/deploy-models/vision/
+├── detection/   # artifact_det.onnx, manifest.json
+└── embedding/   # embed.onnx, gallery.npy, gallery.json, manifest.json
+```
+
+학습 계정에서 링크로 모델을 선택하는 예시입니다. `ln -sfnT`는 기존 경로가 심볼릭 링크인
+경우 교체합니다. 실제 디렉터리를 지우거나 덮어쓰지는 않으므로, 복사 방식과 링크 방식 중 하나로 관리합니다.
+학습 중인 폴더 대신 export가 완료된 폴더를 선택하고, 두 모델 선택을 마친 뒤 CD를 실행합니다.
+
+```bash
+ln -sfnT ~/data/s2/models/<검출-export-폴더> ~/deploy-models/vision/detection
+ln -sfnT ~/data/vision-db/models/<임베딩-export-폴더> ~/deploy-models/vision/embedding
+```
+
+한 모델만 바꿀 때는 해당 링크만 교체합니다. 원본 폴더 이름이 바뀌어도 앱 config 경로를 수정하지 않습니다.
+게시본의 배치 경로는 배포할 코드의 YAML에서 읽고, 실제 모델명은 manifest에서 읽습니다.
+검출 ONNX 파일명은 YAML의 파일명과 같아야 합니다. manifest의 해시도 새 파일과 일치해야 합니다.
+임베딩 모델·DB를 바꿨다면 임계값·작품 매핑 등의 앱 설정과 호환성도 비전 담당자가 확인합니다.
+
+모델만 변경한 경우 Git 커밋 없이 GitHub Actions → **CD → Run workflow → main → check_only=false**로 실행합니다.
+`check_only=true`는 접속 검사만 하며 모델 게시나 배포를 하지 않습니다.
+선택한 main SHA의 성공한 CI 기록이 필요하며, 기록이 없으면 먼저 같은 main에서 CI를 실행합니다.
+코드나 앱 설정을 함께 변경했다면 모델 경로를 준비한 뒤 PR을 병합하면 CI 성공 후 CD가 자동 실행됩니다.
+
+CD는 학습 계정의 고정 입력 경로를 각 한 번 해석하고, 두 모델을 별도 릴리스로 복사합니다.
+SHA256·gallery 행 수를 검사하며, 내용이 같으면 기존 릴리스를 재사용합니다.
+입력 폴더나 링크가 이후 바뀌어도 실행 중인 서비스는 기존 릴리스를 계속 사용합니다.
+그다음 실제 컨테이너에서 모델을 로드해 검사하고 운영 Vision을 갱신합니다.
+불완전한 파일이나 호환되지 않는 모델은 운영 컨테이너를 교체하기 전에 배포를 실패시킵니다.
+이후 health/smoke 실패에 대한 자동 롤백은 없습니다.
+
+성공한 모델 경로는 배포 계정의 저장소 `.runtime/last-successful-vision-models`에 기록합니다.
+이전 릴리스는 `~/shared/vision-models/releases/`에 보존하며, 같은 모델을 다시 CD하면 Vision을 불필요하게 재시작하지 않습니다.
+
+### 최초 서버 연결과 권한
+
+학습 계정에는 저장소의 `infra/publish-vision-models.py`를 `~/bin/publish-vision-models.py`에 설치합니다.
+배포 계정은 Python 3·PyYAML, 학습 계정은 Python 3·`setfacl`이 필요합니다.
+배포 계정의 전용 SSH 키는 학습 계정 `authorized_keys`에 다음 제한으로 등록합니다.
+기존 로그인 키는 유지합니다. 아래 공개키 자리에는 생성한 전용 키의 `.pub` 내용을 넣습니다.
+
+```text
+from="127.0.0.1",restrict,command="/usr/bin/python3 /home/gta_training/bin/publish-vision-models.py --request" ssh-ed25519 <전용-공개키>
+```
+
+이 키는 서버 내부에서 모델 스냅샷 명령만 실행합니다. 일반 셸·포트 전달은 허용하지 않습니다.
+서버 host key는 기존의 신뢰된 SSH 연결을 통해 확인해 별도 known_hosts 파일에 저장합니다.
+학습 원본 `~/data`는 배포 계정의 직접 접근을 차단하고, 만들어진 공유 릴리스만 ACL로 읽도록 허용합니다.
+컨테이너에는 학습 계정의 GID를 추가하고 모델 폴더를 읽기 전용으로 연결합니다.
+
+배포 계정의 `infra/server.env`에 자동 가져오기를 활성화합니다.
+
+```bash
+VISION_MODELS_PUBLISH_TARGET=gta_training@127.0.0.1
+VISION_MODELS_PUBLISH_PORT=22
+VISION_MODELS_PUBLISH_KEY=/home/gta_deploy/.ssh/vision-model-publish
+VISION_MODELS_PUBLISH_KNOWN_HOSTS=/home/gta_deploy/.ssh/vision-model-known-hosts
+```
+
+배포 계정의 저장소 루트 `.env`는 기존 모델 마운트 설정을 유지합니다.
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.models.yaml
+VISION_MODELS_HOST_PATH=/home/gta_training/shared/vision-models/current
+VISION_MODELS_GID=1028
+```
+
+운영 CD에서는 가져온 실제 릴리스 경로가 위 기본 `current` 경로보다 우선합니다.
+추가 Compose healthcheck는 `glance.v1.VisionService`의 모델 로딩 완료를 검사합니다.
+기본 Compose만 사용하는 로컬·CI 실행에는 학습 계정 연결이나 모델 파일이 필요하지 않습니다.
+
+롤백은 배포 계정에서 자동 가져오기를 이번 실행에만 생략하고 이전 릴리스 경로를 지정합니다.
+
+```bash
+VISION_MODELS_SKIP_SYNC=1 \
+VISION_MODELS_HOST_PATH=/home/gta_training/shared/vision-models/releases/<이전-버전> \
+  flock -n .runtime/deploy.lock bash infra/deploy.sh
+```
+
+다음 일반 CD는 다시 고정 입력 경로에서 모델을 가져옵니다. 롤백을 유지하려면 비전 담당자가
+입력 링크를 이전 모델로 돌려둡니다. 현재 사용 중이거나 롤백할 릴리스는 삭제하지 않습니다.
+
+Core의 `/api/vision/status`와 `/api/ready`는 아직 scaffold 상태를 고정 반환합니다.
+이 배포의 모델 준비 여부는 Vision gRPC health로 판정합니다. GPU 접근·인식 정확도 검증은 별도입니다.
