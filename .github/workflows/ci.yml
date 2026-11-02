@@ -68,3 +68,5 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose -f compose.yaml -f compose.dev.yaml config --quiet
+          VISION_MODELS_HOST_PATH=/tmp/vision-models VISION_MODELS_GID=1028 \
+            docker compose -f compose.yaml -f compose.models.yaml config --quiet
