@@ -1,1 +1,110 @@
-# 검색 근거로 프롬프트를 구성하고 LLM 답변을 텍스트 스트림으로 반환하는 모듈입니다.
+"""
+근거 기반 프롬프트와 질의 재작성 프롬프트를 공급자 TextModel에 전달합니다.
+
+실제 Luna/OpenAI 클라이언트는 후속 어댑터입니다.
+이 모듈은 Core의 현재 질문과 Knowledge Base 근거를 구분해 입력으로 구성합니다.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+
+from .interfaces import TextModel
+from .prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
+from .schemas import RagAdapterError, RagRequest, RetrievalResult
+
+
+def request_data(request: RagRequest) -> dict:
+    """
+    공급자에 필요한 질문 문맥만 직렬화합니다.
+    내부 세션 ID나 키는 포함하지 않습니다.
+    """
+    return {
+        "question": request.question,
+        "language": request.language,
+        "artwork": {"id": request.artwork_id, "title": request.artwork_title, "artist_id": request.artist_id},
+        "recent_dialogue": [{"role": message.role, "text": message.text} for message in request.recent_dialogue],
+    }
+
+
+async def close_stream(stream: AsyncIterator) -> None:
+    """
+    지원하는 iterator만 닫습니다. 취소된 공급자 스트림의 연결 정리에 사용합니다.
+    """
+    close = getattr(stream, "aclose", None)
+    if close is not None:
+        await close()
+
+
+class PromptAnswerGenerator:
+    """
+    검색 여부와 무관하게 TextModel을 공통 AnswerGenerator 계약으로 감싸는 어댑터
+    """
+
+    def __init__(self, model: TextModel) -> None:
+        """
+        공유 클라이언트의 수명은 호출자에게 남겨 둡니다.
+        """
+        self.model = model
+
+    async def stream(
+        self, request: RagRequest, retrieval: RetrievalResult,
+    ) -> AsyncIterator[str]:
+        """
+        원래 질문·전체 history·검색 상태·근거를 조립해 새 delta만 전달합니다.
+        검색 생략과 검색 결과 없음을 구분하고, 이전 답변을 별도로 추출하지 않습니다.
+        """
+        data = request_data(request)
+        if not isinstance(retrieval, RetrievalResult):
+            raise RagAdapterError("생성기에는 RetrievalResult가 필요합니다")
+        data["retrieval"] = {"status": retrieval.status.value, "reason": retrieval.reason}
+        data["evidence"] = [
+            {"chunk_id": item.chunk_id, "parent_doc_id": item.parent_doc_id,
+             "title": item.title, "doc_type": item.doc_type, "text": item.text,
+             "source": item.source, "source_url": item.source_url}
+            for item in retrieval.evidence
+        ]
+        stream = self.model.stream(instructions=ANSWER_INSTRUCTIONS, input_text=json.dumps(data, ensure_ascii=False))
+        try:
+            async for delta in stream:
+                if not isinstance(delta, str):
+                    raise RagAdapterError("LLM delta는 문자열이어야 합니다")
+                if delta:
+                    yield delta
+        finally:
+            await close_stream(stream)
+
+
+class PromptQueryRewriter:
+    """
+    같은 TextModel 경계를 사용하되 검색 질의 재작성만 수행합니다.
+    """
+
+    def __init__(self, model: TextModel, max_characters: int = 2000) -> None:
+        """
+        비정상적으로 긴 재작성 응답을 제한합니다. 토큰 한도를 대신하지 않습니다.
+        """
+        if max_characters < 1:
+            raise ValueError("max_characters는 양수여야 합니다")
+        self.model = model
+        self.max_characters = max_characters
+
+    async def rewrite(self, request: RagRequest) -> str:
+        """
+        출력을 모아 한 검색 문자열로 반환합니다. 빈 결과/오류는 호출자가 구분합니다.
+        """
+        stream = self.model.stream(instructions=REWRITE_INSTRUCTIONS, input_text=json.dumps(request_data(request), ensure_ascii=False))
+        parts: list[str] = []
+        length = 0
+        try:
+            async for delta in stream:
+                if not isinstance(delta, str):
+                    raise RagAdapterError("재작성 delta는 문자열이어야 합니다")
+                length += len(delta)
+                if length > self.max_characters:
+                    raise RagAdapterError("재작성 응답이 길이 제한을 초과했습니다")
+                parts.append(delta)
+        finally:
+            await close_stream(stream)
+        return "".join(parts).strip()

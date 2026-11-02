@@ -1,1 +1,204 @@
-# 자동 해설과 질문 응답의 검색, 근거 확인, 답변 생성 흐름을 조율하는 모듈입니다.
+"""
+Core의 RagAnswerer 계약을 지키는 설정 가능한 RAG workflow
+
+Core의 session·작품·turn을 수정하지 않습니다. 자동 해설의 시작 조건도 Core 소유이며,
+후속 Core가 같은 계약으로 명시적인 해설 질문을 전달하면 이 검색 흐름을 재사용합니다.
+현재 코드는 공급자 SDK나 별도 자동 해설 이벤트를 만들지 않습니다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+
+from glance.v1 import common_pb2
+
+from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode
+from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever
+from .llm import close_stream
+from .schemas import Decision, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalStatus, SourcesFound, TextDelta
+
+logger = logging.getLogger(__name__)
+
+
+class RagService:
+    """
+    주입된 Retriever·Generator를 설정에 따라 연결합니다. 요청별 상태를 저장하지 않습니다.
+    """
+
+    def __init__(
+        self, settings: RagSettings, *, resolver: ArtworkResolver, retriever: Retriever,
+        generator: AnswerGenerator, decision_model: DecisionModel | None = None,
+        rewriter: QueryRewriter | None = None,
+    ) -> None:
+        """
+        선택한 기능에 필요한 어댑터를 시작 시 확인합니다.
+        - API 키 확인은 공급자 책임
+        """
+        self.settings = settings
+        self.resolver = resolver
+        self.retriever = retriever
+        self.generator = generator
+        self.decision_model = decision_model
+        self.rewriter = rewriter
+        if settings.requires_decision and decision_model is None:
+            raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
+        if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
+            raise RagConfigurationError("query rewriting 선택에는 QueryRewriter 어댑터가 필요합니다")
+
+    async def _decisions(self, request: RagRequest) -> tuple[bool, bool]:
+        """
+        조건부 검색·재작성은 Jev 한 번의 판단을 공유합니다.
+        반환값은 옵션 적용 후의 (검색 필요, 재작성 필요)이며 검색 생략 시 재작성도 생략합니다.
+        판단 실패·낮은 confidence에서는 원질의 검색과 재작성 생략으로 돌아갑니다.
+        """
+        settings = self.settings
+        if not settings.requires_decision:
+            # always 검색 + off/always 재작성은 의미 판단이 필요 없는 고정 실행 정책입니다.
+            return True, settings.rewrite_mode == RewriteMode.ALWAYS
+
+        assert self.decision_model is not None  # 시작 시 conditional 의존성을 검증했습니다.
+        try:
+            decision = await asyncio.wait_for(self.decision_model.decide(request), settings.timeout_seconds)
+            if not isinstance(decision, Decision):
+                raise RagAdapterError("판단 모델은 Decision을 반환해야 합니다")
+        except asyncio.CancelledError:
+            # 취소를 fallback으로 바꾸면 종료된 턴이 다시 검색을 시작할 수 있습니다.
+            raise
+        except (TimeoutError, OSError, RagAdapterError) as error:
+            # 이 복구 정책은 판단 호출에만 적용합니다. 검색/재작성/생성 오류는 그대로 전파합니다.
+            # 공급자 예외 본문에는 키/입력이 포함될 수 있으므로 종류만 기록합니다.
+            logger.warning("RAG decision fallback: retrieve_original; error_type=%s; turn_id=%s",
+                           type(error).__name__, request.turn_id)
+            return True, False
+
+        if decision.confidence < settings.min_decision_confidence:
+            logger.info("RAG decision fallback: retrieve_original; low confidence; turn_id=%s", request.turn_id)
+            return True, False
+
+        needs_retrieval = (
+            decision.needs_retrieval if settings.retrieval_policy == RetrievalPolicy.CONDITIONAL else True
+        )
+
+        if not needs_retrieval:
+            return False, False
+
+        rewrite = settings.rewrite_mode == RewriteMode.ALWAYS or (
+            settings.rewrite_mode == RewriteMode.CONDITIONAL and decision.needs_rewrite
+        )
+
+        return needs_retrieval, rewrite
+
+    async def _generate(self, request: RagRequest, retrieval: RetrievalResult) -> AsyncIterator[RagEvent]:
+        """
+        하나의 producer task에서 공급자 스트림을 열고 읽고 닫습니다.
+
+        Core Voice는 anext마다 다른 task를 사용하므로 공급자의 ContextVar/취소
+        scope가 소비자 task를 따라 바뀌지 않게 합니다. 한 칸 큐로 읽기 선행을
+        제한하고, 공급자 delta 대기에만 timeout을 적용합니다.
+        """
+        queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
+
+        async def produce() -> None:
+            """
+            정상 종료에만 표식을 넣고 오류는 task 결과를 통해 소비자에게 전달합니다.
+            """
+            stream = self.generator.stream(request, retrieval)
+            try:
+                while True:
+                    try:
+                        async with asyncio.timeout(self.settings.timeout_seconds):
+                            delta = await anext(stream)
+                    except StopAsyncIteration:
+                        break
+                    if not isinstance(delta, str):
+                        raise RagAdapterError("생성기는 문자열 delta를 반환해야 합니다")
+                    if delta:
+                        await queue.put(delta)
+            finally:
+                await close_stream(stream)
+            await queue.put(None)
+
+        producer = asyncio.create_task(produce())
+        try:
+            while True:
+                pending = asyncio.create_task(queue.get())
+                try:
+                    await asyncio.wait((pending, producer), return_when=asyncio.FIRST_COMPLETED)
+                    if producer.done():
+                        # 실패 뒤 큐에 남은 부분 답변을 정상 결과처럼 내보내지 않음
+                        producer.result()
+                    delta = await pending
+                finally:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+                if delta is None:
+                    return
+
+                yield TextDelta(delta)
+        finally:
+            producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
+
+    async def _retrieve(self, request: RagRequest, rewrite: bool) -> RetrievalResult:
+        """
+        검색 가능 여부와 결과를 생성 입력으로 정리합니다. 사용자용 문구는 만들지 않습니다.
+        작품 미확정·매핑 누락은 명시적 상태로 전달하고, DB/API 실행 오류는 전파합니다.
+        """
+        if not request.artwork_id or request.artwork_id.upper() == "UNKNOWN":
+            return RetrievalResult(RetrievalStatus.UNAVAILABLE, reason="unconfirmed_artwork")
+
+        scope = self.resolver.resolve(request.artwork_id)
+        if scope is None:
+            return RetrievalResult(RetrievalStatus.UNAVAILABLE, reason="unmapped_artwork")
+
+        if scope.artwork_id != request.artwork_id:
+            raise RagAdapterError("작품 resolver가 다른 작품의 범위를 반환했습니다")
+
+        query = request.question
+        if rewrite:
+            rewritten = await asyncio.wait_for(self.rewriter.rewrite(request), self.settings.timeout_seconds)
+            if not isinstance(rewritten, str):
+                raise RagAdapterError("재작성 결과는 문자열이어야 합니다")
+            # 빈 결과는 원래 질문을 유지한다. 모델/네트워크 오류는 숨기지 않는다.
+            query = rewritten.strip() or query
+
+        evidence = tuple(await asyncio.wait_for(self.retriever.retrieve(query, scope), self.settings.timeout_seconds))
+        result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence)
+        # 사용자 정의 Retriever도 동일한 작품 범위를 지켜야 합니다.
+        if any(not set(item.record_ids).intersection(scope.record_ids) for item in result.evidence):
+            raise RagAdapterError("작품 범위 밖의 검색 근거가 반환되었습니다")
+        return result
+
+    async def stream_answer(self, context: common_pb2.TurnContext, question: str) -> AsyncIterator[RagEvent]:
+        """
+        Core 입력/출력 타입을 유지하며 모든 정상 답변을 공통 생성기로 전달합니다.
+
+        InsufficientEvidence는 Core에서 고정 안내문으로 대체되므로 발생시키지 않습니다.
+        근거 부족도 LLM이 설명한 TextDelta로 반환합니다. 빈 질문은 무호출로 끝내고,
+        CancelledError와 검색/생성 오류는 기존처럼 예외로 전파합니다.
+        """
+        request = RagRequest.from_core(context, question)
+        if not request.question:
+            return
+        if not request.session_id or not request.turn_id:
+            raise ValueError("Core의 session_id와 turn_id가 필요합니다")
+
+        needs_retrieval, rewrite = await self._decisions(request)
+        retrieval = (
+            await self._retrieve(request, rewrite)
+            if needs_retrieval else RetrievalResult(RetrievalStatus.NOT_REQUESTED)
+        )
+
+        # 검색 생략·근거 없음·검색 불가에서는 새로운 출처를 주장하지 않습니다.
+        if retrieval.status == RetrievalStatus.FOUND:
+            yield SourcesFound([item.source_label() for item in retrieval.evidence])
+        stream = self._generate(request, retrieval)
+
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            await close_stream(stream)

@@ -1,6 +1,235 @@
-# RAG 담당 연결 위치
+# Core 내부 RAG Module
 
-작품/작가 문맥과 질문을 받아 근거·출처·텍스트 스트림을 반환하는 모듈을 구현합니다.
-Qdrant·LLM·Embedding SDK는 선정 후 이 앱의 의존성으로 추가합니다.
-Orchestrator가 전달한 문맥 사본을 사용하고, 근거 부족과 작업 취소를 구분합니다.
-현재 DB 연결·검색·LLM 코드는 구현하지 않았습니다.
+작품 문맥·질문·history를 받아 조건부 검색·질의 재작성의 필요 여부를 공통 판단자 Jev로 판단합니다.
+검색이 필요하면 Query Rewriting(Optional) → Retrieval → Reranking(Optional)을 수행하고,
+검색 여부와 관계없이 하나의 공통 LLM 생성기로 답변합니다. 설정별 실행 흐름은 구현되어 있으며,
+실제 Qdrant·Embedding·Jev·Luna·BM25·reranker 호출은 주입할 공급자 어댑터로 남아 있습니다.
+외부 SDK·Core 의존성·`main.py`는 변경하지 않았습니다. 이후 `FakeRag`를 대체하여 사용하면 될 것 같습니다.
+
+## Core와의 계약
+
+```python
+def stream_answer(
+    context: common_pb2.TurnContext,
+    question: str,
+) -> AsyncIterator[RagEvent]: ...
+```
+
+- Core는 `await stream_answer(...)`가 아니라 반환된 이벤트 스트림을 순회합니다.
+- `question`은 현재 질문, `context.recent_dialogue`는 이전 대화입니다.
+- 입력 protobuf를 수정하지 않고 불변 `RagRequest`로 복사합니다. RAG는 세션·작품·턴 상태를 소유하지 않습니다.
+- 출력은 `orchestration/rag_port.py`의 **동일한 클래스**인 `TextDelta`, `SourcesFound`,
+  `InsufficientEvidence`입니다. 별도 이름만 같은 이벤트 클래스를 정의하지 않습니다.
+- `TextDelta.text`는 새로 생성된 조각입니다. 완성된 누적 본문을 반복하지 않습니다.
+- `SourcesFound.sources`는 기존 `list[str]` 계약에 맞춰 출처명·제목·선택 URL·문서/청크 ID를 담습니다.
+  실제 검색 근거가 있는 경우에만 텍스트보다 먼저 반환합니다. 검색 생략·근거 없음·검색 불가에는
+  반환하지 않습니다. 이는 검색 근거 목록이며 문장별 인용 판정은 아닙니다.
+  현재 Core의 `text_deltas()`는 출처 이벤트를 버리므로 Web 출처 표시는 후속 통합입니다.
+- `InsufficientEvidence` 타입은 기존 계약과의 호환성을 위해 export를 유지하지만, 이 서비스의
+  정상 응답에서는 발생시키지 않습니다. Core가 이 이벤트를 고정 안내문으로 대체하고 종료하기 때문입니다.
+  근거 부족·작품 재확인·명확화도 공통 LLM이 생성한 `TextDelta`로 전달하므로 Core 수정이 필요 없습니다.
+- 빈 질문은 모델/검색 호출 없이 종료합니다. 이는 Core가 빈 STT를 건너뛰는 정책과 일치합니다.
+- `CancelledError`는 전파합니다. 검색·임베딩·재작성·생성 오류를 근거 부족으로 바꾸지 않습니다.
+
+자동 해설 시작·재방문·재생 중단은 Core 담당입니다. 후속 Core가 확정 문맥과 명시적인 해설 질문을
+같은 호출 계약으로 전달하면 검색 흐름을 재사용할 수 있습니다. 별도 자동 해설 이벤트는 구현하지 않았습니다.
+
+```mermaid
+flowchart TD
+    A["Core 문맥 + 질문 + history"] --> B["실행 정책 적용 · 조건부 판단은 Jev 1회"]
+    B -->|"필요 없음"| G["공통 생성 입력: 원질문 + 문맥 + history + 검색 상태 + 근거"]
+    B -->|"필요"| C["작품·매핑 검증"]
+    C -->|"검색 가능"| D["선택적 Query Rewriting"]
+    D --> E["Retrieval + 선택적 Reranking"]
+    E --> G
+    C -->|"작품 미확정·매핑 누락"| G
+    G --> L["공통 LLM 생성기"]
+    L --> T["TextDelta 스트림"]
+```
+
+## 파일 역할
+
+| 파일 | 역할 |
+| --- | --- |
+| `config.py` | `RagSettings`, 검색·재작성 정책과 검색 방식 선택, 설정·조합 검증 |
+| `schemas.py` | 불변 요청·대화·작업 판단·검색 범위·결과 상태·근거, 기존 Core 이벤트 재사용 |
+| `interfaces.py` | 카탈로그·판단·재작성·검색·재정렬·텍스트 생성 어댑터 계약 |
+| `retriever.py` | 명시적 작품 매핑, Dense/BM25/Hybrid, RRF, 선택적 reranking |
+| `prompt.py` | 공통 답변 생성과 검색 질의 재작성의 두 프롬프트 문구 |
+| `llm.py` | 전체 history·검색 상태·근거 조립, 주입한 TextModel 호출과 스트림 정리 |
+| `service.py` | 검색·재작성 필요 여부 판단, 검색 결과 정리, 공통 생성·Core 이벤트 스트림 |
+| `tests/` | 외부 API 없이 사용하는 대역과 서비스·검색기 단위 테스트 |
+
+`prompt.py`의 음성 출력 지침은 일반 해설을 2~4개의 짧은 문장·한국어 공백 포함
+약 100~200자로, 이전 답변의 표현 변경을 1~2문장·100자 이내로 유도합니다.
+단순 질문·근거 부족은 더 짧게 답하며, 질문에 먼저 답하는 구어체 문단을 사용합니다.
+목록·마크다운·JSON·출처 ID/URL과 불필요한 서론·마무리는 발화 본문에서 제외합니다.
+이는 프롬프트상의 목표이며 코드가 강제하는 길이 제한은 아닙니다. 실제 모델의 길이 준수와
+TTS 재생 시간은 후속 API 연결 후 평가합니다. Few-shot 예시는 추가하지 않았습니다.
+
+## RAG 내부 판단·생성 계약
+
+Jev 어댑터의 `DecisionModel.decide(request)`는 `Decision(needs_retrieval, needs_rewrite, confidence)`를 반환합니다.
+`needs_retrieval`은 새 사실을 답하거나 확인할 근거가 필요한지, `needs_rewrite`는 검색한다면
+질의의 생략·지칭 대상을 보완할 필요가 있는지 나타냅니다. 이는 정답이 Knowledge Base에 존재한다는 판단이 아닙니다.
+`RuleDecisionModel`과 키워드 기반 판단은 제거했습니다. 두 조건부 판단은 같은 Jev 결과를 공유하며,
+답변 생성은 항상 공통 생성기에 맡깁니다.
+
+`AnswerGenerator.stream(request, retrieval)`은 `RetrievalResult`를 받습니다.
+`llm.py`는 원질문·작품·언어·전체 `recent_dialogue`에 아래의 `retrieval` 상태와 `evidence`를
+추가한 JSON을 `ANSWER_INSTRUCTIONS`와 함께 전달합니다. 이전 assistant 답변을 따로 추출하지 않습니다.
+
+| `retrieval.status` | `evidence` | 생성 동작 |
+| --- | --- | --- |
+| `not_requested` | 빈 목록 | 인사·history 요약 등 요청 처리. 새 전시품 사실을 임의로 보충하지 않음 |
+| `found` | 검색 근거 | 근거 기반 답변. 문서가 질문을 뒷받침하는지도 확인 |
+| `empty` | 빈 목록 | 검색했지만 근거를 찾지 못했음을 LLM이 안내 |
+| `unavailable` | 빈 목록 | 작품 미확정 또는 KB 매핑 누락을 LLM이 안내 |
+
+`unavailable`의 `retrieval.reason`은 `unconfirmed_artwork` 또는 `unmapped_artwork`입니다.
+이때는 검색·재작성을 호출하지 않습니다. UNKNOWN 작품의 새 해설을 만들지 않도록 프롬프트에서
+제한하며, 모델에는 재인식·자료 연결 부족 안내에 필요한 상태를 전달합니다.
+다른 상태의 reason은 `null`입니다. 잘못된 상태/근거 조합은 `RetrievalResult`가 거절합니다.
+DB/API 오류는 검색 결과 없음으로 바꾸지 않고 예외로 전파합니다.
+
+`REPHRASE_INSTRUCTIONS`는 공통 `ANSWER_INSTRUCTIONS`에 통합했습니다.
+검색용 질문을 만드는 `REWRITE_INSTRUCTIONS`는 별도로 유지하며, 재작성 결과는 사용자에게 읽지 않습니다.
+
+## 설정과 독립 옵션
+
+키와 실행 설정은 `apps/core/.env`, 공유 예시는 `apps/core/.env.example`의 RAG part에 둡니다.
+`RagSettings.from_env()`는 이미 주입된 `RAG_*` 환경변수만 읽으며 `.env`를 직접 로드하지 않습니다.
+OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자동으로 대신 읽지 않습니다.
+후속 어댑터는 각각 `settings.llm_api_key`, `embedding_api_key`, `decision_api_key` 등을 명시적으로 전달해야 합니다.
+임베딩과 답변에 같은 OpenAI 키를 사용할 수 있지만 설정 이름은 분리합니다. 재작성은 답변 생성용 키를 공유합니다.
+설정 객체 repr에는 비밀값이 포함되지 않습니다.
+
+| 환경변수 | 기본값 | 동작 |
+| --- | --- | --- |
+| `RAG_RETRIEVAL_POLICY` | `always` | `always` 검색 사용 / `conditional` Jev의 검색 필요 여부 사용 |
+| `RAG_REWRITE_MODE` | `off` | `off` 원질의 / `always` 검색 경로에서 재작성 / `conditional` 필요할 때만 |
+| `RAG_RETRIEVAL_MODE` | `dense` | `dense` / `bm25` / `hybrid` |
+| `RAG_RERANK_ENABLED` | `false` | `true`일 때 후보를 재정렬한 뒤 최종 개수 제한 |
+| `RAG_DENSE_CANDIDATES`, `RAG_BM25_CANDIDATES` | 각 `20` | 검색기별 최대 후보 수 |
+| `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `5` | 재정렬 후보 수와 최종 근거 수 |
+| `RAG_RRF_K` | `2` | 0부터 시작하는 순위에 적용하는 RRF 상수 |
+| `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | Jev 판단을 사용할 최소값. 평가로 조정할 시작값 |
+| `RAG_TIMEOUT_SECONDS` | `30` | 외부 단계 호출·다음 delta 대기 제한 |
+
+DB 주소·collection, 모델·차원·공급자별 키는 `.env.example`에 명시되어 있습니다.
+이 값들은 어댑터 연결용 설정이며 설정만 바꿔 실제 SDK나 BM25 색인이 생기지는 않습니다.
+Hybrid 결합은 현재 RRF만 구현했으며 DBSF·가중 결합은 후속 실험입니다.
+
+`RAG_RETRIEVAL_POLICY`는 검색 **수행 여부**, 기존 `RAG_RETRIEVAL_MODE`는 검색 **방식**입니다.
+검색과 재작성 정책은 독립적이며, 조건부 정책이 하나라도 있으면 `DecisionModel.decide()`를 한 번 호출합니다.
+검색을 생략하면 재작성도 무조건 생략합니다. `always` 검색에서는 Jev의 검색 생략 판단을 적용하지 않습니다.
+
+| 검색 정책 | 재작성 정책 | Jev 호출 |
+| --- | --- | --- |
+| `always` | `off` | 없음 |
+| `always` | `always` | 없음. 재작성 생성기는 호출 |
+| `always` | `conditional` | 1회. 재작성 판단만 사용 |
+| `conditional` | `off` | 1회. 검색 판단만 사용 |
+| `conditional` | `always` | 1회. 검색이 필요하면 재작성 |
+| `conditional` | `conditional` | 1회. 검색·재작성 판단 모두 사용 |
+
+조건부 정책인데 Jev 판단 어댑터가 없거나 재작성을 켰는데 rewriter가 없으면 생성 시 설정 오류를 냅니다.
+BM25/reranker도 선택한 어댑터가 없으면 명시적으로 실패하며 Dense로 몰래 대체하지 않습니다.
+
+### 이전 환경변수에서 전환
+
+`RAG_ROUTING_MODE`, `RAG_REWRITE_DECIDER`는 폐기했습니다. 값이 비어 있어도 환경에 있으면
+`RagSettings.from_env()`가 교체 안내와 함께 실패합니다. 새 값과 같이 설정해도 자동으로 무시하지 않습니다.
+
+- 이전 `RAG_ROUTING_MODE=off` → `RAG_RETRIEVAL_POLICY=always`.
+- 이전 `RAG_ROUTING_MODE=jev` → `RAG_RETRIEVAL_POLICY=conditional`.
+- 이전 `rules` 선택은 제거했습니다. Jev 판단을 쓰려면 `conditional`, 비교 기준 검색은 `always`를 선택합니다.
+- `RAG_REWRITE_DECIDER`는 삭제합니다. `RAG_REWRITE_MODE=conditional`의 판단자는 항상 Jev입니다.
+
+두 작업 모두 Jev가 판단하게 하는 설정 예시는 다음과 같습니다.
+
+```dotenv
+RAG_RETRIEVAL_POLICY=conditional
+RAG_REWRITE_MODE=conditional
+```
+
+`apps/core/.env.example`은 새 설정으로 갱신했으며 코드 기본값인 `always` 검색·`off` 재작성을 사용합니다.
+기존 `.env`에는 위 두 폐기 변수를 삭제·교체해야 합니다. 새 템플릿 변경은 개인 `.env`에 자동 반영되지 않습니다.
+나머지 DB·모델·키·검색 방식 설정 이름은 유지합니다. 설정만으로 실제 Jev API가 연결되지는 않습니다.
+
+## 경로별 처리와 한계
+
+- 코드의 문구 규칙으로 의미를 판단하지 않습니다. 인사·요약·명확화 답변도 모두 공통 LLM이 작성합니다.
+- Jev confidence가 낮거나 판단이 `TimeoutError`/`OSError`/`RagAdapterError`로 실패하면
+  **원질의 검색 + 재작성 생략**으로 돌아가며 로그를 남깁니다. 이는 `rewrite=always`보다 우선합니다.
+  API 어댑터는 공급자 SDK 오류를 `RagAdapterError`로 정규화합니다. 예상하지 못한 구현 오류와
+  `CancelledError`는 전파하며, 검색·재작성·생성 단계의 장애를 이 fallback으로 숨기지 않습니다.
+  confidence는 정답 확률이 아니며 임계값은 실제 질의로 평가해야 합니다.
+- 검색이 필요한데 작품이 없거나 `UNKNOWN`이면 검색 불가 상태를 전달해 LLM이 안내합니다.
+  `StaticArtworkResolver`에 명시된 작품→KB `record_ids` 매핑이 없어도 검색 불가 상태를 전달합니다.
+  Core `artwork_id`와 KB ID가 같다고 가정하지 않습니다.
+- 이전 답변의 표현 변경은 검색을 생략할 수 있지만, 기존 답변에 없는 사실을 추가하지 않도록 프롬프트로 제한합니다.
+  이는 검증된 근거 캐시가 아닙니다. `TurnContext`에 이전 출처·메시지별 작품 ID가 없으므로
+  새 출처를 주장하지 않고, 지칭 대상이나 이전 답변이 없으면 LLM이 확인 질문을 하도록 합니다.
+- 재작성 결과는 검색에만 사용합니다. 생성기는 원래 질문과 원래 문맥을 받습니다.
+  빈 재작성은 원질의로 돌아가고, 호출 실패나 잘못된 출력은 예외로 전달합니다.
+- 각 검색은 같은 작품 필터를 사용합니다. 필터 밖의 근거·같은 청크 ID의 내용 충돌은 어댑터 오류입니다.
+- Hybrid는 Dense와 BM25를 병렬 실행한 뒤 `sum(1 / (RRF_K + zero_based_rank))`로 결합합니다.
+  중복 청크는 한 번만 반환하고 동점은 chunk_id 순으로 결정합니다. 원점수 척도를 섞지 않습니다.
+- Reranker는 넓은 후보 목록을 받아 순서·점수만 바꿀 수 있습니다. 새 근거나 본문·출처 변경은 거절합니다.
+- 빈 근거도 검색 상태와 함께 LLM에 전달해 안내를 생성합니다. 답변 충분성은 현재 프롬프트에서 확인하며,
+  별도 의미 기반 evidence 판정기·수치 threshold·문장별 인용 검증은 구현하지 않았습니다.
+- timeout은 단계별 await에 적용합니다. 서비스의 retrieval 호출에는 검색 전체 제한도 적용됩니다.
+  다음 생성 delta를 기다릴 때만 시간을 재므로 Core의 TTS 소비 대기 시간은 포함하지 않습니다.
+  공급자 스트림은 전용 task 한 개에서 관리하고 한 칸 큐로 읽기 선행을 제한합니다.
+  Core Voice가 delta마다 다른 task로 읽어도 공급자의 실행 문맥은 유지됩니다.
+  취소·조기 종료 시 하위 스트림과 Hybrid 자식 task를 정리합니다.
+
+## 후속 어댑터 연결
+
+`interfaces.py`의 어댑터를 구현한 뒤 아래처럼 조립합니다. 변수들은 실제 공급자 구현을 준비한 뒤
+주입할 자리이며, 현재 자동으로 생성되지 않습니다.
+
+```python
+from glance_core.rag import RagService, RagSettings
+from glance_core.rag.llm import PromptAnswerGenerator, PromptQueryRewriter
+from glance_core.rag.retriever import ConfigurableRetriever, StaticArtworkResolver
+
+settings = RagSettings.from_env()
+retriever = ConfigurableRetriever(
+    settings,
+    embedder=query_embedder,
+    dense_store=qdrant_dense_store,
+    bm25_store=bm25_store,       # 선택한 모드에서만 필요
+    reranker=reranker,           # 활성화한 경우만 필요
+)
+service = RagService(
+    settings,
+    resolver=StaticArtworkResolver(artwork_to_record_ids),
+    retriever=retriever,
+    generator=PromptAnswerGenerator(answer_text_model),
+    decision_model=jev_decision_model,
+    rewriter=PromptQueryRewriter(rewrite_text_model),
+)
+```
+
+실제 클라이언트 생성·종료는 조립한 쪽이 소유합니다. 한 턴 종료로 공유 클라이언트를 닫지 않습니다.
+현재 `glance_text_v1`은 Dense 전용이므로 BM25 도입 시 색인 계약·적재·검증을 별도로 확장해야 합니다.
+후속 SDK 의존성은 Core의 선언과 lock을 함께 갱신합니다. 현재 skeleton은 추가 의존성이 없습니다.
+
+## 검증
+
+저장소 루트에서 외부 DB/API 없이 실행합니다.
+
+```bash
+uv run --project apps/core --locked python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
+uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -v
+```
+
+RAG 테스트는 정책 2×3 조합의 Jev 호출 수·두 판단값 적용·판단 실패 복구·폐기 설정 거절과,
+검색 모드별 호출·RRF·동일 작품 필터·재정렬·입력 snapshot·Core 이벤트 타입 및
+인사·요약·근거 부족·작품 미확정 모두가 공통 LLM 경로를 거치는지 검사합니다.
+Core의 고정 안내 콜백이 호출되지 않는 것과 오류·취소·소비자 조기 종료도 검사합니다.
+기존 CI의 `apps/core/tests` 검색에는 이 디렉터리가
+포함되지 않으므로 RAG 테스트의 CI 연결은 후속 작업입니다.
+실제 검색/한국어 답변 품질, 공급자 API, 카메라부터 음성까지의 E2E를 검증하는 테스트는 아닙니다.
