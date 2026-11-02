@@ -18,7 +18,7 @@ async def run(args):
     if args.command == "check":
         print(json.dumps({
             "sdk_version": genai.__version__,
-            "api_key_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+            "api_key_configured": bool(os.getenv("GEMINI_API_KEYS", "").strip(", ") or os.getenv("GEMINI_API_KEY", "").strip()),
             "stt_language_hint": os.getenv("GEMINI_STT_LANGUAGE", "").strip() or None,
             "api_called": False,
         }))
