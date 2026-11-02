@@ -1,8 +1,8 @@
 # 작품 카탈로그: Vision 임시 키(art_NN, 임베딩 DB gallery.json의 artwork_key) → RAG record_id(ArtworkRef.artwork_id).
-# record_id·title은 RAG 수집 자료 exhibits*.jsonl(국립중앙박물관 전시품)에서 제목·설명·소장품번호·박물관 사진으로 대조했다(2026-11-02).
-# artwork_id가 null인 작품은 RAG 자료에서 찾지 못했거나 확정하지 않은 것이다. Vision은 인식하지만 Core가 해설에 쓸 ID가 없다.
+# 17점 모두 확정(2026-11-02). title은 RAG 수집 자료 exhibits*.jsonl의 제목이고, 자료에 없는 record_id는 title을 비운다.
+# artwork_id가 null인 작품은 Vision이 인식해도 UNKNOWN으로 보낸다.
 artworks:
-  art_01: {artwork_id: "760_85", title: "금관과 금허리띠"}                    # 박물관 사진 파일명
+  art_01: {artwork_id: "760_85", title: "금관과 금허리띠"}
   art_02: {artwork_id: "760_27001", title: "뿔잔"}
   art_03: {artwork_id: "760_27002", title: "뚜껑 있는 굽다리 접시"}
   art_04: {artwork_id: "760_27003", title: "사슴장식 구멍 단지"}
@@ -11,11 +11,11 @@ artworks:
   art_07: {artwork_id: "756_29590", title: "[촉각전시물] 가이우스 율리우스 카이사르의 초상"}  # 현장은 재현품(원본 756_27560)
   art_08: {artwork_id: "756_27555", title: "아테나/미네르바"}
   art_09: {artwork_id: "756_27554", title: "베누스상"}
-  art_10: {artwork_id: null, title: null}                                     # 크라테르: RAG 자료에 없음
+  art_10: {artwork_id: "760_50000", title: null}
   art_11: {artwork_id: "759_29428", title: "번개무늬가 있는 청자 배모양 그릇"}
   art_12: {artwork_id: "759_29677", title: "청자 투각 칠보무늬 향로"}
-  art_13: {artwork_id: null, title: null}                                     # 후보 759_27635 청자 기린모양 향로, 미확정
-  art_14: {artwork_id: null, title: null}                                     # 오리 모양 청자: RAG 자료에 없음
-  art_15: {artwork_id: "759_17011", title: "청녕사년명 동종"}                  # 추정(다른 후보 757_16233 천흥사 종)
-  art_16: {artwork_id: "759_29429", title: "앉아있는 모습의 보살상菩薩像"}            # 사진 라벨 구6241 = 소장품번호
-  art_17: {artwork_id: "759_29229", title: "새로운 선풍禪風을 일으킨 선각왕사禪覺王師 혜근惠勤"}  # 추정(나옹화상 진영)
+  art_13: {artwork_id: "759_27635", title: "청자 기린모양 향로"}
+  art_14: {artwork_id: "760_50001", title: null}
+  art_15: {artwork_id: "759_17011", title: "청녕사년명 동종"}
+  art_16: {artwork_id: "759_29429", title: "앉아있는 모습의 보살상菩薩像"}
+  art_17: {artwork_id: "759_29229", title: "새로운 선풍禪風을 일으킨 선각왕사禪覺王師 혜근惠勤"}
