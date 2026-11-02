@@ -127,10 +127,13 @@ receiver = new AudioReceiver(playback, {
 
 const coreConnect = element<HTMLButtonElement>("core-connect");
 const coreDisconnect = element<HTMLButtonElement>("core-disconnect");
+const inputRetry = element<HTMLButtonElement>("input-retry");
 function renderStartControls() {
   const visiting = visit?.active ?? false;
   coreConnect.disabled = visiting || !["idle", "error"].includes(microphoneState);
   coreDisconnect.disabled = !visiting || visit?.state === "stopping";
+  inputRetry.hidden = !["input-stopping", "input-error", "recovering"].includes(visit?.state ?? "");
+  inputRetry.disabled = visit?.state !== "input-error";
   startButton.disabled = visiting || !["idle", "error"].includes(microphoneState);
   stopButton.disabled = visiting || !["starting", "running"].includes(microphoneState);
 }
@@ -270,7 +273,7 @@ const vad = new VadSession({
   onError(message) {
     // 추론 오류에서는 마이크 입력도 정리. 발화 상한은 VAD 내부에서 폐기 후 계속 감지한다.
     log(`VAD 오류 · ${message}`);
-    void microphone.stop("VAD를 계속 실행할 수 없어 마이크 입력을 종료했습니다.");
+    if (!visit?.active) void microphone.stop("VAD를 계속 실행할 수 없어 마이크 입력을 종료했습니다.");
   },
   onLog: log,
 });
@@ -278,8 +281,9 @@ const vad = new VadSession({
 const microphone = new MicrophoneSession({
   onChange(state, message, info) {
     microphoneState = state;
+    const visiting = visit?.active;
     visit?.observeMicrophoneState(state, message);
-    if (state === "stopping" || state === "idle" || state === "error") {
+    if (!visiting && (state === "stopping" || state === "idle" || state === "error")) {
       generation++;
       core.discardSpeech();
       void vad.stop();
@@ -300,7 +304,10 @@ const microphone = new MicrophoneSession({
 
 visit = new VisitSession(core, microphone, vad, (state, message) => {
   if (disposed) return;
-  const labels = { idle: "시작 전", starting: "준비 중", ready: "음성 입력 준비 완료", stopping: "정리 중", error: "준비·입력 오류" };
+  const labels = {
+    idle: "시작 전", starting: "준비 중", ready: "음성 입력 준비 완료", stopping: "정리 중", error: "관람 준비·연결 오류",
+    "input-stopping": "관람 유지 · 입력 정리 중", "input-error": "관람 유지 · 입력 중단", recovering: "관람 유지 · 입력 복구 중",
+  };
   element("visit-state").textContent = labels[state];
   element("visit-message").textContent = message;
   renderStartControls();
@@ -355,6 +362,9 @@ coreConnect.addEventListener("click", () => {
   visit?.start(`${protocol}//${location.host}/ws/session`);
 }, options);
 coreDisconnect.addEventListener("click", () => visit?.stop(), options);
+inputRetry.addEventListener("click", () => {
+  if (document.visibilityState === "visible") visit?.retryInput();
+}, options);
 receiverStart.addEventListener("click", startMock, options);
 receiverStop.addEventListener("click", stopOutput, options);
 receiverFiles.addEventListener("change", () => {

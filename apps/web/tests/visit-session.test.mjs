@@ -21,6 +21,7 @@ function scenario() {
   const core = {
     ready: false,
     connect(url) { calls.push(["core.start", url]); },
+    discardSpeech() { calls.push(["core.discardSpeech"]); },
     disconnect() {
       calls.push(["core.stop"]);
       this.ready = false;
@@ -64,6 +65,14 @@ function scenario() {
     model: () => model,
     closing: value => { closing = value; },
     retry() { permission = deferred(); model = deferred(); closing = Promise.resolve(); },
+    async ready() {
+      visit.start("ws://local");
+      this.coreReady();
+      this.microphoneReady();
+      this.modelReady();
+      await tick();
+      assert.equal(visit.state, "ready");
+    },
   };
 }
 
@@ -171,7 +180,7 @@ test("Core's idle then error closes input and VAD while retaining the failure fo
 });
 
 for (const component of ["microphone", "vad"]) {
-  test(`${component} failure stops the whole visit instead of leaving the socket open`, async () => {
+  test(`${component} failure during initial preparation stops the whole visit`, async () => {
     const env = scenario();
     env.visit.start("ws://local");
     env.coreReady();
@@ -211,17 +220,144 @@ test("an immediate input failure does not connect Core; a WebSocket constructor 
   assert.match(env.states.at(-1).message, /잘못된 Core 주소/);
 });
 
-test("input loss after readiness cancels the session and requires a new start", async () => {
+for (const component of ["microphone", "vad-error", "vad-idle"]) {
+  test(`${component} loss after readiness releases input and recovers without reconnecting Core`, async () => {
+    const env = scenario();
+    await env.ready();
+    const closing = deferred();
+    env.closing(closing.promise);
+    if (component === "microphone") env.visit.observeMicrophoneState("stopping", "장치 중단");
+    else env.visit.observeVadState(component === "vad-error" ? "error" : "idle", "감지 중단");
+    assert.equal(env.visit.state, "input-stopping");
+    assert.equal(env.visit.active, true);
+    assert.equal(env.core.ready, true);
+    assert.equal(env.count("core.discardSpeech"), 1);
+    assert.equal(env.count("core.stop"), 0);
+    assert.equal(env.microphone.getInput(), null);
+    env.visit.retryInput();
+    env.visit.start("ws://duplicate");
+    env.visit.observeVadState("idle", "정리 콜백");
+    assert.equal(env.count("microphone.start"), 1);
+    assert.equal(env.count("microphone.stop"), 1);
+    closing.resolve();
+    await tick();
+    assert.equal(env.visit.state, "input-error");
+    env.retry();
+    env.visit.retryInput();
+    env.visit.retryInput();
+    assert.equal(env.visit.state, "recovering");
+    assert.equal(env.count("microphone.start"), 2);
+    assert.equal(env.count("core.start"), 1);
+    env.microphoneReady();
+    await tick();
+    assert.equal(env.count("vad.start"), 2);
+    assert.equal(env.visit.state, "recovering");
+    env.modelReady();
+    await tick();
+    assert.equal(env.visit.state, "ready");
+    assert.equal(env.count("core.stop"), 0);
+    env.visit.stop();
+    await tick();
+    assert.equal(env.visit.state, "idle");
+    assert.equal(env.count("core.stop"), 1);
+  });
+}
+
+test("failed input recovery keeps Core and allows another explicit retry", async () => {
   const env = scenario();
-  env.visit.start("ws://local");
-  env.coreReady();
+  env.visit.retryInput();
+  assert.equal(env.count("microphone.start"), 0);
+  await env.ready();
+  env.visit.retryInput();
+  assert.equal(env.count("microphone.start"), 1);
+  env.visit.observeVadState("error", "추론 실패");
+  await tick();
+  env.retry();
+  env.visit.retryInput();
+  env.visit.observeMicrophoneState("error", "권한 거부");
+  await tick();
+  assert.equal(env.visit.state, "input-error");
+  assert.match(env.states.at(-1).message, /권한 거부/);
+  assert.equal(env.core.ready, true);
+  assert.equal(env.count("core.stop"), 0);
+  env.retry();
+  env.visit.retryInput();
   env.microphoneReady();
   env.modelReady();
   await tick();
-  env.visit.observeMicrophoneState("stopping", "입력 장치 음소거");
+  assert.equal(env.visit.state, "ready");
+  assert.equal(env.count("core.start"), 1);
+  env.visit.stop();
+  await tick();
+});
+
+for (const pending of ["permission", "model"]) {
+  for (const result of ["resolve", "reject"]) {
+    test(`late ${pending} ${result} cannot change a later input retry in the same Core session`, async () => {
+      const env = scenario();
+      await env.ready();
+      env.visit.observeVadState("error", "추론 실패");
+      await tick();
+      env.retry();
+      env.visit.retryInput();
+      if (pending === "model") { env.microphoneReady(); await tick(); }
+      const oldResult = pending === "permission" ? env.permission() : env.model();
+      env.visit.observeMicrophoneState("error", "입력 중단");
+      await tick();
+      env.retry();
+      env.visit.retryInput();
+      env.microphoneReady();
+      await tick();
+      const count = env.count("vad.start");
+      oldResult[result](new Error("이전 입력 결과"));
+      await tick();
+      assert.equal(env.visit.state, "recovering");
+      assert.equal(env.count("vad.start"), count);
+      env.modelReady();
+      await tick();
+      assert.equal(env.visit.state, "ready");
+      assert.equal(env.core.ready, true);
+      assert.equal(env.count("core.start"), 1);
+      env.visit.stop();
+      await tick();
+    });
+  }
+}
+
+for (const pending of ["permission", "model"]) {
+  test(`ending a visit during input ${pending} recovery blocks late completion`, async () => {
+    const env = scenario();
+    await env.ready();
+    env.visit.observeVadState("error", "추론 실패");
+    await tick();
+    env.retry();
+    env.visit.retryInput();
+    if (pending === "model") { env.microphoneReady(); await tick(); }
+    const oldResult = pending === "permission" ? env.permission() : env.model();
+    env.visit.stop();
+    await tick();
+    oldResult.resolve();
+    await tick();
+    assert.equal(env.visit.state, "idle");
+    assert.equal(env.core.ready, false);
+    assert.equal(env.microphone.getInput(), null);
+  });
+}
+
+test("ending during input cleanup waits for that cleanup; Core loss still ends the visit", async () => {
+  const env = scenario();
+  await env.ready();
+  const closing = deferred();
+  env.closing(closing.promise);
+  env.visit.observeVadState("error", "추론 실패");
+  env.core.disconnect();
+  env.visit.observeCoreState("error", "서버 연결 종료");
+  await tick();
+  assert.equal(env.visit.state, "stopping");
+  assert.equal(env.count("microphone.stop"), 1);
+  closing.resolve();
   await tick();
   assert.equal(env.visit.state, "error");
-  assert.equal(env.core.ready, false);
-  assert.equal(env.count("core.start"), 1);
-  assert.match(env.states.at(-1).message, /마이크 입력이 중단/);
+  assert.match(env.states.at(-1).message, /서버 연결 종료/);
+  assert.equal(env.states.some(change => change.state === "input-error"), false);
 });

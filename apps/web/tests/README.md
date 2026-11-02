@@ -1,7 +1,7 @@
 # Web 테스트가 검증하는 동작
 
-2026-11-01 기준, `apps/web/tests`의 자동 테스트와 별도 브라우저 검증 범위를 정리한다.
-음성 관련 9개 파일에 88개, 프레임·센서 관련 3개 파일에 20개가 있어 전체 실행은 108개다.
+2026-11-02 기준, `apps/web/tests`의 자동 테스트와 별도 브라우저 검증 범위를 정리한다.
+음성 관련 9개 파일에 101개, 프레임·센서 관련 3개 파일에 20개가 있어 전체 실행은 121개다.
 숫자는 실행 케이스 수이며 음성 검출 정확도나 코드 커버리지 비율을 뜻하지 않는다.
 반복문에서 생성하는 테스트도 실행 수에 포함한다.
 
@@ -19,10 +19,10 @@ node --test apps/web/tests/vad.test.mjs apps/web/tests/vad-engine.test.mjs apps/
 # 구절 수신·재생 30개
 node --test apps/web/tests/receiver.test.mjs apps/web/tests/playback.test.mjs
 
-# 실제 Core 계약의 송수신·프레임 검사 7개 (소켓과 재생은 대체)
+# 실제 Core 계약의 송수신·프레임 검사 9개 (소켓과 재생은 대체)
 node --test apps/web/tests/core-socket.test.mjs
 
-# 관람 시작의 준비·취소·실패 연결 10개 (각 장치는 대체)
+# 관람 시작·입력 장애·복구 20개 (각 장치는 대체)
 node --test apps/web/tests/visit-session.test.mjs
 
 # 별도 형식·빌드 검사
@@ -36,15 +36,15 @@ npm.cmd --prefix apps/web run build
 
 | 파일 | 실행 수 | 실제로 실행하는 대상 | 대체하는 부분 |
 | --- | ---: | --- | --- |
-| [microphone.test.mjs](microphone.test.mjs) | 11 | MicrophoneSession의 시작·종료·권한 대기 처리 | getUserMedia, 트랙, AudioContext, 입력 크기 측정·화면 갱신 API |
+| [microphone.test.mjs](microphone.test.mjs) | 12 | MicrophoneSession의 시작·종료·권한 대기 처리 | getUserMedia, 트랙, AudioContext, 입력 크기 측정·화면 갱신 API |
 | [vad.test.mjs](vad.test.mjs) | 11 | VadSession의 상태·콜백·취소 정책 | VAD 엔진, 입력 스트림·컨텍스트 |
 | [vad-engine.test.mjs](vad-engine.test.mjs) | 3 | VadSession + createVadEngine의 직렬 처리 + 라이브러리 FrameProcessor | MicVAD 생성·장치 연결·ONNX 확률 추론 |
 | [file-vad.test.mjs](file-vad.test.mjs) | 12 | analyzeVadSamples + 라이브러리 FrameProcessor, 일부 입력 검증 | ONNX 모델. 합성 샘플과 미리 정한 음성 확률을 사용 |
 | [wav.test.mjs](wav.test.mjs) | 4 | Float32 → PCM16 변환과 WAV 바이트 생성 | 없음. 숫자 배열·바이트를 직접 비교 |
 | [playback.test.mjs](playback.test.mjs) | 10 | PlaybackQueue의 순서·중단·오류·URL 정리 | Audio 객체·재생 이벤트·Blob URL API |
 | [receiver.test.mjs](receiver.test.mjs) | 20 | AudioReceiver + PlaybackQueue + 일부 Mock 생산자 | Audio 객체·재생 이벤트·시계·Blob URL API. 서버 통신 없음 |
-| [core-socket.test.mjs](core-socket.test.mjs) | 7 | CoreAudioSocket의 입출력 계약·프레임 파싱 + AudioReceiver | WebSocket·재생 sink. 실제 Core·공급자 호출 없음 |
-| [visit-session.test.mjs](visit-session.test.mjs) | 10 | VisitSession의 준비 순서·완료·종료·실패·재시작 | Core·마이크·VAD. 실제 권한·장치·모델·재생 없음 |
+| [core-socket.test.mjs](core-socket.test.mjs) | 9 | CoreAudioSocket + AudioReceiver, VisitSession 입력 복구와 출력 유지 | WebSocket·재생 sink·마이크·VAD. 실제 Core·공급자 호출 없음 |
+| [visit-session.test.mjs](visit-session.test.mjs) | 20 | VisitSession의 준비·종료·입력 장애·복구·이전 결과 차단 | Core·마이크·VAD. 실제 권한·장치·모델·재생 없음 |
 | [frame-metrics.test.mjs](frame-metrics.test.mjs) | 6 | 프레임 지표와 중앙 ROI 계산 | 실제 카메라 대신 합성 픽셀 배열 |
 | [motion.test.mjs](motion.test.mjs) | 8 | 회전 크기·MotionGate·최근 구간 RMS 계산 | 실제 센서 대신 수치·시각 샘플 |
 | [still-capture.test.mjs](still-capture.test.mjs) | 6 | 정지 프레임 점수·노출·화각·ROI 변환 | 실제 카메라 대신 수치 입력 |
@@ -64,6 +64,7 @@ npm.cmd --prefix apps/web run build
 | AudioContext 준비 중 종료 | 이후 준비가 끝나도 마이크 권한 요청을 시작하지 않는다. |
 | 준비 중·실행 중 시작을 반복 요청 | 권한 요청이 중복 생성되지 않는다. |
 | 트랙의 ended·mute 이벤트 | 각각 입력을 정리하고 다른 장치를 자동으로 열거나 재시작하지 않는다. 이 행은 2개 테스트다. |
+| 장치 중단으로 정리 중일 때 다시 stop | 컨텍스트 정리가 끝나고 idle이 될 때까지 기다리며 이후 입력을 다시 열 수 있다. |
 | 권한 대기 중 dispose | 늦은 입력을 정리하고 이후 시작·상태 변경을 막는다. |
 | 안전하지 않은 페이지 환경 | 컨텍스트를 만들거나 마이크 권한을 요청하지 않는다. |
 
@@ -193,6 +194,7 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 | binary 헤더·WAV 검증 | big-endian 길이, 세션·턴·번호·MIME·레이트·샘플 수·길이를 읽고 잘못된 메타데이터·범위·잘린 WAV를 거절한다. |
 | 정상 왕복 | 발화 ID를 공유한 시작 → raw PCM 한 개 → 실제 바이트 수의 종료를 보내며 WAV 헤더를 붙이지 않는다. Core 턴을 받아 전사·음성을 전달하고 EOF 뒤 실제 재생 종료를 기다린다. |
 | 오탐·상한 폐기와 다음 발화 | PCM 없이 misfire 한 번만 보내고 늦은 turn_start를 무시하며 새 ID로 다음 입력을 제출한다. |
+| 제출 후 입력 정리·관람 입력 복구 | 제출한 응답과 큐를 유지하고 후속 WAV도 수신한다. VisitSession과 연결해 같은 Core 세션에서 입력만 복구하고 다음 발화의 새 턴을 받는다. 이 행은 2개 테스트다. |
 | 끼어들기·이전 결과 | 새 시작은 서버 확인 전에 출력을 비운다. 이전 턴의 음성·전사·취소·오류·종료와 다른 세션의 음성은 새 턴에 적용되지 않는다. |
 | 빈 전사·종료 개수 불일치 | 오디오 0개 정상 종료와 수신 개수 불일치 오류를 구분한다. |
 | 잘못된 입력·메시지·재연결 | 초과 입력은 해당 발화를 닫는다. 잘못된 JSON은 연결을 정리하며 이전 소켓 콜백은 새 연결을 바꾸지 않는다. |
@@ -207,9 +209,30 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 - 최초 시작에서 마이크 활성화를 요청한 뒤 Core를 연결하며, 양쪽이 준비돼야 같은 입력으로 VAD를 시작한다.
 - VAD 시작이 끝나기 전에는 준비 완료로 표시하지 않는다. 중복 시작·반복 Core 준비 알림도 입력·소켓·VAD를 중복 생성하지 않는다.
 - 권한/모델 대기 중 종료와 재시작에서 이전 결과가 새 실행을 준비 완료로 바꾸지 않는다. 정리 중에는 재시작을 막는다.
-- Core의 idle → error 알림에서 실패 원인을 보존하고, 입력·VAD 실패와 입력 중단·잘못된 연결 주소에서도 전체 연결을 정리한다.
+- Core의 idle → error 알림에서 실패 원인을 보존하고, 최초 준비 실패·잘못된 연결 주소에서는 전체 연결을 정리한다.
+- 준비 완료 뒤 마이크/VAD 오류·중단에서는 미완성 발화와 입력만 정리하고 Core 연결을 유지한다. 정리 중에는 복구를 막고, 복구 시 Core·입력·VAD를 중복 생성하지 않는다.
+- 입력 복구 실패 후 다시 시도할 수 있으며, 같은 세션 안에서도 이전 권한/모델 완료·실패가 이후 복구를 바꾸지 않는다.
+- 복구 중 관람 종료·Core 종료는 전체를 정리하고, 기존 입력 정리가 끝나기 전 종료 완료로 표시하지 않는다.
 
 이 검사는 실제 브라우저 사용자 동작·권한 창·ONNX·AudioWorklet·응답 재생이나 작품 확정·자동 해설 계약을 검증하지 않는다.
+
+## 자동 해설 연동 검증 예정
+
+[자동 해설 정책](../../../docs/audio-core-handoff.md#자동-해설-정책)을 구현할 때 추가·보강할 시나리오다.
+아래 항목은 현재 자동 테스트의 통과 결과나 위 실행 수에 포함하지 않는다. 기존 EOF·재생 완료 구분과 지연 출력 폐기 검사는 재사용한다.
+
+| 경계 | 추가·보강할 검증 |
+| --- | --- |
+| Core 작품·세션 상태 | 최초 확정에서 자동 해설을 시작하고, 진행 중·제공 처리 후의 반복 인식·잠깐의 추적 끊김·A→B→A 재방문에는 중복 생성하지 않는다. 명시적 재설명은 새 턴으로 허용한다. |
+| Core 자동 제공 기록 | 정상 재생 완료와 사용자 발화 중단은 제공 처리하고, 생성·전송·재생 오류는 제공 처리하지 않는다. 질문·재설명 결과는 기존 제공 기록을 덮어쓰지 않는다. |
+| Core 미식별 안내 | UNKNOWN·UNCERTAIN 고정 안내에서 RAG를 호출하지 않고 작품별 제공 기록을 만들지 않는다. 안내 시점·반복 기준 확정 후 중복 안내 억제도 검사한다. |
+| Core–Web 턴 계약 | 발화 ID 없는 자동 해설 턴을 수용한다. 추가 질의는 발화 ID와 새 턴을 연결하고, 질문 PCM·발화 종료를 받은 뒤 STT·RAG·TTS로 진행한다. |
+| Web 재생 결과 통지 | 전송 종료·전체 WAV 수신·마지막 정상 재생 종료를 확인한 뒤 해당 턴의 정상 완료를 통지한다. 일시적으로 빈 큐·발화 중단·오류를 정상 완료로 보고하지 않는다. |
+| Core–Web 끼어들기 | Web은 서버 응답 전에 현재·대기 음성을 비우고 Core는 이전 생성을 취소한다. 서버 전송 종료 후 재생 중인 경우도 포함하며, 이전 턴의 지연 WAV·종료·취소·오류·결과 통지가 새 턴을 변경하지 않는다. |
+
+Web 연결 검사는 `core-socket.test.mjs`, 구절·큐 검사는 `receiver.test.mjs`·`playback.test.mjs`에서 보강한다.
+Core의 상태·호출·취소 검사는 [Core 테스트](../../core/tests/)에서 확인하며, Web의 소켓·재생 대체 검사로 검증했다고 보고하지 않는다.
+실제 Core·TTS 공급자·브라우저 청취는 통합 검증으로 별도 확인한다. 결과 통지 이벤트의 이름·payload는 아직 확정하지 않았다.
 
 ## 프레임·센서 테스트
 
@@ -242,6 +265,14 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 마이크 단독 실험이 Core 없이 동작하고, 관람에서 Mock으로 전환하면 관람 자원을 정리하는 것도 확인했다.
 자동 재생 허용 우회 플래그는 사용하지 않았으나, 실제 권한 창·Core/Gemini 왕복·TTS 출력·AirPods·모바일 실기기 검증은 아니다.
 결과와 모바일 너비 화면은 `.runtime/visit-start/{results.json,mobile.png}`에 두며, 테스트 스크립트·자료는 Git에 포함하지 않는다.
+
+11/2 입력 복구 검사는 같은 가짜 Core·마이크 장치와 실제 AudioContext·V5·AudioWorklet을 사용했다.
+합성 프레임을 한꺼번에 전달해 실제 VAD 엔진의 적체 오류를 발생시킨 뒤 입력 해제·Core 세션 유지·복구 버튼을 확인했다.
+복구 중 권한 거부 후 재시도, 같은 세션에서 실제 VAD 재준비, 합성 장치 mute, 권한 대기 중 관람 종료와 늦은 입력 해제도 확인했다.
+입력 중단 상태에서 Core 오류·합성 탭 숨김이 발생하면 전체 관람을 종료한다. 콘솔 오류·미처리 Promise 거부는 없었다.
+자동 재생 우회 플래그는 쓰지 않았고, 실제 권한 창·Core/Gemini·TTS 청취·물리 장치 분리·모바일 검증은 아니다.
+제출한 응답과 큐의 보존·다음 질문은 위 CoreAudioSocket/VisitSession 결합 테스트로 확인한다.
+로컬 기록은 `.runtime/input-recovery/{results.json,input-stopped.png}`, 검사 스크립트는 `.runtime/check-input-recovery.mjs`에 둔다.
 
 실시간 검사에서는 상한 1회 뒤에 붙인 짧은 녹음이 4.480초 WAV로 생성됐다.
 파일 평가의 같은 원본에서 나온 상한 횟수와 실시간 횟수는 달랐고, 그 차이의 원인은 분리 측정하지 않았다.

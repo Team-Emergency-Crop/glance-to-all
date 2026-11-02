@@ -45,6 +45,7 @@ export class MicrophoneSession {
   private attempt: Attempt | null = null;
   private state: MicrophoneState = "idle";
   private generation = 0;
+  private stopping: Promise<void> = Promise.resolve();
   private disposed = false;
 
   constructor(callbacks: MicrophoneCallbacks) {
@@ -160,16 +161,20 @@ export class MicrophoneSession {
   }
 
   async stop(message = "마이크 입력을 종료했습니다."): Promise<void> {
-    if (this.disposed || ["idle", "error", "stopping"].includes(this.state)) return;
+    if (this.state === "stopping") return this.stopping;
+    if (this.disposed || ["idle", "error"].includes(this.state)) return;
     const generation = ++this.generation;
     const attempt = this.attempt;
     this.attempt = null;
+    // 장치 중단 콜백에서 stop()이 다시 호출돼도 같은 정리 완료를 기다린다.
+    this.stopping = (attempt ? this.release(attempt) : Promise.resolve()).then(() => {
+      if (this.disposed || generation !== this.generation) return;
+      this.change("idle", `${message} 권한 요청 창이 남아 있으면 닫아도 됩니다.`);
+      this.callbacks.onLog(message);
+    });
     this.change("stopping", "마이크 입력을 정리 중입니다.");
     this.callbacks.onLevel(0);
-    if (attempt) await this.release(attempt);
-    if (this.disposed || generation !== this.generation) return;
-    this.change("idle", `${message} 권한 요청 창이 남아 있으면 닫아도 됩니다.`);
-    this.callbacks.onLog(message);
+    await this.stopping;
   }
 
   async dispose(): Promise<void> {
