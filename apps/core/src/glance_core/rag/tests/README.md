@@ -56,15 +56,37 @@ Jev는 독립 테스트에서 직접 호출한다. 조건부 라우팅·질의 �
 [Jev native API](https://docs.typesafe.ai/introduction/quickstart),
 [Qdrant v1.19 Query API](https://api.qdrant.tech/v-1-19-x/api-reference/search/query-points).
 
-## 2026-11-02 실행 확인
+## 2026-11-03 실행 확인
+
+Docker Compose로 실행한 Qdrant의 `glance_text_v1`과 `apps/core/.env` 설정으로 확인했다.
+RAG 테스트는 실제 연결 3개를 포함한 63개, Core 테스트는 109개가 모두 통과했다.
+두 실행 모두 실패·오류·skip은 없었다.
+
+```bash
+RAG_RUN_LIVE_TESTS=1 RAG_SMOKE_QDRANT_URL=http://localhost:6333 \
+  uv run --project apps/core --locked --env-file apps/core/.env \
+  python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
+
+uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -v
+```
 
 | 확인 항목 | 실제 실행 결과 |
 | --- | --- |
+| RAG 단위·파서 테스트 | 60개 통과. 설정·검색·프롬프트·이벤트·취소 및 smoke 도구의 파서를 확인 |
 | OpenAI 질의 임베딩 → Qdrant 검색 | 통과. `760_27001`에 연결된 본문 포함 근거 3개 반환 |
 | Jev `jev-1.14.0` | 통과. 한 요청에서 두 Choice 판단의 형식 확인 |
-| OpenAI `gpt-6-luna` → 답변 스트림 | 실패. HTTP 403, `model_not_found` |
+| OpenAI `gpt-6-luna` → 답변 스트림 | 통과. `SourcesFound`·`TextDelta`, 비어 있지 않은 답변과 `response.completed` 정상 완료 확인 |
+| Core 테스트 | 109개 통과. 문맥·이력·RAG 이벤트 소비·음성 처리·WebSocket·취소 동작 확인 |
 
-접근 설정 조정 후 생성 테스트만 다시 실행했으나 동일한 403이 반환되었다.
-실행 프로세스가 현재 `apps/core/.env`의 LLM 키와 모델명을 사용하는 것은 확인했다.
-따라서 답변 스트림·완성 답변의 실제 반환은 아직 확인되지 않았으며, 다른 모델로 자동 대체하지 않았다.
-이 실행은 임베딩 키가 비어 있어 명시적인 재사용 옵션으로 LLM용 OpenAI 키를 임베딩에도 사용했다.
+이번 실행에서 실제 생성된 답변은 다음과 같다.
+
+> 굽다리의 형태가 곡선적이어서 가야 지역에서 만든 것으로 추정합니다. 다만 정확한 출토지는 알 수 없어, 제작지가 확정된 것은 아닙니다.
+
+이전 실행의 HTTP 403 `model_not_found`는 이번에는 재현되지 않았다. 모델 대체 없이 설정된
+`gpt-6-luna`로 완료했으며, 임베딩과 생성에는 각각 설정된 `RAG_EMBEDDING_API_KEY`,
+`RAG_LLM_API_KEY`를 사용했다. LLM 키를 임베딩 키의 대체값으로 사용하지 않았다.
+Core 테스트에서는 Starlette의 `httpx` 사용에 대한 `StarletteDeprecationWarning`이 출력됐지만
+테스트 실패는 없었다.
+
+이 결과는 대역 기반 동작 검증과 실제 공급자 연결 확인이다. 조건부 Routing·Rewriting을
+포함한 실제 대화 시나리오, 검색·답변 품질, Web·Voice까지 연결한 전체 E2E는 검증하지 않았다.
