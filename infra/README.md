@@ -120,4 +120,55 @@ Actions의 CD 수동 실행은 `check_only=true`가 기본이며 SSH 접속과 D
 접속 검사 성공은 Docker/GPU/HTTPS 또는 실제 배포 완료를 의미하지 않습니다.
 문제가 생기면 서버에서 이전 성공 SHA를 checkout하고 같은 배포 명령을 실행합니다.
 
-Vision은 현재 모델 미연결 scaffold입니다. GPU 컨테이너 접근과 실제 모델 추론은 별도 검증합니다.
+## 학습 계정의 모델을 배포에서 사용
+
+같은 Linux 서버의 `gta_training`이 모델을 게시하고 `gta_deploy`가 읽습니다.
+관리자 권한 없이 ACL로 공유하며, 학습 계정 홈에는 탐색(`x`)만 허용합니다.
+학습 원본인 `~/data`는 배포 계정의 접근을 명시적으로 차단합니다.
+서버에는 Python 3와 `setfacl`이 필요합니다.
+
+학습 계정에서 실행합니다. 최초에는 저장소의 `infra/publish-vision-models.py`를
+`~/bin/publish-vision-models.py`에 복사해 둡니다.
+
+```bash
+python3 ~/bin/publish-vision-models.py
+```
+
+기본 입력은 다음 두 폴더입니다. 다른 export를 게시할 때는 두 경로를 순서대로 인자로 넘깁니다.
+폴더 이름과 모델 파일 이름은 앱 YAML이 가리키는 경로와 일치해야 합니다.
+
+- `~/data/s2/models/v1_sample480_yolo26n/`: `artifact_det.onnx`, `manifest.json`
+- `~/data/vision-db/models/dinov2_vits14_cls_api-site/`: `embed.onnx`, `gallery.npy`, `gallery.json`, `manifest.json`
+
+원본은 보존합니다. 두 모델과 manifest·gallery를 `~/shared/vision-models/releases/<version>/`에
+복사하고 SHA256과 gallery 행 수를 검사한 뒤 `current` 심볼릭 링크를 원자적으로 교체합니다.
+배포 계정은 게시본만 읽을 수 있고 쓰기는 학습 계정만 할 수 있습니다.
+이전 게시본은 유지하므로 실행 중인 컨테이너가 새 파일과 이전 파일을 섞어 읽지 않습니다.
+gallery JSON은 manifest에 해시가 없어 행 수만 검사하며, 실제 gallery 배열 규격은 배포 전 앱 로딩으로 검사합니다.
+
+배포 계정의 저장소 루트 `.env`에 설정합니다. GID는 게시 스크립트 출력 또는
+`ssh gta_training id -g`로 확인하며, 현재 서버에서는 `1028`입니다.
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.models.yaml
+VISION_MODELS_HOST_PATH=/home/gta_training/shared/vision-models/current
+VISION_MODELS_GID=1028
+```
+
+추가 Compose 설정은 모델을 `/app/data/artifacts/vision`에 읽기 전용으로 연결하고,
+컨테이너 사용자(`10001:10001`)에 학습 계정의 숫자 GID를 보조 그룹으로 추가합니다.
+기존 YAML의 `../../data/artifacts/vision/...` 경로를 그대로 사용하므로 앱 config 변경은 필요 없습니다.
+로컬과 CI의 모델 없는 실행은 기본 Compose만 사용합니다.
+
+게시 후 배포 계정에서 기존 `bash infra/deploy.sh`를 실행하거나 CD를 실행합니다.
+코드 변경 없이 모델만 게시한 경우도 배포 명령을 실행해야 합니다. 자동으로 학습 결과를 활성화하지 않습니다.
+배포는 `current`를 실제 릴리스 경로로 한 번 해석해 고정하고, 별도 컨테이너에서 모델을 로드해
+검증한 뒤 서비스를 갱신합니다. 릴리스 경로가 바뀌면 Vision이 재생성되고, 같은 릴리스는 불필요하게 재시작하지 않습니다.
+추가 Compose healthcheck는 전송 생존 대신 `glance.v1.VisionService`의 모델 로딩 완료를 확인합니다.
+성공한 릴리스 경로는 `.runtime/last-successful-vision-models`에 기록합니다.
+
+롤백은 배포 계정 `.env`의 `VISION_MODELS_HOST_PATH`를 이전 `releases/<version>` 절대 경로로
+설정한 뒤 같은 배포 명령을 실행합니다. 현재 사용 중이거나 롤백할 릴리스는 삭제하지 않습니다.
+
+Core의 `/api/vision/status`와 `/api/ready`는 아직 scaffold 상태를 고정 반환합니다.
+이 배포의 모델 준비 여부는 Vision gRPC health로 판정합니다. GPU 접근·인식 정확도 검증은 별도입니다.
