@@ -1,5 +1,7 @@
 import asyncio
 import json
+import logging
+import os
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -20,12 +22,15 @@ from glance_core.api.events import (
     build_server_event,
     client_event_adapter,
 )
+from glance_core.clients.fake_vision import FakeVision
 from glance_core.clients.vision import VisionClient
 from glance_core.config import Settings
 from glance_core.orchestration.rag_port import FakeRag
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.voice_turn import run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
+
+logger = logging.getLogger("glance_core")
 
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
@@ -34,7 +39,11 @@ MAX_EVENT_BYTES = 4096
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = Settings()
-    app.state.vision = VisionClient(settings.vision_address, settings.vision_timeout)
+    if os.environ.get("VISION_FAKE") == "1":
+        logger.warning("FAKE VISION 사용 중(개발용)")
+        app.state.vision = FakeVision()
+    else:
+        app.state.vision = VisionClient(settings.vision_address, settings.vision_timeout)
     app.state.sessions = SessionStore()
     app.state.rag = FakeRag()  # 실제 RAG가 연결되기 전까지 가짜를 쓴다.
     # 키가 없거나 설정이 잘못돼도 Core는 뜨고, 음성 응답만 VOICE_NOT_CONFIGURED로 거절한다.
