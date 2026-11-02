@@ -13,6 +13,7 @@ import { createMockClips, runMockScenario } from "./playback/mock";
 import type { MockClip, MockScenario } from "./playback/mock";
 import { setupFileVadLab } from "./file-vad-lab";
 import { CoreAudioSocket } from "./playback/core-socket";
+import { VisitSession } from "./visit-session";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const startButton = element<HTMLButtonElement>("mic-start");
@@ -28,6 +29,8 @@ let generation = 0;
 let segmentCount = 0;
 let misfireCount = 0;
 let disposed = false;
+let visit: VisitSession | null = null;
+let microphoneState: MicrophoneState = "idle";
 const stateLabels: Record<MicrophoneState, string> = {
   idle: "미연결", starting: "권한 확인·연결 중", running: "입력 중", stopping: "정리 중", error: "시작 실패",
 };
@@ -124,15 +127,26 @@ receiver = new AudioReceiver(playback, {
 
 const coreConnect = element<HTMLButtonElement>("core-connect");
 const coreDisconnect = element<HTMLButtonElement>("core-disconnect");
+const inputRetry = element<HTMLButtonElement>("input-retry");
+function renderStartControls() {
+  const visiting = visit?.active ?? false;
+  coreConnect.disabled = visiting || !["idle", "error"].includes(microphoneState);
+  coreDisconnect.disabled = !visiting || visit?.state === "stopping";
+  inputRetry.hidden = !["input-stopping", "input-error", "recovering"].includes(visit?.state ?? "");
+  inputRetry.disabled = visit?.state !== "input-error";
+  startButton.disabled = visiting || !["idle", "error"].includes(microphoneState);
+  stopButton.disabled = visiting || !["starting", "running"].includes(microphoneState);
+}
+
 const core = new CoreAudioSocket(receiver, {
   onState(state, message, sessionId) {
     const labels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
     element("core-state").textContent = labels[state];
     element("core-session").textContent = sessionId ?? "없음";
     element("core-message").textContent = message;
-    coreConnect.disabled = state === "connecting" || state === "ready";
-    coreDisconnect.disabled = state !== "connecting" && state !== "ready";
-    if (state === "idle" || state === "error") stop("Core 연결을 종료해 마이크 입력도 중단했습니다.");
+    const visiting = visit?.active;
+    visit?.observeCoreState(state, message);
+    if (!visiting && (state === "idle" || state === "error")) stop("Core 연결을 종료해 마이크 입력도 중단했습니다.");
     log(`Core · ${labels[state]} · ${message}`);
   },
   onTranscript(text) {
@@ -154,7 +168,7 @@ function stopOutput() {
 
 function startMock() {
   if (disposed || document.visibilityState !== "visible" || !receiver) return;
-  core.disconnect();
+  visit?.stop("모의 수신을 시작해 관람 연결을 종료했습니다.");
   fileVadLab.pause();
   stopOutput();
   previewPlayer.pause();
@@ -222,6 +236,7 @@ const vad = new VadSession({
   onState(state, message) {
     element("vad-status").textContent = vadLabels[state];
     element("vad-message").textContent = message;
+    visit?.observeVadState(state, message);
     log(`VAD · ${vadLabels[state]} · ${message}`);
   },
   onProbability(probability) {
@@ -258,22 +273,24 @@ const vad = new VadSession({
   onError(message) {
     // 추론 오류에서는 마이크 입력도 정리. 발화 상한은 VAD 내부에서 폐기 후 계속 감지한다.
     log(`VAD 오류 · ${message}`);
-    void microphone.stop("VAD를 계속 실행할 수 없어 마이크 입력을 종료했습니다.");
+    if (!visit?.active) void microphone.stop("VAD를 계속 실행할 수 없어 마이크 입력을 종료했습니다.");
   },
   onLog: log,
 });
 
 const microphone = new MicrophoneSession({
   onChange(state, message, info) {
-    if (state === "stopping" || state === "idle" || state === "error") {
+    microphoneState = state;
+    const visiting = visit?.active;
+    visit?.observeMicrophoneState(state, message);
+    if (!visiting && (state === "stopping" || state === "idle" || state === "error")) {
       generation++;
       core.discardSpeech();
       void vad.stop();
     }
     element("mic-status").textContent = stateLabels[state];
     element("mic-message").textContent = message;
-    startButton.disabled = state !== "idle" && state !== "error";
-    stopButton.disabled = state !== "starting" && state !== "running";
+    renderStartControls();
     element("mic-device").textContent = info?.label ?? "확인 전";
     element("mic-sample-rate").textContent = info ? (info.sampleRate === undefined ? "미확인" : `${info.sampleRate} Hz`) : "확인 전";
     element("mic-channel-count").textContent = info ? (info.channelCount === undefined ? "미확인" : `${info.channelCount}`) : "확인 전";
@@ -285,16 +302,31 @@ const microphone = new MicrophoneSession({
   onLog: log,
 });
 
-async function start() {
+visit = new VisitSession(core, microphone, vad, (state, message) => {
+  if (disposed) return;
+  const labels = {
+    idle: "시작 전", starting: "준비 중", ready: "음성 입력 준비 완료", stopping: "정리 중", error: "관람 준비·연결 오류",
+    "input-stopping": "관람 유지 · 입력 정리 중", "input-error": "관람 유지 · 입력 중단", recovering: "관람 유지 · 입력 복구 중",
+  };
+  element("visit-state").textContent = labels[state];
+  element("visit-message").textContent = message;
+  renderStartControls();
+  log(`관람 · ${labels[state]} · ${message}`);
+});
+
+function resetCapture() {
   clearPreview();
-  const currentGeneration = ++generation;
   segmentCount = 0;
   misfireCount = 0;
   element("segment-count").textContent = "0";
   element("misfire-count").textContent = "0";
   element("segment-samples").textContent = "수집 전";
   element("segment-duration").textContent = "수집 전";
+}
 
+async function start() {
+  resetCapture();
+  const currentGeneration = ++generation;
   // 입력이 준비된 뒤 같은 stream/context를 VAD에 전달
   await microphone.start();
   if (disposed || currentGeneration !== generation) return;
@@ -311,7 +343,7 @@ function stop(message?: string) {
 }
 
 const fileVadLab = setupFileVadLab(() => {
-  core.disconnect();
+  visit?.stop("녹음 파일을 비교하기 위해 관람 연결을 종료했습니다.");
   stopOutput();
   previewPlayer.pause();
   stop("녹음 파일을 비교하기 위해 마이크 입력을 종료했습니다.");
@@ -320,16 +352,19 @@ const fileVadLab = setupFileVadLab(() => {
 const listeners = new AbortController();
 const options = { signal: listeners.signal };
 coreConnect.addEventListener("click", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || visit?.active || !["idle", "error"].includes(microphoneState)) return;
   stopOutput();
   fileVadLab.pause();
   previewPlayer.pause();
-  stop("Core 연결 후 마이크 시작을 눌러 질문하세요.");
+  resetCapture();
   element("core-transcript").textContent = "아직 질문하지 않았습니다.";
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  core.connect(`${protocol}//${location.host}/ws/session`);
+  visit?.start(`${protocol}//${location.host}/ws/session`);
 }, options);
-coreDisconnect.addEventListener("click", () => core.disconnect(), options);
+coreDisconnect.addEventListener("click", () => visit?.stop(), options);
+inputRetry.addEventListener("click", () => {
+  if (document.visibilityState === "visible") visit?.retryInput();
+}, options);
 receiverStart.addEventListener("click", startMock, options);
 receiverStop.addEventListener("click", stopOutput, options);
 receiverFiles.addEventListener("change", () => {
@@ -351,7 +386,7 @@ playbackFiles.addEventListener("change", () => {
   const files = Array.from(playbackFiles.files ?? []);
   playbackFiles.value = ""; // 같은 파일도 다시 선택할 수 있게 한다.
   if (!files.length) return;
-  core.disconnect();
+  visit?.stop("로컬 WAV 재생으로 전환해 관람 연결을 종료했습니다.");
   stopOutput();
   files.sort((left, right) => left.name.localeCompare(right.name, "ko-KR", { numeric: true }));
   try {
@@ -376,7 +411,7 @@ previewPlayer.addEventListener("play", () => {
     return;
   }
   // 자기 녹음 확인용 정책. 실제 답변 재생의 끼어들기 정책과는 별개입니다.
-  core.disconnect();
+  visit?.stop("녹음 다시 듣기로 전환해 관람 연결을 종료했습니다.");
   stopOutput();
   fileVadLab.pause();
   stop("자기 녹음을 다시 듣기 위해 마이크 입력을 종료했습니다.");
@@ -393,12 +428,12 @@ previewClear.addEventListener("click", () => {
   log("마지막 녹음 삭제");
 }, options);
 startButton.addEventListener("click", () => {
-  if (document.visibilityState === "visible") { fileVadLab.pause(); void start(); }
+  if (document.visibilityState === "visible" && !visit?.active) { fileVadLab.pause(); void start(); }
 }, options);
 stopButton.addEventListener("click", () => stop(), options);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
-    core.disconnect();
+    visit?.stop("탭이 숨겨져 관람을 종료했습니다. 돌아온 뒤 관람 시작을 다시 누르세요.");
     fileVadLab.pause();
     stopOutput();
     previewPlayer.pause();
@@ -406,13 +441,13 @@ document.addEventListener("visibilitychange", () => {
   }
 }, options);
 window.addEventListener("pagehide", () => {
-  core.disconnect();
+  visit?.stop("페이지를 벗어나 관람을 종료했습니다.");
   fileVadLab.pause();
   stopOutput();
   clearPreview();
   stop("페이지를 벗어나 마이크 입력을 종료했습니다.");
 }, options);
-startButton.disabled = false;
+renderStartControls();
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
@@ -421,6 +456,7 @@ if (import.meta.hot) {
     listeners.abort();
     mockController?.abort();
     mockController = null;
+    visit?.stop();
     core.dispose();
     receiver?.dispose();
     playback.dispose();

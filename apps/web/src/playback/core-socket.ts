@@ -207,7 +207,7 @@ export class CoreAudioSocket {
       this.timer = null;
       this.sessionId = event.session_id;
       this.receiver.connect(this.sessionId);
-      this.callbacks.onState("ready", "Core 연결 완료. 마이크를 시작하면 질문을 전송합니다.", this.sessionId);
+      this.callbacks.onState("ready", "Core 세션 연결 완료.", this.sessionId);
       return;
     }
     if (event.type === "pong") return;
