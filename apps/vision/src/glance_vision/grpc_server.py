@@ -10,33 +10,49 @@ from glance_vision.pipeline import VisionPipeline
 
 
 class VisionService(vision_pb2_grpc.VisionServiceServicer):
-    def __init__(self) -> None:
-        self.pipeline = VisionPipeline()
+    def __init__(self, pipeline: VisionPipeline) -> None:
+        self.pipeline = pipeline
 
     async def RecognizeFrame(self, request, context):
         if not request.metadata.session_id or not request.metadata.request_id:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "session_id/request_id가 필요합니다.")
         if request.mime_type != "image/jpeg" or not request.image:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "비어 있지 않은 JPEG가 필요합니다.")
+        if not self.pipeline.ready:
+            await context.abort(grpc.StatusCode.UNIMPLEMENTED, "Vision 모델을 불러오지 못해 인식할 수 없습니다.")
         try:
-            return await self.pipeline.recognize(request.image)
-        except NotImplementedError as error:
-            await context.abort(grpc.StatusCode.UNIMPLEMENTED, str(error))
+            # 추론(약 0.2초)은 CPU 작업이라 이벤트 루프를 막지 않도록 스레드에서 돌린다.
+            return await asyncio.to_thread(self.pipeline.recognize, request)
+        except ValueError as error:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+
+
+def load_pipeline() -> VisionPipeline:
+    """모델이 없으면 인식 없이 뜬다(CI·모델 미배포 환경). 서비스 health는 NOT_SERVING으로 둔다."""
+    pipeline = VisionPipeline()
+    try:
+        pipeline.load()
+        logging.info("Vision models loaded: %s", pipeline.model_version)
+    except (FileNotFoundError, ValueError) as error:
+        logging.warning("Vision models not loaded, recognition disabled: %s", error)
+    return pipeline
 
 
 async def serve() -> None:
     server = grpc.aio.server(options=[("grpc.max_receive_message_length", 5 * 1024 * 1024)])
-    vision_pb2_grpc.add_VisionServiceServicer_to_server(VisionService(), server)
+    pipeline = load_pipeline()
+    vision_pb2_grpc.add_VisionServiceServicer_to_server(VisionService(pipeline), server)
     health_service = health.aio.HealthServicer()
     health_pb2_grpc.add_HealthServicer_to_server(health_service, server)
-    # Empty service reports transport liveness. Business readiness remains NOT_SERVING.
+    # 빈 서비스 이름은 transport 생존, VisionService는 모델을 불러왔을 때만 SERVING이다.
     await health_service.set("", health_pb2.HealthCheckResponse.SERVING)
-    await health_service.set("glance.v1.VisionService", health_pb2.HealthCheckResponse.NOT_SERVING)
+    await health_service.set("glance.v1.VisionService", health_pb2.HealthCheckResponse.SERVING if pipeline.ready
+                             else health_pb2.HealthCheckResponse.NOT_SERVING)
     address = f"{os.getenv('VISION_HOST', '127.0.0.1')}:{os.getenv('VISION_PORT', '50051')}"
     if server.add_insecure_port(address) == 0:
         raise RuntimeError(f"Vision 포트를 열 수 없습니다: {address}")
     await server.start()
-    logging.info("Vision gRPC scaffold listening on %s (recognition not implemented)", address)
+    logging.info("Vision gRPC listening on %s (recognition %s)", address, "ready" if pipeline.ready else "disabled")
     try:
         await server.wait_for_termination()
     finally:

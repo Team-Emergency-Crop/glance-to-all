@@ -50,6 +50,13 @@ type DetectionResult = {
   outcome: "TARGET" | "NO_ARTWORK";
   // S5: 타깃 크롭과 작품 DB의 작품별 최고 유사도 상위 목록. 타깃이 없거나 임베딩 모델이 없으면 null.
   matches: Array<{ artwork_key: string; score: number }> | null;
+  // S6: Vision이 Core로 보낼 판정. 임베딩 모델이 없으면 null.
+  decision: {
+    outcome: "RECOGNIZED" | "UNCERTAIN" | "UNKNOWN" | "NO_ARTWORK";
+    reason: string;
+    margin: number | null;
+    selected: { artwork_key: string; artwork_id: string; title: string | null } | null;
+  } | null;
   embedding_model: string | null;
   detect_ms: number;
   embed_ms: number | null;
@@ -559,8 +566,12 @@ async function detectCapture(blob: Blob, source: HTMLCanvasElement, scale: numbe
     const search = result.matches
       ? ` · S5 ${result.matches.slice(0, 3).map((m) => `${m.artwork_key} ${m.score.toFixed(2)}`).join(", ")}`
       : "";
-    setText("detect-status", `S2 검출 ${result.detections.length}개 · ${summary}${search} · Mac 처리 ${result.elapsed_ms.toFixed(0)} ms · ${result.model}`);
-    log(`S2 ${result.detections.length}개 · ${summary}${search} · ${result.elapsed_ms.toFixed(0)} ms`);
+    const decision = result.decision;
+    const verdict = decision
+      ? ` · S6 ${decision.outcome}${decision.selected ? ` ${decision.selected.artwork_id} ${decision.selected.title ?? ""}` : ` (${decision.reason})`}`
+      : "";
+    setText("detect-status", `S2 검출 ${result.detections.length}개 · ${summary}${search}${verdict} · Mac 처리 ${result.elapsed_ms.toFixed(0)} ms · ${result.model}`);
+    log(`S2 ${result.detections.length}개 · ${summary}${search}${verdict} · ${result.elapsed_ms.toFixed(0)} ms`);
     return result;
   } catch (error) {
     setText("detect-status", `S2·S3 실패: ${errorText(error)} (서버 실행과 adb reverse tcp:8765 tcp:8765 확인)`);

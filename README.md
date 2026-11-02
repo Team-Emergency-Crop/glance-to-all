@@ -68,7 +68,7 @@ docker compose exec -T -e SMOKE_BASE_URL=http://web -e SMOKE_CHECK_WEB=1 core py
 ```
 
 Web HTML·VAD 자산과 실제 HTTP/WebSocket/gRPC 연결을 확인합니다.
-인식 요청은 모델 미연결을 나타내는 HTTP 501 / gRPC UNIMPLEMENTED가 정상입니다.
+Vision 모델 파일(`data/artifacts/vision`, Git 제외)이 없는 환경에서는 인식 요청이 HTTP 501 / gRPC UNIMPLEMENTED로 응답하는 것이 정상입니다.
 `/api/health`는 Core 생존 확인, `/api/vision/status`는 gRPC 전송 확인입니다.
 `/api/ready`는 AI 기능 미연결로 503을 반환합니다. Compose는 생존/전송 health만 검사합니다.
 

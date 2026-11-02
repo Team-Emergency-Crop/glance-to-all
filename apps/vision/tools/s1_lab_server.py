@@ -3,7 +3,7 @@
 웹 S1 실험실(/s1-lab.html)이 보낸 프레임에 QualityGate를 그대로 적용하고, 영상 기반 판정 결과를 돌려준다.
 /detect는 정지 캡처의 전송 이미지에 S2 검출기(ArtifactDetector)와 S3 타깃 선택(select_target)을 돌려
 박스·점수·선택된 타깃의 크롭 영역을 돌려준다. 타깃이 없으면 이후 단계(S5·S6) 없이 NO_ARTWORK가 된다.
-타깃이 있으면 크롭을 S5 임베딩으로 작품 DB와 비교해 유사도 상위 작품(matches)을 붙인다(판정 기준은 S6).
+타깃이 있으면 크롭을 S5 임베딩으로 작품 DB와 비교해 유사도 상위 작품(matches)과 S6 판정(decision)을 붙인다.
 검출 모델(config/s2_detection.yaml의 model)이 없으면 /detect만 꺼지고, 임베딩 모델이 없으면 matches만 빠진다.
 Core·gRPC·계약과 무관한 확인 도구이며 127.0.0.1에만 열린다. 프레임은 저장하지 않는다.
 
@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from glance_vision.decision import decide, load_catalog, load_decision_config
 from glance_vision.detection import ArtifactDetector, load_detection_config
 from glance_vision.embedding import ArtworkEmbedder, load_embedding_config
 from glance_vision.quality import QualityGate, load_quality_config
@@ -32,11 +33,14 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s1_quality.yaml"
 DETECTION_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s2_detection.yaml"
 TARGETING_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s3_targeting.yaml"
 EMBEDDING_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s5_embedding.yaml"
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_SESSIONS = 8
 
 config = load_quality_config(CONFIG_PATH)
 targeting_config = load_targeting_config(TARGETING_CONFIG_PATH)
+decision_config = load_decision_config(CONFIG_DIR / "s6_decision.yaml")
+catalog = load_catalog(CONFIG_DIR / "artworks.yaml")
 try:
     detector: ArtifactDetector | None = ArtifactDetector(load_detection_config(DETECTION_CONFIG_PATH))
     detector_error = ""
@@ -79,7 +83,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         detection = ({"model": detector.name, "conf": detector.conf, "nms_iou": detector.nms_iou,
                       "targeting": vars(targeting_config)} if detector else {"error": detector_error})
-        embedding = {"model": embedder.name, "artworks": len(embedder.artwork_keys)} if embedder else {"error": embedder_error}
+        embedding = ({"model": embedder.name, "artworks": len(embedder.artwork_keys), "decision": vars(decision_config)}
+                     if embedder else {"error": embedder_error})
         self._send(200, {"status": "ok", "config": {"image": vars(config.image), "image_min_response": config.image_min_response},
                          "detection": detection, "embedding": embedding})
 
@@ -135,6 +140,7 @@ class Handler(BaseHTTPRequestHandler):
                 embed_started = time.perf_counter()
                 matches = embedder.search(crop_square(image, result.crop_box, targeting_config.pad_value))
                 embed_ms = (time.perf_counter() - embed_started) * 1000
+            decision = decide(matches, catalog, decision_config) if embedder is not None else None
             elapsed_ms = (time.perf_counter() - started) * 1000
         except ValueError as error:
             return self._send(400, {"error": str(error)})
@@ -151,6 +157,7 @@ class Handler(BaseHTTPRequestHandler):
             "crop_box": result.crop_box,
             "outcome": "TARGET" if target else "NO_ARTWORK",
             "matches": None if matches is None else [m.as_dict() for m in matches],
+            "decision": None if decision is None else decision.as_dict(),
             "embedding_model": embedder.name if embedder else None,
             "detect_ms": round(detect_ms, 1),
             "embed_ms": None if embed_ms is None else round(embed_ms, 1),
