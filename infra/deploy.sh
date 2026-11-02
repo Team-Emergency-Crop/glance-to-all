@@ -10,6 +10,19 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+# The training operator only changes ~/deploy-models/vision/{detection,embedding}.
+# A restricted local SSH key runs the snapshot as the source owner, following links
+# without granting gta_deploy access to all training data.
+if [[ -n "${VISION_MODELS_PUBLISH_TARGET:-}" && "${VISION_MODELS_SKIP_SYNC:-0}" != 1 ]]; then
+  VISION_MODELS_HOST_PATH=$(python3 "$INFRA_DIR/sync-vision-models.py" \
+    --repo "$PWD" \
+    --target "$VISION_MODELS_PUBLISH_TARGET" \
+    --port "${VISION_MODELS_PUBLISH_PORT:-22}" \
+    --identity "${VISION_MODELS_PUBLISH_KEY:?Set the restricted model publishing key}" \
+    --known-hosts "${VISION_MODELS_PUBLISH_KNOWN_HOSTS:?Set trusted publishing host keys}")
+  export VISION_MODELS_HOST_PATH
+fi
+
 # Resolve current once so a concurrent publish cannot change this deployment's pair.
 models_source=$(docker compose config --format json | python3 -c '
 import json, sys
