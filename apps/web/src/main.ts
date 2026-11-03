@@ -7,6 +7,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <nav class="actions lab-links" aria-label="실험실 이동">
     <a class="button-link" href="/audio_lab">오디오 실험실</a>
     <a class="button-link" href="/vision_lab">Vision · 카메라 실험실</a>
+    <a class="button-link" href="/visit_lab">카메라 · Core 통합</a>
     <!-- RAG 실험실 이동 링크 -->
     <a class="button-link" href="/rag_lab">RAG 실험실</a>
   </nav>
