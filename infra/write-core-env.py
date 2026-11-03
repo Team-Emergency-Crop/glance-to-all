@@ -8,7 +8,7 @@ import tempfile
 
 
 def write_core_env(path: Path) -> None:
-    keys = os.environ.get("GEMINI_API_KEYS", "")
+    keys = ",".join(key.strip() for key in os.environ.get("GEMINI_API_KEYS", "").split(","))
     if not re.fullmatch(r"[A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*", keys):
         raise ValueError("GEMINI_API_KEYS must contain comma-separated keys without spaces or quotes")
 

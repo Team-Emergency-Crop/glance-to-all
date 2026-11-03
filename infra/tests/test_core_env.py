@@ -52,13 +52,18 @@ class CoreEnvTests(unittest.TestCase):
     def test_invalid_keys_leave_existing_file_untouched(self):
         original = b"GEMINI_API_KEYS=existing\nOTHER=keep\n"
         self.path.write_bytes(original)
-        for keys in ("", "key1, key2", "key1,", '"key1,key2"', "key1\nOTHER=injected", "$(echo bad)"):
+        for keys in ("", "key1,", '"key1,key2"', "key1\nOTHER=injected", "$(echo bad)"):
             with self.subTest(keys=keys):
                 result = self.write(keys)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.path.read_bytes(), original)
                 if keys:
                     self.assertNotIn(keys, result.stdout + result.stderr)
+
+    def test_normalizes_pasted_whitespace(self):
+        result = self.write(" \r\n test-key_1,\t test-key_2\r\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.path.read_text(), f"GEMINI_API_KEYS={KEYS}\n")
 
 
 class WorkflowTransportTests(unittest.TestCase):
@@ -120,11 +125,16 @@ class WorkflowTransportTests(unittest.TestCase):
         self.assertFalse((self.root / "source.bundle").exists())
 
     def test_missing_or_invalid_secret_stops_before_ssh(self):
-        for keys in ("", "key1, key2", "key1\nOTHER=injected"):
+        for keys in ("", '"key1,key2"', "key1\nOTHER=injected"):
             with self.subTest(keys=keys):
                 result = self.run_step(keys=keys)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse((self.root / "commands").exists())
+
+    def test_normalizes_pasted_whitespace_before_transmitting(self):
+        result = self.run_step(keys=" \r\n test-key_1,\t test-key_2\r\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.remote / "received-keys").read_text(), KEYS)
 
 
 if __name__ == "__main__":
