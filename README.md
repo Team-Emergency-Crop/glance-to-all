@@ -39,6 +39,11 @@ Web 정적 빌드+Caddy, Core, Vision을 실행합니다. 최초 빌드는 이�
 - Web: http://localhost:8080
 - 음성 실험실: http://localhost:8080/audio_lab
 - Vision·카메라 실험실: http://localhost:8080/vision_lab
+<!-- RAG 실험실 안내 시작 -->
+- RAG 실험실: http://localhost:8080/rag_lab — 작품 자료·검색·프롬프트·답변 확인.
+  Qdrant는 기본 서비스에 포함되어 일반 `docker compose up -d --wait`로 함께 실행됩니다.
+  API 설정·기록 다운로드·개발 실행은 [RAG 실험실 안내](apps/core/src/glance_core/rag/lab/README.md)를 참고하세요.
+<!-- RAG 실험실 안내 끝 -->
 - Core HTTP·WebSocket은 Web의 `/api`·`/ws`로 접근하며 Core·Vision 포트는 외부에 공개하지 않습니다.
 
 로그 확인과 종료:

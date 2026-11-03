@@ -90,3 +90,36 @@ Core 테스트에서는 Starlette의 `httpx` 사용에 대한 `StarletteDeprecat
 
 이 결과는 대역 기반 동작 검증과 실제 공급자 연결 확인이다. 조건부 Routing·Rewriting을
 포함한 실제 대화 시나리오, 검색·답변 품질, Web·Voice까지 연결한 전체 E2E는 검증하지 않았다.
+
+## RAG 실험실 구현 후 검증 — 2026-11-03
+
+`test_adapters.py`, `test_trace.py`, `test_lab.py`는 새 실제 어댑터의 요청·응답과
+실행 관찰, 랩 API·history·만료·상한·취소를 외부 API 없이 검사한다.
+RAG 디렉토리 전체 100개 중 96개가 통과하고, 명시적 실행이 필요한 실제 연결 4개는 skip됐다.
+기존 `apps/core/tests` 전체는 이번 구현 검증에서 실행하지 않았다.
+
+```bash
+uv run --project apps/core --locked python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
+node apps/web/tests/rag-lab.test.mjs
+npm --prefix apps/web run build
+```
+
+Web 실험실 테스트 16개와 타입 검사·정적 빌드가 통과했다. 기본·개발 Compose의
+`--profile rag` 설정 검사도 통과했다. 브라우저에서는 실제 Core에 연결해 자동 해설·후속 질문·요약,
+입력 history·프롬프트 확인, JSONL 다운로드, 중단·작품 변경 및 390px 모바일 화면을 확인했다.
+브라우저 검증용 Core는 `VISION_FAKE=1`을 사용했으며, RAG는 실제 Qdrant·공급자 API를 호출했다.
+
+`test_lab_live.py`는 랩 API를 통해 실제 어댑터를 사용하는 별도 선택 테스트다.
+기본은 뿔잔의 세 단계이며 `RAG_LAB_ALL_SCENARIOS=1`이면 11개 작품의 33턴을 실행한다.
+다음 실행은 33턴 모두 정상 완료했고, 작품별 자료 조회·검색 범위·실제 이전 답변을 포함한
+history·생성 프롬프트·종료 이벤트를 확인했다. Qdrant는 조회만 했다.
+
+```bash
+RAG_QDRANT_URL=http://localhost:6333 RAG_RUN_LAB_LIVE_TESTS=1 RAG_LAB_ALL_SCENARIOS=1 \
+  uv run --project apps/core --locked --env-file apps/core/.env \
+  python -m unittest discover -s apps/core/src/glance_core/rag/tests -p test_lab_live.py -v
+```
+
+실행 중 일부 Jev 판단은 confidence 기준에 따라 원질의 검색으로 돌아갔다.
+이는 실제 적용 경로로 표시하며 재작성 성공으로 세지 않는다. 이 테스트는 기대 답변과의
+의미 일치나 답변 품질을 자동 채점하지 않으며, 실제 음성·카메라 E2E도 포함하지 않는다.

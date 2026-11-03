@@ -10,6 +10,7 @@ services:
       - ./apps/web/index.html:/app/apps/web/index.html:ro
       - ./apps/web/audio-lab.html:/app/apps/web/audio-lab.html:ro
       - ./apps/web/capture-lab.html:/app/apps/web/capture-lab.html:ro
+      - ./apps/web/rag-lab.html:/app/apps/web/rag-lab.html:ro
       - ./apps/web/vite.config.ts:/app/apps/web/vite.config.ts:ro
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1/').then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]

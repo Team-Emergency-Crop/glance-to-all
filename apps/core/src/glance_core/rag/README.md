@@ -3,8 +3,9 @@
 작품 문맥·질문·history를 받아 조건부 검색·질의 재작성의 필요 여부를 공통 판단자 Jev로 판단합니다.
 검색이 필요하면 Query Rewriting(Optional) → Retrieval → Reranking(Optional)을 수행하고,
 검색 여부와 관계없이 하나의 공통 LLM 생성기로 답변합니다. 설정별 실행 흐름은 구현되어 있으며,
-실제 Qdrant·Embedding·Jev·Luna·BM25·reranker 호출은 주입할 공급자 어댑터로 남아 있습니다.
-외부 SDK·Core 의존성·`main.py`는 변경하지 않았습니다. 이후 `FakeRag`를 대체하여 사용하면 될 것 같습니다.
+Qdrant·Embedding·Jev·Luna는 `adapters.py`의 비동기 HTTP 어댑터로 연결합니다.
+BM25·reranker는 후속 어댑터이며, 기존 음성 경로의 `FakeRag` 교체도 별도 통합입니다.
+[RAG 실험실](lab/README.md)은 같은 서비스를 기존 Web·Core에서 호출하고 단계별 실제 입력·결과를 표시합니다.
 
 ## Core와의 계약
 
@@ -24,7 +25,8 @@ def stream_answer(
 - `SourcesFound.sources`는 기존 `list[str]` 계약에 맞춰 출처명·제목·선택 URL·문서/청크 ID를 담습니다.
   실제 검색 근거가 있는 경우에만 텍스트보다 먼저 반환합니다. 검색 생략·근거 없음·검색 불가에는
   반환하지 않습니다. 이는 검색 근거 목록이며 문장별 인용 판정은 아닙니다.
-  현재 Core의 `text_deltas()`는 출처 이벤트를 버리므로 Web 출처 표시는 후속 통합입니다.
+  현재 Core의 `text_deltas()`는 출처 이벤트를 버리므로 음성 Web 경로의 출처 표시는 후속 통합입니다.
+  RAG 실험실은 별도 HTTP 스트림으로 출처와 실제 검색 근거를 표시합니다.
 - `InsufficientEvidence` 타입은 기존 계약과의 호환성을 위해 export를 유지하지만, 이 서비스의
   정상 응답에서는 발생시키지 않습니다. Core가 이 이벤트를 고정 안내문으로 대체하고 종료하기 때문입니다.
   근거 부족·작품 재확인·명확화도 공통 LLM이 생성한 `TextDelta`로 전달하므로 Core 수정이 필요 없습니다.
@@ -58,6 +60,9 @@ flowchart TD
 | `prompt.py` | 공통 답변 생성과 검색 질의 재작성의 두 프롬프트 문구 |
 | `llm.py` | 전체 history·검색 상태·근거 조립, 주입한 TextModel 호출과 스트림 정리 |
 | `service.py` | 검색·재작성 필요 여부 판단, 검색 결과 정리, 공통 생성·Core 이벤트 스트림 |
+| `adapters.py` | Qdrant 조회와 임베딩·Jev·생성의 비동기 HTTP 호출, 오류·스트림 정리 |
+| `trace.py` | 실행별 선택적 관찰 콜백. 실제 판단 적용·검색·프롬프트의 사본 전달 |
+| `lab/` | 실험용 HTTP API, 메모리 세션·history·취소와 시나리오 목록 |
 | `tests/` | 외부 API 없이 사용하는 대역과 서비스·검색기 단위 테스트 |
 
 `prompt.py`의 음성 출력 지침은 일반 해설을 2~4개의 짧은 문장·한국어 공백 포함
@@ -100,7 +105,7 @@ DB/API 오류는 검색 결과 없음으로 바꾸지 않고 예외로 전파합
 키와 실행 설정은 `apps/core/.env`, 공유 예시는 `apps/core/.env.example`의 RAG part에 둡니다.
 `RagSettings.from_env()`는 이미 주입된 `RAG_*` 환경변수만 읽으며 `.env`를 직접 로드하지 않습니다.
 OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자동으로 대신 읽지 않습니다.
-후속 어댑터는 각각 `settings.llm_api_key`, `embedding_api_key`, `decision_api_key` 등을 명시적으로 전달해야 합니다.
+공급자 어댑터에는 각각 `settings.llm_api_key`, `embedding_api_key`, `decision_api_key` 등을 명시적으로 전달합니다.
 임베딩과 답변에 같은 OpenAI 키를 사용할 수 있지만 설정 이름은 분리합니다. 재작성은 답변 생성용 키를 공유합니다.
 설정 객체 repr에는 비밀값이 포함되지 않습니다.
 
@@ -185,10 +190,10 @@ RAG_REWRITE_MODE=conditional
   Core Voice가 delta마다 다른 task로 읽어도 공급자의 실행 문맥은 유지됩니다.
   취소·조기 종료 시 하위 스트림과 Hybrid 자식 task를 정리합니다.
 
-## 후속 어댑터 연결
+## 어댑터 연결
 
-`interfaces.py`의 어댑터를 구현한 뒤 아래처럼 조립합니다. 변수들은 실제 공급자 구현을 준비한 뒤
-주입할 자리이며, 현재 자동으로 생성되지 않습니다.
+`interfaces.py`의 계약에 맞춰 아래처럼 조립합니다. 변수들은 주입할 어댑터 인스턴스입니다.
+실제 Dense·임베딩·Jev·생성의 조립 예시는 `lab/runtime.py`의 `_make_service()`에 있습니다.
 
 ```python
 from glance_core.rag import RagService, RagSettings
@@ -215,7 +220,8 @@ service = RagService(
 
 실제 클라이언트 생성·종료는 조립한 쪽이 소유합니다. 한 턴 종료로 공유 클라이언트를 닫지 않습니다.
 현재 `glance_text_v1`은 Dense 전용이므로 BM25 도입 시 색인 계약·적재·검증을 별도로 확장해야 합니다.
-후속 SDK 의존성은 Core의 선언과 lock을 함께 갱신합니다. 현재 skeleton은 추가 의존성이 없습니다.
+공급자 의존성은 Core의 선언과 lock을 함께 갱신합니다. 현재 실제 HTTP 어댑터는 `httpx`,
+실험 응답의 취소 정리는 `anyio`를 직접 의존성으로 사용합니다.
 
 ## 검증
 
@@ -223,7 +229,6 @@ service = RagService(
 
 ```bash
 uv run --project apps/core --locked python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
-uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -v
 ```
 
 RAG 테스트는 정책 2×3 조합의 Jev 호출 수·두 판단값 적용·판단 실패 복구·폐기 설정 거절과,
@@ -232,4 +237,5 @@ RAG 테스트는 정책 2×3 조합의 Jev 호출 수·두 판단값 적용·판
 Core의 고정 안내 콜백이 호출되지 않는 것과 오류·취소·소비자 조기 종료도 검사합니다.
 기존 CI의 `apps/core/tests` 검색에는 이 디렉터리가
 포함되지 않으므로 RAG 테스트의 CI 연결은 후속 작업입니다.
-실제 검색/한국어 답변 품질, 공급자 API, 카메라부터 음성까지의 E2E를 검증하는 테스트는 아닙니다.
+기본 대역 검사는 실제 검색·한국어 답변 품질이나 카메라부터 음성까지의 E2E를 대신하지 않습니다.
+실제 공급자 연결과 실험실 시나리오는 [테스트 안내](tests/README.md)의 명시적 옵션으로 실행합니다.
