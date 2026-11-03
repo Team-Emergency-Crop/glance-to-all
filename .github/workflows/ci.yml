@@ -67,6 +67,7 @@ jobs:
       - name: Validate Compose configuration
         run: |
           bash -n infra/deploy.sh
+          python3 -m unittest discover -s infra/tests -v
           python3 -m py_compile infra/publish-vision-models.py infra/sync-vision-models.py
           docker compose config --quiet
           docker compose -f compose.yaml -f compose.dev.yaml config --quiet
