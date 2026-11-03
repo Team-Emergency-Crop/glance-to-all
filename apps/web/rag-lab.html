@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Glance-To-All RAG 실험실</title>
+  </head>
+  <body>
+    <main id="rag-lab">
+      <nav class="lab-nav" aria-label="개발 화면 이동"><a href="/">← 개발 연결 확인</a><span>KNOWLEDGE → ANSWER</span></nav>
+      <header class="lab-header">
+        <div><p class="eyebrow">GLANCE-TO-ALL · RAG LAB</p><h1>근거에서 답변까지</h1><p class="intro">전시품을 고르고 질문하세요. 답변을 만든 판단, 검색 근거와 실제 프롬프트를 한 턴씩 살펴봅니다.</p></div>
+        <div class="connection"><span id="connection-badge" class="pill" role="status">연결 확인 중</span><button id="refresh-status" class="quiet" type="button">연결 다시 확인</button></div>
+      </header>
+
+      <section class="controls" aria-label="실험 설정">
+        <div class="field artwork-field"><label for="artwork">전시품 · 시나리오 11개</label><select id="artwork" disabled><option value="">작품 목록을 불러오는 중…</option></select></div>
+        <div class="field"><label for="preset">질문 실행 방식</label><select id="preset"><option value="conditional">조건부 · Jev 판단 + 질의 재작성</option><option value="baseline">기준 · 항상 검색 + 재작성 끔</option></select></div>
+        <button id="new-session" class="quiet" type="button" disabled>새 대화</button>
+        <p id="model-summary" class="note settings-summary">서버 설정을 확인하는 중입니다.</p>
+      </section>
+      <p id="notice" class="notice" role="status">실험실을 준비하고 있습니다.</p>
+
+      <div class="lab-columns">
+        <section class="dialogue-panel" aria-labelledby="dialogue-heading">
+          <div class="panel-heading"><div><p class="eyebrow">01 · CONVERSATION</p><h2 id="dialogue-heading">작품과 대화하기</h2></div><span id="session-label" class="muted">세션 준비 중</span></div>
+          <div class="intro-action"><p>처음 보는 작품인가요?</p><button id="generate-intro" type="button" disabled>자동 해설 생성</button><small>항상 검색 · 재작성 끔</small></div>
+          <div id="conversation-empty" class="empty-state"><span aria-hidden="true">↗</span><p>첫 해설부터 시작해 보세요.</p><small>실행한 턴을 선택하면 오른쪽에서 근거를 확인할 수 있습니다.</small></div>
+          <ol id="conversation" class="conversation" aria-label="실험 대화 기록"></ol>
+          <form id="question-form">
+            <label for="question">궁금한 점을 물어보세요</label>
+            <textarea id="question" rows="3" maxlength="2000" placeholder="예: 왜 가야에서 만들었다고 보나요?" disabled></textarea>
+            <div id="scenario-questions" class="scenario-questions" aria-label="시나리오 질문"></div>
+            <div class="composer-actions"><span id="question-length" class="muted">0 / 2,000</span><div class="actions"><button id="cancel-run" class="danger" type="button" disabled>실행 중단</button><button id="send-question" type="submit" disabled>질문 실행 →</button></div></div>
+          </form>
+          <p class="note">다음 질문에는 같은 대화의 최근 8개 메시지를 사용합니다. 작품을 바꾸거나 새 대화를 시작하면 서버의 대화 이력을 초기화합니다.</p>
+        </section>
+
+        <section class="inspect-panel" aria-labelledby="inspect-heading">
+          <div class="panel-heading"><div><p class="eyebrow">02 · INSPECT</p><h2 id="inspect-heading">이 답변은 어떻게 만들어졌나요?</h2></div><span id="run-state" class="pill">실행 전</span></div>
+          <p id="inspect-context" class="note">대화에서 확인할 턴을 선택하세요.</p>
+          <div id="stages" class="stages" aria-label="실행 단계"><span>판단</span><span>재작성</span><span>검색</span><span>생성</span></div>
+          <div class="tabs" role="tablist" aria-label="실행 상세">
+            <button id="tab-process" role="tab" aria-controls="inspect-content" aria-selected="true" data-tab="process" type="button">실행 과정</button>
+            <button id="tab-evidence" role="tab" aria-controls="inspect-content" aria-selected="false" data-tab="evidence" type="button" tabindex="-1">검색 근거</button>
+            <button id="tab-prompt" role="tab" aria-controls="inspect-content" aria-selected="false" data-tab="prompt" type="button" tabindex="-1">Augmented Prompt</button>
+            <button id="tab-history" role="tab" aria-controls="inspect-content" aria-selected="false" data-tab="history" type="button" tabindex="-1">입력 history</button>
+            <button id="tab-raw" role="tab" aria-controls="inspect-content" aria-selected="false" data-tab="raw" type="button" tabindex="-1">원본 기록</button>
+          </div>
+          <div id="inspect-content" class="inspect-content" role="tabpanel" aria-labelledby="tab-process" tabindex="0"><p class="empty-copy">실행 결과가 여기에 표시됩니다.</p></div>
+        </section>
+      </div>
+
+      <section class="documents-panel" aria-labelledby="documents-heading">
+        <div class="panel-heading"><div><p class="eyebrow">03 · KNOWLEDGE BASE</p><h2 id="documents-heading">작품에 연결된 자료</h2></div><span id="document-count" class="pill">조회 전</span></div>
+        <p class="note">이 목록은 작품 ID로 연결된 전체 자료입니다. 질문 유사도로 검색한 결과와 다르며, 실제 생성에 사용한 청크는 위의 ‘검색 근거’에서 확인하세요.</p>
+        <div id="documents"><p class="empty-copy">작품을 선택하면 연결 자료를 불러옵니다.</p></div>
+      </section>
+
+      <footer class="record-footer">
+        <div><strong>실험 기록은 이 브라우저에만 보관합니다.</strong><p id="record-summary" class="note">최근 20개 실행 · 합계 5 MiB 상한. 서버에 상세 기록을 자동 저장하지 않습니다.</p><p class="note">새로고침하거나 탭을 닫으면 사라집니다. 검증에 쓸 기록은 JSONL로 다운로드하세요.</p></div>
+        <div class="actions"><button id="download-selected" class="quiet" type="button" disabled>선택한 실행 다운로드</button><button id="download-all" class="quiet" type="button" disabled>전체 기록 다운로드</button></div>
+      </footer>
+    </main>
+    <script type="module" src="/src/rag-lab.ts"></script>
+  </body>
+</html>

@@ -12,6 +12,10 @@
         rewrite @audioLab /audio-lab.html
         @visionLab path /vision_lab /vision_lab/
         rewrite @visionLab /capture-lab.html
+        # RAG 실험실: 정적 페이지 경로이며 API는 기존 Core 프록시를 사용합니다.
+        @ragLab path /rag_lab /rag_lab/
+        rewrite @ragLab /rag-lab.html
+        # RAG 실험실 경로 끝.
         file_server
     }
 }

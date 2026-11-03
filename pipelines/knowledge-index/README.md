@@ -271,10 +271,73 @@ uv run --script pipelines/knowledge-index/rag-indexing.py
 Point ID는 고정 namespace와 `chunk_id`로 만든 UUID5입니다. 같은 벡터를 공유하는 청크도
 별도 point를 유지하므로 현재 데이터는 360 points가 됩니다.
 
-Payload는 원래 청크 전체에 `embedding`(모델·버전·차원)과 `indexing_version`을 더한 구조입니다.
-본문, 제목, 메타데이터, provenance, 부모/청크 해시를 보존하며 `artwork_id`를 임의로 만들지 않습니다.
+### Qdrant point와 chunk payload
+
+각 청크는 `id`, `vector`, `payload`를 가진 Qdrant point 하나로 저장합니다.
+`id`는 위에서 만든 UUID5이고, `vector`는 실제 임베딩 숫자 배열입니다.
+`payload`는 `chunks.jsonl`의 청크 전체에 `embedding`과 `indexing_version`을 더한 구조입니다.
+**`payload.embedding`에는 모델 정보만 저장하며, 벡터 배열은 point의 `vector`에 따로 저장합니다.**
+
+Payload의 필드와 `embedding` 내부 값은 다음과 같습니다. 표는 저장 구조를 설명하며,
+입력 청크에 있는 추가 필드도 그대로 보존합니다.
+
+| 필드 | 저장하는 값과 의미 |
+| --- | --- |
+| `schema_version` | 청크 스키마인 `gta-chunk-v1`을 유지합니다. |
+| `chunk_id`, `parent_doc_id`, `chunk_index` | 원래 청크 ID, 부모 문서 ID, 문서 안에서 0부터 시작하는 청크 순번입니다. Qdrant UUID와 별도로 원래 `chunk_id`도 보존합니다. |
+| `doc_type`, `title`, `section_title` | `exhibit` 또는 `background`, 부모 문서 제목, 절 제목입니다. 현재 청킹 구현의 `section_title`은 `null`입니다. |
+| `start_char`, `end_char` | 부모의 정제 본문에서 청크가 차지하는 `[start, end)` 범위입니다. Python Unicode 문자 기준이며 바이트나 토큰 위치가 아닙니다. |
+| `text` | 정제 본문에서 나눈 근거 구간입니다. 부모 본문의 정확한 부분 문자열을 보존합니다. |
+| `embedding_text` | 제목·확인된 문맥·청크 본문을 합쳐 실제 임베딩에 사용한 문자열입니다. |
+| `metadata` | 출처, 전시품 연결 ID, 언어, 속성, 전시실, E2E 시연 대상 상태입니다. 아래 표처럼 중첩 객체로 보존합니다. |
+| `provenance` | 원본 참조, 부모 본문 해시, 전처리 상태와 생성·수집 이력입니다. 청킹에서 사용한 문맥 참조도 포함합니다. |
+| `text_hash`, `embedding_text_hash` | 각각 청크의 `text`와 `embedding_text`에 대한 UTF-8 SHA-256입니다. |
+| `embedding_token_count` | 최종 `embedding_text`를 청킹 단계의 토크나이저로 계산한 토큰 수입니다. |
+| `chunking_version`, `embedding_template_version` | 청킹·문맥 구성 규칙 버전입니다. 현재는 `rag-chunking-v2`, `gta-embedding-context-v1`입니다. |
+| `embedding.model` | 임베딩 모델 식별자입니다. 현재는 `text-embedding-3-small`입니다. |
+| `embedding.model_version` | 임베딩 보고서의 모델 버전 표기를 이어받습니다. 버전을 지정하지 않았으면 `null`입니다. |
+| `embedding.dimensions` | 임베딩 벡터의 차원입니다. 기본값은 `1536`이며 실제 임베딩 보고서의 값을 저장합니다. |
+| `indexing_version` | 적재 규칙 버전입니다. 현재는 `rag-indexing-v1`입니다. |
+
+`metadata`에는 부모 문서의 다음 값을 유지합니다.
+
+| 필드 | 저장하는 값과 의미 |
+| --- | --- |
+| `source`, `source_url`, `source_title` | 자료원 이름·원문 URL·원문 제목입니다. URL이나 원문 제목이 없으면 `null`을 유지합니다. |
+| `text_language`, `source_language` | 본문 언어와 참고한 원문 언어입니다. 현재 본문은 `ko`이며 원문 언어가 없으면 `null`입니다. |
+| `content_kind` | `museum_description`, `user_provided_text`, `source_based_korean_summary` 중 본문의 성격을 나타내는 값입니다. |
+| `record_ids` | 관련 전시품 ID의 문자열 배열입니다. 작품별 검색 범위를 제한할 때 `metadata.record_ids`로 필터링합니다. |
+| `entity_ids`, `knowledge_ids` | 배경 지식의 엔터티·출처별 본문 식별자입니다. 전시품 문서는 빈 배열을 유지합니다. |
+| `qualifier` | 동음이의어를 구분하는 한정어이며, 없으면 빈 문자열입니다. |
+| `attributes` | 국적/시대·재질 등 제공된 전시품 속성입니다. 빈 객체를 허용하며 배경 문서는 `{}`를 유지합니다. |
+| `rooms` | 관련 전시품의 전시관·전시실을 담은 객체 배열입니다. 각 항목의 `gallery`, `room`을 보존합니다. |
+| `e2e_selection_status`, `is_e2e_exhibit`, `e2e_record_ids` | 시연 대상 설정 상태, 전시품의 대상 여부, 연결된 시연 전시품 ID 배열입니다. 미설정이면 `unconfigured`, `null`, `[]`를 유지하며 비대상 확정으로 해석하지 않습니다. |
+
+Payload에 `artwork_id`를 임의로 만들지는 않습니다. Core의 `artwork_id`와 KB의
+`record_ids` 연결은 런타임의 명시적인 매핑에서 처리합니다. 배경 문서가 특정 전시품과
+연결되어 있어도 그 문서의 모든 사실이 해당 전시품 자체의 사실이라는 뜻은 아닙니다.
+
+`provenance`는 부모 문서의 처리 이력을 복사하고, 청킹에 사용한 문맥 참조를 추가합니다.
+
+| 필드 | 저장하는 값과 의미 |
+| --- | --- |
+| `raw_text_hash`, `text_hash` | 정제 전 부모 본문과 현재 정제된 부모 본문 전체의 SHA-256입니다. **`payload.provenance.text_hash`는 부모 문서 전체, `payload.text_hash`는 청크 본문**의 해시입니다. |
+| `preprocessing_status`, `preprocess_version`, `indexable` | 전처리 상태·규칙 버전·색인 가능 여부입니다. 적재 대상은 `completed`이면서 `indexable=true`인 청크입니다. |
+| `quality_flags` | 검토 과정에서 남긴 품질 표시입니다. 정보성 플래그도 있으므로 빈 배열이어야만 적재되는 것은 아닙니다. |
+| `context_refs` | 임베딩 문맥에 실제 사용한 공통 문서의 `doc_id`와 필드 경로입니다. 제목·속성 등의 출처를 추적합니다. |
+| `raw_refs`, `input_file`, `input_file_sha256`, `conversion_version` | 입력에 있는 원본 필드 참조와 공통 문서 생성 이력을 보존합니다. 이 경로의 파일을 인덱싱 때 다시 읽지는 않습니다. |
+
+문서별로 존재하는 `images`, `licenses`, `fetched_at`, `collector_errors`, `mapping_note`,
+`source_access`, `retrieved_on` 등의 선택 정보도 그대로 보존합니다. 모든 문서에 이 필드가
+있는 것은 아니며, `images`의 URL·경로를 보존하는 것이 이미지 파일 자체를 저장한다는 뜻은 아닙니다.
+공통 문서의 필드 정의는 [KB 구축 안내](../../docs/knowledge_base.md)를 참고하세요.
+
 필터용 keyword 인덱스는 `chunk_id`, `parent_doc_id`, `doc_type`, `metadata.record_ids`에 생성합니다.
-Collection metadata의 `glance_index`에는 모델·차원·거리·UUID 규칙을 기록합니다.
+나머지 필드도 payload에 저장되지만 모두 별도 인덱스를 만드는 것은 아닙니다.
+Collection metadata의 `glance_index`에는 모델·차원·거리·UUID 규칙을 기록하며,
+이 값은 개별 청크 payload 바깥의 Collection 단위 설정입니다.
+
+### 적재 검증과 재실행
 
 기존 Collection은 이 계약과 벡터 설정이 같을 때만 재사용합니다. 현재 입력에 없는 이전 point가
 하나라도 있으면 적재 전에 중단합니다. 청킹 변경으로 ID가 바뀌었다면 `--collection glance_text_v2`

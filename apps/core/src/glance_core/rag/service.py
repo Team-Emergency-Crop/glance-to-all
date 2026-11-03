@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import asdict
 
 from glance.v1 import common_pb2
 
@@ -18,6 +19,7 @@ from .config import RagConfigurationError, RagSettings, RetrievalPolicy, Rewrite
 from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever
 from .llm import close_stream
 from .schemas import Decision, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalStatus, SourcesFound, TextDelta
+from .trace import TraceObserver, evidence_data, observe
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,7 @@ class RagService:
         self, settings: RagSettings, *, resolver: ArtworkResolver, retriever: Retriever,
         generator: AnswerGenerator, decision_model: DecisionModel | None = None,
         rewriter: QueryRewriter | None = None,
+        observer: TraceObserver | None = None,
     ) -> None:
         """
         선택한 기능에 필요한 어댑터를 시작 시 확인합니다.
@@ -42,6 +45,7 @@ class RagService:
         self.generator = generator
         self.decision_model = decision_model
         self.rewriter = rewriter
+        self.observer = observer
         if settings.requires_decision and decision_model is None:
             raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
         if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
@@ -54,9 +58,15 @@ class RagService:
         판단 실패·낮은 confidence에서는 원질의 검색과 재작성 생략으로 돌아갑니다.
         """
         settings = self.settings
+        def applied(search: bool, rewrite: bool, *, status: str, raw=None, reason=None):
+            observe(self.observer, "decision", status=status, raw_decision=raw,
+                    needs_retrieval=search, needs_rewrite=rewrite, reason=reason)
+            return search, rewrite
+
         if not settings.requires_decision:
             # always 검색 + off/always 재작성은 의미 판단이 필요 없는 고정 실행 정책입니다.
-            return True, settings.rewrite_mode == RewriteMode.ALWAYS
+            return applied(True, settings.rewrite_mode == RewriteMode.ALWAYS,
+                           status="skipped", reason="fixed_policy")
 
         assert self.decision_model is not None  # 시작 시 conditional 의존성을 검증했습니다.
         try:
@@ -71,24 +81,24 @@ class RagService:
             # 공급자 예외 본문에는 키/입력이 포함될 수 있으므로 종류만 기록합니다.
             logger.warning("RAG decision fallback: retrieve_original; error_type=%s; turn_id=%s",
                            type(error).__name__, request.turn_id)
-            return True, False
+            return applied(True, False, status="fallback", reason=f"decision_error:{type(error).__name__}")
 
         if decision.confidence < settings.min_decision_confidence:
             logger.info("RAG decision fallback: retrieve_original; low confidence; turn_id=%s", request.turn_id)
-            return True, False
+            return applied(True, False, status="fallback", raw=asdict(decision), reason="low_confidence")
 
         needs_retrieval = (
             decision.needs_retrieval if settings.retrieval_policy == RetrievalPolicy.CONDITIONAL else True
         )
 
         if not needs_retrieval:
-            return False, False
+            return applied(False, False, status="applied", raw=asdict(decision))
 
         rewrite = settings.rewrite_mode == RewriteMode.ALWAYS or (
             settings.rewrite_mode == RewriteMode.CONDITIONAL and decision.needs_rewrite
         )
 
-        return needs_retrieval, rewrite
+        return applied(needs_retrieval, rewrite, status="applied", raw=asdict(decision))
 
     async def _generate(self, request: RagRequest, retrieval: RetrievalResult) -> AsyncIterator[RagEvent]:
         """
@@ -147,17 +157,25 @@ class RagService:
         검색 가능 여부와 결과를 생성 입력으로 정리합니다. 사용자용 문구는 만들지 않습니다.
         작품 미확정·매핑 누락은 명시적 상태로 전달하고, DB/API 실행 오류는 전파합니다.
         """
+        def unavailable(reason: str) -> RetrievalResult:
+            observe(self.observer, "rewrite", status="skipped", original_query=request.question,
+                    rewritten_query=None, query=None, reason=reason)
+            observe(self.observer, "retrieval", status="unavailable", reason=reason,
+                    query=None, scope=None, evidence=[])
+            return RetrievalResult(RetrievalStatus.UNAVAILABLE, reason=reason)
+
         if not request.artwork_id or request.artwork_id.upper() == "UNKNOWN":
-            return RetrievalResult(RetrievalStatus.UNAVAILABLE, reason="unconfirmed_artwork")
+            return unavailable("unconfirmed_artwork")
 
         scope = self.resolver.resolve(request.artwork_id)
         if scope is None:
-            return RetrievalResult(RetrievalStatus.UNAVAILABLE, reason="unmapped_artwork")
+            return unavailable("unmapped_artwork")
 
         if scope.artwork_id != request.artwork_id:
             raise RagAdapterError("작품 resolver가 다른 작품의 범위를 반환했습니다")
 
         query = request.question
+        rewritten = None
         if rewrite:
             rewritten = await asyncio.wait_for(self.rewriter.rewrite(request), self.settings.timeout_seconds)
             if not isinstance(rewritten, str):
@@ -165,11 +183,17 @@ class RagService:
             # 빈 결과는 원래 질문을 유지한다. 모델/네트워크 오류는 숨기지 않는다.
             query = rewritten.strip() or query
 
+        observe(self.observer, "rewrite", status="applied" if rewrite else "skipped",
+                original_query=request.question, rewritten_query=rewritten, query=query,
+                reason=("empty_rewrite" if rewrite and not rewritten.strip() else None) if rewrite else "policy")
+
         evidence = tuple(await asyncio.wait_for(self.retriever.retrieve(query, scope), self.settings.timeout_seconds))
         result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence)
         # 사용자 정의 Retriever도 동일한 작품 범위를 지켜야 합니다.
         if any(not set(item.record_ids).intersection(scope.record_ids) for item in result.evidence):
             raise RagAdapterError("작품 범위 밖의 검색 근거가 반환되었습니다")
+        observe(self.observer, "retrieval", status=result.status.value, reason=result.reason,
+                query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
         return result
 
     async def stream_answer(self, context: common_pb2.TurnContext, question: str) -> AsyncIterator[RagEvent]:
@@ -187,10 +211,14 @@ class RagService:
             raise ValueError("Core의 session_id와 turn_id가 필요합니다")
 
         needs_retrieval, rewrite = await self._decisions(request)
-        retrieval = (
-            await self._retrieve(request, rewrite)
-            if needs_retrieval else RetrievalResult(RetrievalStatus.NOT_REQUESTED)
-        )
+        if needs_retrieval:
+            retrieval = await self._retrieve(request, rewrite)
+        else:
+            retrieval = RetrievalResult(RetrievalStatus.NOT_REQUESTED)
+            observe(self.observer, "rewrite", status="skipped", original_query=request.question,
+                    rewritten_query=None, query=None, reason="retrieval_not_requested")
+            observe(self.observer, "retrieval", status="not_requested", reason=None,
+                    query=None, scope=None, evidence=[])
 
         # 검색 생략·근거 없음·검색 불가에서는 새로운 출처를 주장하지 않습니다.
         if retrieval.status == RetrievalStatus.FOUND:

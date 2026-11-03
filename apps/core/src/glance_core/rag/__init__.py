@@ -7,8 +7,9 @@ main.py의 FakeRag 교체는 후속 통합 작업이다.
 from .config import RagConfigurationError, RagSettings
 from .schemas import InsufficientEvidence, RagEvent, SourcesFound, TextDelta
 from .service import RagService
+from .runtime import open_rag
 
 __all__ = [
     "RagService", "RagSettings", "RagConfigurationError", "RagEvent",
-    "TextDelta", "SourcesFound", "InsufficientEvidence",
+    "TextDelta", "SourcesFound", "InsufficientEvidence", "open_rag",
 ]
