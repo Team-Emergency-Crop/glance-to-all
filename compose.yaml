@@ -75,11 +75,10 @@ services:
       timeout: 3s
       retries: 12
 
-  # RAG 색인 구축 시 선택 실행: docker compose up -d qdrant
+  # [RAG 실험실] 검색용 Qdrant를 기본 실행·종료 대상에 포함합니다.
   qdrant:
     <<: *runtime
     image: qdrant/qdrant:v1.19.1
-    profiles: [rag]
     ports:
       - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
     volumes:

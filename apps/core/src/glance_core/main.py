@@ -30,6 +30,11 @@ from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.voice_turn import run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
 
+# [RAG 실험실] 기존 음성 세션과 별도의 라우터·메모리 실행부입니다.
+from glance_core.rag.lab.api import router as rag_lab_router
+from glance_core.rag.lab.runtime import LabRuntime
+
+
 logger = logging.getLogger("glance_core")
 
 MAX_FRAME_BYTES = 4 * 1024 * 1024
@@ -53,15 +58,26 @@ async def lifespan(app: FastAPI):
     except Exception:
         voice = None
     app.state.voice = voice
+
+    # [RAG 실험실] 설정·DB 미준비는 실험실 상태에서 표시하며 Core 기동은 유지합니다.
+    app.state.rag_lab = await LabRuntime.from_env()
+    app.state.rag_lab.start()
+
     try:
         yield
     finally:
+        # [RAG 실험실] 종료: 활성 요청·메모리 세션·공유 HTTP 클라이언트를 정리합니다.
+        await app.state.rag_lab.aclose()
+
         if voice is not None:
             await voice.aclose()
         await app.state.vision.close()
 
 
 app = FastAPI(title="Glance-To-All Core", version="0.1.0", lifespan=lifespan)
+
+# [RAG 실험실] 경로 등록. 기존 /ws/session 이벤트 계약은 사용하지 않습니다.
+app.include_router(rag_lab_router)
 
 
 @app.get("/api/health")

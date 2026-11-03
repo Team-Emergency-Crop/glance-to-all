@@ -1,0 +1,269 @@
+"""실험실의 HTTP·history·메모리 제한·취소를 대역으로 확인합니다. 외부 API는 호출하지 않습니다."""
+
+import asyncio
+import json
+import time
+import unittest
+from dataclasses import replace
+from uuid import uuid4
+from unittest.mock import patch
+
+import httpx
+from fastapi import FastAPI
+
+from glance_core.rag.config import RagSettings
+from glance_core.rag.lab.api import LabStreamResponse, router
+from glance_core.rag.lab.runtime import LabError, LabLimits, LabRuntime, history_data
+from glance_core.rag.lab.scenarios import INTRO_QUESTION, SCENARIOS
+from glance_core.rag.schemas import TextDelta
+
+
+class Store:
+    async def check_collection(self):
+        return {"points_count": 362, "status": "green"}
+
+    async def list_documents(self, scope):
+        return {"artwork_id": scope.artwork_id, "documents": [], "total_chunks": 0}
+
+
+class Answerer:
+    def __init__(self):
+        self.calls = []
+        self.closed = 0
+        self.started = asyncio.Event()
+        self.block = False
+        self.error = False
+
+    async def stream_answer(self, context, question):
+        self.calls.append((context, question))
+        self.started.set()
+        try:
+            yield TextDelta("실제 테스트 ")
+            if self.block:
+                await asyncio.Event().wait()
+            if self.error:
+                raise RuntimeError("private-provider-detail")
+            yield TextDelta("답변입니다.")
+        finally:
+            self.closed += 1
+
+
+class LabTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.answerer = Answerer()
+        self.settings_seen = []
+
+        def factory(settings, observer):
+            self.settings_seen.append(settings)
+            return self.answerer
+
+        settings = RagSettings(embedding_api_key="dummy-embedding", llm_api_key="dummy-llm", decision_api_key="dummy-decision")
+        self.lab = LabRuntime(settings, service_factory=factory, store=Store())
+        self.sid = self.lab.create_session("760_27001")["session_id"]
+        app = FastAPI()
+        app.state.rag_lab = self.lab
+        app.include_router(router)
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        await self.lab.aclose()
+
+    def start_run(self, *, kind="question", question="질문", preset="conditional", sid=None):
+        return self.lab.start_run(sid or self.sid, run_id=str(uuid4()), kind=kind, question=question, preset=preset)
+
+    async def collect(self, run):
+        return [event async for event in self.lab.events(run)]
+
+    async def test_http_runs_return_ndjson_and_keep_history(self):
+        response = await self.client.post(f"/api/rag-lab/sessions/{self.sid}/runs", json={
+            "run_id": str(uuid4()), "kind": "question", "question": "질문", "preset": "conditional"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("application/x-ndjson", response.headers["content-type"])
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[-1]["type"], "run_finished")
+        self.assertEqual([e["seq"] for e in events], list(range(len(events))))
+        self.assertEqual(events[0]["data"]["history"], [])
+        self.assertEqual(len(history_data(self.lab.get_session(self.sid).history)), 2)
+        self.assertIsNone(self.lab.get_session(self.sid).active)
+        self.assertNotIn("dummy-", response.text)
+
+    async def test_intro_uses_fixed_request_and_records_only_assistant(self):
+        events = await self.collect(self.start_run(kind="intro", question="입력 무시", preset="conditional"))
+        self.assertEqual(self.answerer.calls[0][1], INTRO_QUESTION)
+        self.assertEqual(self.settings_seen[0].retrieval_policy.value, "always")
+        self.assertEqual(self.settings_seen[0].rewrite_mode.value, "off")
+        history = history_data(self.lab.get_session(self.sid).history)
+        self.assertEqual([m["role"] for m in history], ["assistant"])
+        self.assertEqual(events[0]["data"]["kind"], "intro")
+
+    async def test_current_question_excluded_and_history_bounded(self):
+        for index in range(6):
+            await self.collect(self.start_run(question=f"질문{index}"))
+        context, question = self.answerer.calls[-1]
+        self.assertEqual(question, "질문5")
+        self.assertEqual(len(context.recent_dialogue), 8)
+        self.assertNotIn(question, [m.text for m in context.recent_dialogue])
+        self.assertEqual(len(history_data(self.lab.get_session(self.sid).history)), 8)
+
+    async def test_generated_but_unsent_answer_keeps_slot_and_is_not_history(self):
+        first = self.start_run()
+        await first.task
+        self.assertEqual([m["role"] for m in history_data(self.lab.get_session(self.sid).history)], ["user"])
+        with self.assertRaises(LabError) as raised:
+            self.start_run()
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertTrue((await self.lab.cancel(self.sid, first.run_id))["cancelled"])
+        events = await self.collect(first)
+        self.assertEqual(events[-1]["type"], "run_cancelled")
+        self.assertEqual([e["seq"] for e in events], list(range(len(events))))
+        self.assertEqual(len(history_data(self.lab.get_session(self.sid).history)), 1)
+
+    async def test_immediate_cancel_before_producer_starts(self):
+        run = self.start_run()
+        await self.lab.cancel(self.sid, run.run_id)
+        self.assertEqual((await self.collect(run))[-1]["type"], "run_cancelled")
+        self.assertIsNone(self.lab.get_session(self.sid).active)
+        self.assertEqual(self.answerer.calls, [])
+
+    async def test_early_consumer_close_cancels_provider_and_drops_partial_history(self):
+        self.answerer.block = True
+        run = self.start_run()
+        stream = self.lab.events(run)
+        while (await anext(stream))["type"] != "text_delta":
+            pass
+        await stream.aclose()
+        self.assertTrue(run.task.done())
+        self.assertEqual(self.answerer.closed, 1)
+        self.assertIsNone(self.lab.get_session(self.sid).active)
+        self.assertEqual([m["role"] for m in history_data(self.lab.get_session(self.sid).history)], ["user"])
+
+    async def test_stale_cancel_does_not_cancel_active_run(self):
+        self.answerer.block = True
+        run = self.start_run()
+        self.assertFalse((await self.lab.cancel(self.sid, str(uuid4())))["cancelled"])
+        self.assertIs(self.lab.get_session(self.sid).active, run)
+        await self.lab.cancel(self.sid, run.run_id)
+        await self.collect(run)
+
+    async def test_timeout_and_errors_are_terminal_without_assistant_history(self):
+        self.lab.limits = replace(self.lab.limits, run_timeout=0.02)
+        self.answerer.block = True
+        events = await self.collect(self.start_run())
+        self.assertEqual(events[-1]["type"], "run_error")
+        self.assertIn("초과", events[-1]["data"]["message"])
+        self.answerer.block, self.answerer.error = False, True
+        events = await self.collect(self.start_run())
+        self.assertNotIn("private-provider-detail", json.dumps(events))
+        self.assertTrue(all(m["role"] == "user" for m in history_data(self.lab.get_session(self.sid).history)))
+
+    async def test_sessions_are_isolated_and_expire(self):
+        await self.collect(self.start_run())
+        other = self.lab.create_session("759_27635")["session_id"]
+        await self.collect(self.start_run(sid=other))
+        self.assertEqual(self.answerer.calls[-1][0].artwork.artwork_id, "759_27635")
+        self.assertEqual(len(self.answerer.calls[-1][0].recent_dialogue), 0)
+        self.lab.sessions[self.sid].touched = time.monotonic() - 1801
+        with self.assertRaises(LabError) as raised:
+            self.lab.get_session(self.sid)
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertIn(other, self.lab.sessions)
+
+    async def test_session_and_global_active_limits(self):
+        self.lab.limits = LabLimits(max_sessions=2, max_active_runs=1)
+        other = self.lab.create_session("759_27635")["session_id"]
+        with self.assertRaises(LabError) as raised:
+            self.lab.create_session("759_27635")
+        self.assertEqual(raised.exception.status_code, 429)
+        run = self.start_run()
+        await run.task
+        with self.assertRaises(LabError) as raised:
+            self.start_run(sid=other)
+        self.assertEqual(raised.exception.status_code, 429)
+        await self.collect(run)
+
+    async def test_api_validation_and_read_only_document_listing(self):
+        exhibits = (await self.client.get("/api/rag-lab/exhibits")).json()["exhibits"]
+        self.assertEqual(len(exhibits), 11)
+        self.assertEqual(len(SCENARIOS), 11)
+        self.assertEqual((await self.client.post("/api/rag-lab/sessions", json={"artwork_id": "UNKNOWN"})).status_code, 422)
+        self.assertEqual((await self.client.get("/api/rag-lab/exhibits/760_27001/documents")).status_code, 200)
+        self.assertEqual((await self.client.get("/api/rag-lab/exhibits/UNKNOWN/documents")).status_code, 404)
+        for question in (" ", "a" * 2001):
+            response = await self.client.post(f"/api/rag-lab/sessions/{self.sid}/runs", json={
+                "run_id": str(uuid4()), "kind": "question", "question": question})
+            self.assertEqual(response.status_code, 422)
+
+    async def test_missing_configuration_only_disables_lab(self):
+        with patch.dict("os.environ", {"RAG_ROUTING_MODE": "rules"}, clear=True):
+            disabled = await LabRuntime.from_env()
+        try:
+            status = await disabled.status()
+            self.assertFalse(status["ready"])
+            with self.assertRaises(LabError) as raised:
+                sid = disabled.create_session("760_27001")["session_id"]
+                disabled.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline")
+            self.assertEqual(raised.exception.status_code, 503)
+        finally:
+            await disabled.aclose()
+
+    async def test_status_contains_no_secrets(self):
+        response = await self.client.get("/api/rag-lab/status")
+        self.assertTrue(response.json()["ready"])
+        self.assertNotIn("dummy-", response.text)
+
+    async def test_invalid_url_closes_client_and_keeps_lab_unavailable(self):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+        with patch.dict("os.environ", {"RAG_QDRANT_URL": "http://user:secret@localhost:6333"}, clear=True), \
+                patch("glance_core.rag.lab.runtime.httpx.AsyncClient", return_value=client):
+            disabled = await LabRuntime.from_env()
+        try:
+            self.assertTrue(client.is_closed)
+            status = await disabled.status()
+            self.assertFalse(status["ready"])
+            self.assertNotIn("secret", json.dumps(status))
+        finally:
+            await disabled.aclose()
+
+    async def test_core_lifespan_registers_lab_without_replacing_voice_rag(self):
+        from glance_core.clients.fake_vision import FakeVision
+        from glance_core.main import app, lifespan
+        from glance_core.orchestration.rag_port import FakeRag
+
+        with patch.dict("os.environ", {"RAG_ROUTING_MODE": "removed"}, clear=True), \
+                patch("glance_core.main.VisionClient", return_value=FakeVision()):
+            async with lifespan(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                    self.assertEqual((await client.get("/api/health")).status_code, 200)
+                    self.assertEqual(len((await client.get("/api/rag-lab/exhibits")).json()["exhibits"]), 11)
+                    self.assertFalse((await client.get("/api/rag-lab/status")).json()["ready"])
+                    self.assertIsInstance(app.state.rag, FakeRag)
+            self.assertTrue(app.state.rag_lab._closed)
+
+    async def test_http_send_failure_always_cleans_run(self):
+        for fail_at in ("http.response.start", "http.response.body"):
+            with self.subTest(fail_at=fail_at):
+                self.answerer.block = True
+                run = self.start_run()
+                await self.answerer.started.wait()
+
+                async def content():
+                    async for event in self.lab.events(run):
+                        yield json.dumps(event) + "\n"
+
+                async def receive():
+                    await asyncio.Event().wait()
+
+                async def send(message):
+                    if message["type"] == fail_at:
+                        raise OSError("disconnected")
+
+                response = LabStreamResponse(content(), self.lab, run)
+                with self.assertRaises(Exception):
+                    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+                self.assertTrue(run.task.done())
+                self.assertIsNone(self.lab.get_session(self.sid).active)
+
+
+if __name__ == "__main__":
+    unittest.main()
