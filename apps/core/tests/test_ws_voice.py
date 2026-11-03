@@ -7,6 +7,7 @@ import threading
 import unittest
 from contextlib import ExitStack
 
+from fake_rag import FakeRag
 from fastapi.testclient import TestClient
 
 from glance_core.main import app
@@ -43,6 +44,7 @@ class VoiceSocketTest(unittest.TestCase):
         self.client = self.stack.enter_context(TestClient(app))
 
     def connect(self, voice):
+        app.state.rag = FakeRag()  # 운영 lifespan은 실제 RAG만 연다. 테스트는 가짜를 직접 주입한다.
         app.state.voice = voice  # lifespan이 만든 값(키가 있으면 실제 클라이언트)을 덮어쓴다
         ws = self.stack.enter_context(self.client.websocket_connect("/ws/session"))
         self.assertEqual(ws.receive_json()["type"], "session.created")

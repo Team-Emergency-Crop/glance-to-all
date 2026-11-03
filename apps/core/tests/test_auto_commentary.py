@@ -18,7 +18,7 @@ from glance_core.orchestration.artwork_state import (
     tracker_from_env,
 )
 from glance_core.orchestration.auto_commentary import MAX_AUTO_RETRIES, AutoCommentary
-from glance_core.orchestration.rag_port import FakeRag
+from fake_rag import FakeRag
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.voice_turn import AUTO_COMMENTARY_QUESTION, UNKNOWN_ARTWORK_MESSAGE
 from glance_core.voice import AudioFileResult, AudioPayload, TranscriptResult, VoiceError
@@ -240,6 +240,15 @@ class AutoCommentaryTest(unittest.IsolatedAsyncioTestCase):
         await self.see(RECOGNIZED, "a")
         self.assertEqual(self.events, [])
 
+    async def test_missing_rag_follows_error_and_retry_path(self):
+        self.rag = None
+        await self.see(RECOGNIZED, "a")
+        self.assertEqual(self.types(), ["turn_start", "error", "turn_start", "error"])
+        self.assertEqual({e["payload"]["code"] for e in self.of_type("error")}, {"RAG_NOT_CONFIGURED"})
+        self.assertEqual(self.session.auto_attempts["a"], MAX_AUTO_RETRIES + 1)
+        self.assertEqual(self.session.auto_done, set())
+        self.assertEqual(self.frames, [])
+
     async def test_retry_success_after_one_error_can_complete(self):
         self.voice = FakeVoice(fail_times=1)
         await self.see(RECOGNIZED, "a")
@@ -350,6 +359,7 @@ class AutoCommentaryWebSocketTest(unittest.TestCase):
         self.addCleanup(client.__exit__, None, None, None)
         self.client = client
         app.state.voice = WsVoice()
+        app.state.rag = FakeRag()
         self.vision = FakeVision()
         app.state.vision = self.vision
         context = client.websocket_connect("/ws/session")

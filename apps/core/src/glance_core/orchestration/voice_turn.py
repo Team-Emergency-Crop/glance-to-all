@@ -138,7 +138,7 @@ async def run_voice_turn(
     turn_id: str,
     pcm: bytes,
     voice: GeminiVoice,
-    rag: RagAnswerer,
+    rag: RagAnswerer | None,
     send_event: Callable[[dict], Awaitable[None]],
     send_binary: Callable[[bytes], Awaitable[None]],
     *,
@@ -169,11 +169,14 @@ async def _answer(
     turn_id: str,
     question: str,
     voice: GeminiVoice,
-    rag: RagAnswerer,
+    rag: RagAnswerer | None,
     send_binary: Callable[[bytes], Awaitable[None]],
     emit: Callable[[BaseModel], Awaitable[bool]],
     phrase_settings: PhraseSettings | None,
 ) -> bool:
+    if rag is None:
+        # RAG 시작에 실패한 상태. history를 건드리기 전에 기존 오류 경로(error 이벤트)로 끝낸다.
+        raise VoiceError("RAG_NOT_CONFIGURED", "rag", "RAG가 설정되지 않아 해설을 만들 수 없습니다.")
     # 현재 질문은 question으로 따로 넘기므로, context에는 이전 대화만 담기도록 add_user보다 먼저 만든다.
     context = build_turn_context(
         session.session_id,
@@ -195,7 +198,7 @@ async def run_auto_turn(
     session: Session,
     turn_id: str,
     voice: GeminiVoice,
-    rag: RagAnswerer,
+    rag: RagAnswerer | None,
     send_event: Callable[[dict], Awaitable[None]],
     send_binary: Callable[[bytes], Awaitable[None]],
     *,

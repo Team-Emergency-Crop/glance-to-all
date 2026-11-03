@@ -5,7 +5,8 @@ import json
 import struct
 import unittest
 
-from glance_core.orchestration.rag_port import FakeRag, TextDelta
+from fake_rag import FakeRag
+from glance_core.orchestration.rag_port import TextDelta
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.voice_turn import INSUFFICIENT_EVIDENCE_MESSAGE, run_voice_turn
 from glance_core.voice import AudioFileResult, AudioPayload, TranscriptResult, VoiceError
@@ -241,3 +242,23 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RagNotConfiguredTest(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_rag_ends_turn_with_error_and_keeps_history(self):
+        session = SessionStore().create()
+        turn_id = session.start_turn("u1")
+        out = []
+
+        async def send_event(event):
+            out.append(event)
+
+        async def send_binary(data):
+            out.append(data)
+
+        outcome = await run_voice_turn(session, turn_id, PCM, FakeVoice(), None, send_event, send_binary)
+        self.assertEqual(outcome.value, "error")
+        errors = [e for e in out if isinstance(e, dict) and e.get("type") == "error"]
+        self.assertEqual([e["payload"]["code"] for e in errors], ["RAG_NOT_CONFIGURED"])
+        self.assertFalse(any(isinstance(e, bytes) for e in out))
+        self.assertEqual(session.history.snapshot(), [])

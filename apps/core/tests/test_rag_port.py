@@ -4,8 +4,9 @@ import asyncio
 import unittest
 
 from glance.v1 import common_pb2
+from fake_rag import FakeRag
 from glance_core.orchestration.rag_port import (
-    FakeRag, InsufficientEvidence, SourcesFound, TextDelta, text_deltas,
+    InsufficientEvidence, SourcesFound, TextDelta, text_deltas,
 )
 
 
