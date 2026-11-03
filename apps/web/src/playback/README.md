@@ -116,6 +116,12 @@ npm --prefix apps/web run build
 현재 [Core PR #6](https://github.com/Team-Emergency-Crop/glance-to-all/pull/6)의 `/ws/session` 계약을 사용합니다.
 `CoreAudioSocket`은 기존 `AudioReceiver`와 `PlaybackQueue`를 재사용하며 세션·턴은 Core가 발급합니다.
 
+카메라와 통합할 때도 WS는 `CoreAudioSocket` 하나가 소유합니다. 읽기 전용 `core.sessionId`는
+Core의 `session.created`를 받은 열린 연결에서만 ID를 반환하고, 연결 전·연결 대기·종료·실패·dispose 후에는 `null`입니다.
+카메라는 이 ID로 `/api/sessions/{id}/frames?frame_seq=N`에 JPEG를 HTTP 전송하며 별도 WS를 열지 않습니다.
+기존 `onState(state, message, sessionId)`로 준비·종료를 관찰할 수 있습니다. 종료 시 카메라 업로드를 취소하고,
+재연결 시 새 ID를 사용하며 이전 세션 응답을 폐기하는 처리는 카메라·통합 담당자가 맡습니다.
+
 1. Core를 실행하고 Web의 `/audio-lab.html`에서 **관람 시작**을 한 번 누릅니다. 마이크 권한 요청이 나오면 허용합니다. 단독 마이크 실험 중이라면 먼저 종료합니다.
 2. **음성 입력 준비 완료**, 장치명과 VAD `말 대기`를 확인하고 질문합니다. 별도 마이크 시작은 필요 없습니다. 완료된 음성을 raw PCM16LE 한 메시지로 보내고 같은 발화 ID의 `speech_end`를 보냅니다.
 3. 전사와 아래 수신 상태를 확인합니다. `turn_end.total_chunks`는 현재 계약에서 WAV 개수이며, 마지막 구절이 실제 `ended`에 도달해야 재생 완료입니다.

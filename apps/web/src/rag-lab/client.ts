@@ -1,0 +1,233 @@
+/** RAG 실험실 전용 HTTP·NDJSON 경계. 기록은 브라우저 메모리에만 보관합니다. */
+export const LAB_API = "/api/rag-lab";
+export const MAX_EVENT_BYTES = 1024 * 1024;
+export const MAX_STREAM_BYTES = 8 * 1024 * 1024;
+export const MAX_RUNS = 20;
+export const MAX_LOG_BYTES = 5 * 1024 * 1024;
+
+export type LabEvent = { run_id: string; seq: number; type: string; data: Record<string, unknown> };
+export type RunStatus = "running" | "completed" | "error" | "cancelled";
+export type Exhibit = {
+  id: string; title: string; scenario_id: string;
+  questions: { kind: string; text: string }[];
+};
+export type LabRun = {
+  schema_version: "gta-rag-lab-run-v1";
+  run_id: string;
+  session_id: string;
+  artwork: { id: string; title: string };
+  kind: "intro" | "question";
+  preset: "baseline" | "conditional";
+  question: string;
+  started_at: string;
+  status: RunStatus;
+  answer: string;
+  events: LabEvent[];
+  truncated: boolean;
+  stream_complete: boolean;
+  client_message?: string;
+};
+
+export class LabApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "LabApiError";
+    this.status = status;
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function errorMessage(response: Response): Promise<string> {
+  // 공급자 원문 대신 랩 API가 정규화한 오류만 표시합니다.
+  try {
+    const data: unknown = await response.json();
+    if (isObject(data)) {
+      if (typeof data.detail === "string") return data.detail;
+      if (isObject(data.detail) && typeof data.detail.message === "string") return data.detail.message;
+      if (typeof data.message === "string") return data.message;
+    }
+  } catch { /* JSON이 아닌 프록시 오류는 HTTP 상태로 표시합니다. */ }
+  return `실험실 요청 실패 (HTTP ${response.status})`;
+}
+
+export async function requestJson<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${LAB_API}${path}`, {
+    ...options,
+    headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers },
+  });
+  if (!response.ok) throw new LabApiError(await errorMessage(response), response.status);
+  if (response.status === 204) return undefined as T;
+  return await response.json() as T;
+}
+
+export function parseLabEvent(line: string): LabEvent {
+  let value: unknown;
+  try { value = JSON.parse(line); }
+  catch { throw new Error("실행 스트림의 JSON 형식이 올바르지 않습니다."); }
+  if (!isObject(value) || typeof value.run_id !== "string" || !value.run_id
+    || typeof value.seq !== "number" || !Number.isSafeInteger(value.seq) || value.seq < 0
+    || typeof value.type !== "string" || !value.type || !isObject(value.data)) {
+    throw new Error("실행 스트림의 이벤트 형식이 올바르지 않습니다.");
+  }
+  return value as LabEvent;
+}
+
+const terminalTypes = new Set(["run_finished", "run_error", "run_cancelled"]);
+
+/** 청크·UTF-8·줄 경계가 네트워크 패킷과 일치한다는 가정 없이 읽습니다. */
+export async function readLabEvents(
+  response: Response, runId: string, onEvent: (event: LabEvent) => void, signal?: AbortSignal,
+): Promise<void> {
+  if (!response.ok) throw new LabApiError(await errorMessage(response), response.status);
+  if (!response.body) throw new Error("서버에서 실행 스트림을 받지 못했습니다.");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const encoder = new TextEncoder();
+  let buffer = "", received = 0, lastSeq = -1, terminal = false, reachedEof = false;
+  const abort = () => { void reader.cancel().catch(() => undefined); };
+  const assertActive = () => { if (signal?.aborted) throw new DOMException("실행을 중단했습니다.", "AbortError"); };
+  const consume = (line: string) => {
+    if (!line.trim()) return;
+    if (encoder.encode(line).byteLength > MAX_EVENT_BYTES) throw new Error("실행 이벤트가 크기 상한을 초과했습니다.");
+    const event = parseLabEvent(line);
+    if (event.run_id !== runId) return; // 다른 실행의 늦은 이벤트는 현재 화면에 반영하지 않습니다.
+    if (terminal) throw new Error("종료 이벤트 뒤에 추가 실행 이벤트가 도착했습니다.");
+    if (event.seq <= lastSeq) return;
+    if (event.seq !== lastSeq + 1) throw new Error("실행 이벤트 순서가 누락되었습니다.");
+    lastSeq = event.seq;
+    onEvent(event);
+    terminal = terminalTypes.has(event.type);
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    assertActive();
+    while (true) {
+      const { done, value } = await reader.read();
+      assertActive();
+      if (done) {
+        reachedEof = true;
+        buffer += decoder.decode();
+        if (buffer.trim()) consume(buffer);
+        break;
+      }
+      received += value.byteLength;
+      if (received > MAX_STREAM_BYTES) throw new Error("실행 스트림이 크기 상한을 초과했습니다.");
+      buffer += decoder.decode(value, { stream: true });
+      let end: number;
+      while ((end = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        consume(line);
+      }
+      if (encoder.encode(buffer).byteLength > MAX_EVENT_BYTES) throw new Error("실행 이벤트가 크기 상한을 초과했습니다.");
+    }
+    if (!terminal) throw new Error("정상 완료·취소·오류 이벤트 전에 연결이 종료됐습니다.");
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    // 정상 terminal을 받으면 EOF까지 읽어 서버의 history commit·응답 정리가 끝나게 합니다.
+    if (!reachedEof) { try { await reader.cancel(); } catch { /* 종료된 스트림도 잠금은 해제합니다. */ } }
+    reader.releaseLock();
+  }
+}
+
+export async function streamRun(
+  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string },
+  onEvent: (event: LabEvent) => void, signal: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${LAB_API}/sessions/${encodeURIComponent(sessionId)}/runs`, {
+    method: "POST", headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+    body: JSON.stringify(input), signal,
+  });
+  await readLabEvents(response, input.run_id, onEvent, signal);
+}
+
+export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question">): LabRun {
+  return { ...input, schema_version: "gta-rag-lab-run-v1", started_at: new Date().toISOString(),
+    status: "running", answer: "", events: [], truncated: false, stream_complete: false };
+}
+
+/** 각 행은 한 실행입니다. 일부 기록이 잘렸으면 truncated 상태도 내보냅니다. */
+export function exportRuns(runs: readonly LabRun[]): string {
+  return runs.map(run => JSON.stringify(run)).join("\n") + (runs.length ? "\n" : "");
+}
+
+export class RunLog {
+  private records: LabRun[] = [];
+  readonly maxRuns: number;
+  readonly maxBytes: number;
+  evicted = 0;
+  constructor(maxRuns = MAX_RUNS, maxBytes = MAX_LOG_BYTES) {
+    if (!Number.isInteger(maxRuns) || maxRuns < 1 || !Number.isInteger(maxBytes) || maxBytes < 512) {
+      throw new Error("기록 상한이 올바르지 않습니다.");
+    }
+    this.maxRuns = maxRuns;
+    this.maxBytes = maxBytes;
+  }
+  get runs(): readonly LabRun[] { return this.records; }
+  get bytes(): number { return this.size(this.records); }
+  private size(records: readonly LabRun[]): number { return new TextEncoder().encode(exportRuns(records)).byteLength; }
+  find(id: string | null): LabRun | undefined { return this.records.find(run => run.run_id === id); }
+  add(run: LabRun): void {
+    if (this.find(run.run_id)) throw new Error("같은 실행 ID를 두 번 추가할 수 없습니다.");
+    if (this.records.some(item => item.status === "running")) throw new Error("진행 중인 실행이 있습니다.");
+    if (this.size([run]) > this.maxBytes) throw new Error("입력이 브라우저 기록 상한을 초과했습니다.");
+    this.records.push(run);
+    this.prune(run.run_id);
+  }
+  private prune(protectedId: string): void {
+    while (this.records.length > this.maxRuns || this.bytes > this.maxBytes) {
+      const index = this.records.findIndex(run => run.run_id !== protectedId && run.status !== "running");
+      if (index < 0) break;
+      this.records.splice(index, 1);
+      this.evicted++;
+    }
+  }
+  accept(event: LabEvent): boolean {
+    const index = this.records.findIndex(run => run.run_id === event.run_id);
+    const prior = this.records[index];
+    if (!prior || prior.status !== "running") return true;
+    if (prior.events.length && event.seq <= prior.events.at(-1)!.seq) return true;
+    const next: LabRun = { ...prior, events: [...prior.events, event] };
+    if (event.type === "text_delta" && typeof event.data.text === "string") next.answer += event.data.text;
+    if (event.type === "run_started" && typeof event.data.question === "string") next.question = event.data.question;
+    if (event.type === "run_finished") {
+      // 서버 완료 이벤트와 HTTP 스트림 종료는 구분합니다. EOF 전의 오류·취소를 숨기지 않습니다.
+      if (typeof event.data.answer === "string") next.answer = event.data.answer;
+    } else if (event.type === "run_error") next.status = "error";
+    else if (event.type === "run_cancelled") next.status = "cancelled";
+    this.records[index] = next;
+    this.prune(next.run_id);
+    if (this.bytes > this.maxBytes) {
+      // 단일 실행이 상한을 넘으면 이전 기록을 유지하고 caller가 요청을 취소합니다.
+      const currentIndex = this.records.findIndex(run => run.run_id === prior.run_id);
+      this.records[currentIndex] = { ...prior, truncated: true, status: "cancelled",
+        client_message: "브라우저 기록 용량 상한에 도달해 실행을 중단했습니다." };
+      while (this.bytes > this.maxBytes && this.records[currentIndex].events.length) this.records[currentIndex].events.pop();
+      if (this.bytes > this.maxBytes) this.records[currentIndex].answer = "";
+      if (this.bytes > this.maxBytes) delete this.records[currentIndex].client_message;
+      if (this.bytes > this.maxBytes) { this.records.splice(currentIndex, 1); this.evicted++; }
+      return false;
+    }
+    return true;
+  }
+  confirmStreamEnd(id: string): void {
+    const run = this.find(id);
+    if (!run) return;
+    run.stream_complete = true;
+    if (run.status === "running" && run.events.at(-1)?.type === "run_finished") run.status = "completed";
+  }
+  markEnded(id: string, status: "cancelled" | "error", message: string): void {
+    const run = this.find(id);
+    if (!run || run.status !== "running") return;
+    run.status = status;
+    run.client_message = message.slice(0, 500);
+    while (this.bytes > this.maxBytes && run.events.length) { run.events.pop(); run.truncated = true; }
+    if (this.bytes > this.maxBytes) { run.answer = ""; run.truncated = true; }
+    if (this.bytes > this.maxBytes) delete run.client_message;
+    if (this.bytes > this.maxBytes) { this.records = this.records.filter(item => item !== run); this.evicted++; }
+  }
+}

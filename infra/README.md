@@ -107,11 +107,17 @@ bash infra/deploy.sh
 
 CD는 CI에 성공한 main의 정확한 SHA를 Git bundle로 전송하고 서버의 `infra/receive-deploy.sh`를 호출합니다.
 서버에는 GitHub 접근 토큰이 필요하지 않습니다. 동시 배포와 진행 중인 배포 취소를 막고,
-서버 checkout을 해당 SHA의 detached HEAD로 고정합니다. 기존 `.env`·모델·볼륨은 보존합니다.
+서버 checkout을 해당 SHA의 detached HEAD로 고정합니다. 모델·볼륨과 기존 환경 설정은 보존하되,
+`apps/core/.env`의 `GEMINI_API_KEYS`는 배포마다 GitHub Secret 값으로 갱신합니다.
 
 GitHub Variables에는 `DEPLOY_HOST`, `DEPLOY_PORT`, `DEPLOY_USER`, `DEPLOY_SCRIPT`를 설정합니다.
 `DEPLOY_SCRIPT`는 서버 checkout의 `infra/receive-deploy.sh` 절대 경로입니다.
 Secrets에는 CD 전용 `DEPLOY_SSH_KEY`와 신뢰된 서버 host key인 `DEPLOY_KNOWN_HOSTS`를 설정합니다.
+음성용 키는 `GEMINI_API_KEYS` Secret에 `key1,key2`처럼 쉼표로 구분하고 공백·따옴표 없이 설정합니다.
+복사할 때 붙은 각 키 앞뒤의 공백·줄바꿈은 제거합니다. 실제 배포는 이 Secret이 없거나
+정리 후에도 형식이 잘못되면 중단됩니다. 접속 검사에는 필요하지 않습니다.
+키는 SSH 표준 입력으로 전달하고 배포 잠금 안에서 Core `.env`에 권한 `600`으로 저장한 뒤 Compose를 갱신합니다.
+다른 Core 변수는 유지합니다. Secret 변경만으로는 배포가 실행되지 않으므로 아래 수동 배포를 실행합니다.
 서버 첫 배포 확인 후에만 `DEPLOY_ENABLED=true`로 자동 배포를 활성화합니다.
 
 Actions의 CD 수동 실행은 `check_only=true`가 기본이며 SSH 접속과 Docker 상태만 확인합니다.

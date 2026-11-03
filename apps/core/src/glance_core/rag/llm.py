@@ -1,7 +1,7 @@
 """
 근거 기반 프롬프트와 질의 재작성 프롬프트를 공급자 TextModel에 전달합니다.
 
-실제 Luna/OpenAI 클라이언트는 후속 어댑터입니다.
+실제 Luna/OpenAI 호출은 adapters.py의 TextModel 구현을 주입합니다.
 이 모듈은 Core의 현재 질문과 Knowledge Base 근거를 구분해 입력으로 구성합니다.
 """
 
@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from .interfaces import TextModel
 from .prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
 from .schemas import RagAdapterError, RagRequest, RetrievalResult
+from .trace import TraceObserver, observe
 
 
 def request_data(request: RagRequest) -> dict:
@@ -42,11 +43,12 @@ class PromptAnswerGenerator:
     검색 여부와 무관하게 TextModel을 공통 AnswerGenerator 계약으로 감싸는 어댑터
     """
 
-    def __init__(self, model: TextModel) -> None:
+    def __init__(self, model: TextModel, *, observer: TraceObserver | None = None) -> None:
         """
         공유 클라이언트의 수명은 호출자에게 남겨 둡니다.
         """
         self.model = model
+        self.observer = observer
 
     async def stream(
         self, request: RagRequest, retrieval: RetrievalResult,
@@ -65,7 +67,9 @@ class PromptAnswerGenerator:
              "source": item.source, "source_url": item.source_url}
             for item in retrieval.evidence
         ]
-        stream = self.model.stream(instructions=ANSWER_INSTRUCTIONS, input_text=json.dumps(data, ensure_ascii=False))
+        input_text = json.dumps(data, ensure_ascii=False)
+        observe(self.observer, "prompt", purpose="answer", instructions=ANSWER_INSTRUCTIONS, input_text=input_text)
+        stream = self.model.stream(instructions=ANSWER_INSTRUCTIONS, input_text=input_text)
         try:
             async for delta in stream:
                 if not isinstance(delta, str):
@@ -81,7 +85,7 @@ class PromptQueryRewriter:
     같은 TextModel 경계를 사용하되 검색 질의 재작성만 수행합니다.
     """
 
-    def __init__(self, model: TextModel, max_characters: int = 2000) -> None:
+    def __init__(self, model: TextModel, max_characters: int = 2000, *, observer: TraceObserver | None = None) -> None:
         """
         비정상적으로 긴 재작성 응답을 제한합니다. 토큰 한도를 대신하지 않습니다.
         """
@@ -89,12 +93,15 @@ class PromptQueryRewriter:
             raise ValueError("max_characters는 양수여야 합니다")
         self.model = model
         self.max_characters = max_characters
+        self.observer = observer
 
     async def rewrite(self, request: RagRequest) -> str:
         """
         출력을 모아 한 검색 문자열로 반환합니다. 빈 결과/오류는 호출자가 구분합니다.
         """
-        stream = self.model.stream(instructions=REWRITE_INSTRUCTIONS, input_text=json.dumps(request_data(request), ensure_ascii=False))
+        input_text = json.dumps(request_data(request), ensure_ascii=False)
+        observe(self.observer, "prompt", purpose="rewrite", instructions=REWRITE_INSTRUCTIONS, input_text=input_text)
+        stream = self.model.stream(instructions=REWRITE_INSTRUCTIONS, input_text=input_text)
         parts: list[str] = []
         length = 0
         try:

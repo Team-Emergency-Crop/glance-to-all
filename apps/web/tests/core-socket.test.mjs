@@ -76,6 +76,37 @@ async function scenario(run) {
 }
 const segment = (audio = new Float32Array([0.5, -0.5, 0])) => ({ audio, sampleRate: 16000, durationMs: audio.length / 16 });
 
+test("camera consumers can read only the current connected session across close, failure and reconnect", () => scenario(({ core, ws, sockets }) => {
+  assert.equal(core.sessionId, "s1");
+  assert.throws(() => { core.sessionId = "forged"; }, TypeError);
+  core.disconnect();
+  assert.equal(core.sessionId, null);
+
+  core.connect("ws://local/ws/session");
+  assert.equal(core.sessionId, null);
+  const next = sockets[1];
+  next.message({ type: "session.created", session_id: "s2" });
+  assert.equal(core.sessionId, "s2");
+  ws.message({ type: "session.created", session_id: "old" });
+  assert.equal(core.sessionId, "s2");
+
+  next.readyState = 3;
+  assert.equal(core.sessionId, null);
+  next.onclose();
+  assert.equal(core.sessionId, null);
+
+  core.connect("ws://local/ws/session");
+  sockets[2].message({ type: "session.created", session_id: "s3" });
+  assert.equal(core.sessionId, "s3");
+  sockets[2].message("{broken");
+  assert.equal(core.sessionId, null);
+
+  core.connect("ws://local/ws/session");
+  sockets[3].message({ type: "session.created", session_id: "s4" });
+  core.dispose();
+  assert.equal(core.sessionId, null);
+}));
+
 test("sends one raw PCM buffer before matching end; Core issues turn and output EOF waits for playback", () => scenario(env => {
   const { core, ws, emit, receiver, items, transcripts } = env;
   const id = core.speechStart();

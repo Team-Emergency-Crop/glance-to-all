@@ -17,6 +17,7 @@ from numbers import Real
 from .config import RagConfigurationError, RagSettings, RetrievalMode
 from .interfaces import BM25Store, DenseStore, QueryEmbedder, Reranker
 from .schemas import Evidence, RagAdapterError, RetrievalScope
+from .trace import TraceObserver, evidence_data, observe
 
 
 class StaticArtworkResolver:
@@ -142,6 +143,7 @@ class ConfigurableRetriever:
         dense_store: DenseStore | None = None,
         bm25_store: BM25Store | None = None,
         reranker: Reranker | None = None,
+        observer: TraceObserver | None = None,
     ) -> None:
         """
         실제로 사용할 경로의 의존성이 모두 있는지 먼저 검사합니다.
@@ -162,6 +164,7 @@ class ConfigurableRetriever:
         self.dense_store = dense_store
         self.bm25_store = bm25_store
         self.reranker = reranker
+        self.observer = observer
 
     async def _dense(self, query: str, scope: RetrievalScope) -> list[Evidence]:
         """
@@ -240,6 +243,8 @@ class ConfigurableRetriever:
         else:
             candidates = await self._hybrid(query, scope)
 
+        observe(self.observer, "retrieval_candidates", mode=mode.value,
+                candidates=evidence_data(candidates))
         if self.settings.rerank_enabled and candidates:
             assert self.reranker is not None
             shortlist = tuple(candidates[:self.settings.rerank_candidates])

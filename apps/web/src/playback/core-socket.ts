@@ -72,7 +72,7 @@ interface CoreSocketCallbacks {
 /** 실제 WS와 기존 수신부를 연결한다. 세션·턴은 Core가 발급한다. */
 export class CoreAudioSocket {
   private socket: WebSocket | null = null;
-  private sessionId: string | null = null;
+  private currentSessionId: string | null = null;
   private utterance: { id: string; state: "recording" | "submitted" | "discarded" } | null = null;
   private ref: AudioTurnRef | null = null;
   private turnUtteranceId: string | null = null;
@@ -87,7 +87,8 @@ export class CoreAudioSocket {
     this.callbacks = callbacks;
   }
 
-  get ready() { return !!this.sessionId && this.socket?.readyState === WebSocket.OPEN; }
+  get ready() { return !!this.currentSessionId && this.socket?.readyState === WebSocket.OPEN; }
+  get sessionId(): string | null { return this.ready ? this.currentSessionId : null; }
 
   connect(url: string): void {
     if (this.disposed || this.socket) return;
@@ -149,7 +150,7 @@ export class CoreAudioSocket {
     this.socket = null;
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
-    this.sessionId = null;
+    this.currentSessionId = null;
     this.utterance = null;
     this.ref = null;
     this.turnUtteranceId = null;
@@ -200,14 +201,14 @@ export class CoreAudioSocket {
     }
     const event = object(JSON.parse(data));
     if (event.type === "session.created") {
-      if (!id(event.session_id) || (this.sessionId !== null && this.sessionId !== event.session_id)) {
+      if (!id(event.session_id) || (this.currentSessionId !== null && this.currentSessionId !== event.session_id)) {
         throw new Error("Core 세션 식별자가 올바르지 않습니다.");
       }
       if (this.timer !== null) clearTimeout(this.timer);
       this.timer = null;
-      this.sessionId = event.session_id;
-      this.receiver.connect(this.sessionId);
-      this.callbacks.onState("ready", "Core 세션 연결 완료.", this.sessionId);
+      this.currentSessionId = event.session_id;
+      this.receiver.connect(this.currentSessionId);
+      this.callbacks.onState("ready", "Core 세션 연결 완료.", this.currentSessionId);
       return;
     }
     if (event.type === "pong") return;

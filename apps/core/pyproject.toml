@@ -11,6 +11,8 @@ dependencies = [
   "grpcio-health-checking==1.84.0",
   "glance-contracts",
   "google-genai>=2.31.0",
+  "httpx>=0.28,<1",
+  "anyio>=4,<5",
 ]
 
 [tool.uv.sources]
