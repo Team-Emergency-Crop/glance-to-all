@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { CoreAudioSocket, decodeCoreAudioFrame } from "../src/playback/core-socket.ts";
 import { AudioReceiver } from "../src/playback/receiver.ts";
 import { encodeMonoWav } from "../src/vad/wav.ts";
+import { VisitSession } from "../src/visit-session.ts";
 
 function audioFrame(overrides = {}, wav = encodeMonoWav(new ArrayBuffer(320), 16000)) {
   const header = new TextEncoder().encode(JSON.stringify({
@@ -34,7 +35,7 @@ test("Core audio frame reads big-endian header and checks WAV metadata and bound
   assert.throws(() => decodeCoreAudioFrame(truncated));
 });
 
-function scenario(run) {
+async function scenario(run) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
   const sockets = [];
   class Socket {
@@ -66,7 +67,7 @@ function scenario(run) {
   ws.message({ type: "session.created", session_id: "s1" });
   let seq = 0;
   const emit = (type, payload, session_id = "s1") => ws.message({ type, payload, session_id, seq: seq++ });
-  try { run({ core, ws, sockets, receiver, items, states, errors, transcripts, emit, plays: () => plays }); }
+  try { await run({ core, ws, sockets, receiver, items, states, errors, transcripts, emit, plays: () => plays }); }
   finally {
     core.dispose();
     if (original) Object.defineProperty(globalThis, "WebSocket", original);
@@ -133,6 +134,80 @@ test("barge-in stops locally before ack and stale audio/cancel/transcript/error 
   assert.equal(receiver.snapshot.ref.turnId, "t2");
   assert.deepEqual(errors, []);
   assert.deepEqual(transcripts, []);
+}));
+
+test("discarding input after submission preserves the response and queued audio in the same session", () => scenario(env => {
+  const { core, ws, emit, receiver, items } = env;
+  const id = core.speechStart();
+  emit("turn_start", { turn_id: "t1", client_utterance_id: id });
+  core.speechEnd(segment());
+  ws.message(audioFrame());
+  const sent = ws.sent.length;
+  core.discardSpeech();
+  assert.equal(ws.sent.length, sent);
+  assert.equal(core.ready, true);
+  assert.equal(items.length, 1);
+  assert.equal(receiver.snapshot.state, "receiving");
+  ws.message(audioFrame({ chunk_seq: 1 }));
+  emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+  assert.equal(items.length, 2);
+  assert.equal(receiver.snapshot.state, "draining");
+  assert.equal(env.plays(), 2);
+}));
+
+test("VisitSession input recovery preserves Core output and accepts the next question in that session", () => scenario(async env => {
+  const { core, ws, emit, items, sockets } = env;
+  let input = null;
+  const visit = new VisitSession(core, {
+    async start() { input = { stream: {}, audioContext: {} }; },
+    getInput: () => input,
+    async stop() { input = null; },
+  }, { async start() {}, async stop() {} }, () => {});
+  const tick = () => new Promise(setImmediate);
+  try {
+    visit.start("ws://local/ws/session");
+    await tick();
+    assert.equal(visit.state, "ready");
+    const id = core.speechStart();
+    emit("turn_start", { turn_id: "t1", client_utterance_id: id });
+    core.speechEnd(segment());
+    ws.message(audioFrame());
+    const sent = ws.sent.length;
+    visit.observeVadState("error", "추론 실패");
+    await tick();
+    assert.equal(visit.state, "input-error");
+    assert.equal(core.ready, true);
+    assert.equal(ws.sent.length, sent);
+    assert.equal(items.length, 1);
+    ws.message(audioFrame({ chunk_seq: 1 }));
+    visit.retryInput();
+    await tick();
+    assert.equal(visit.state, "ready");
+    assert.equal(items.length, 2);
+    assert.equal(sockets.length, 1);
+    const next = core.speechStart();
+    assert.notEqual(next, id);
+    assert.equal(items.length, 0);
+    emit("turn_start", { turn_id: "t2", client_utterance_id: next });
+    core.speechEnd(segment());
+    ws.message(audioFrame({ turn_id: "t2" }));
+    assert.equal(items.length, 1);
+    assert.equal(env.receiver.snapshot.ref.sessionId, "s1");
+    assert.equal(env.receiver.snapshot.ref.turnId, "t2");
+    const unfinished = core.speechStart();
+    emit("turn_start", { turn_id: "t3", client_utterance_id: unfinished });
+    visit.observeMicrophoneState("error", "입력 장치 중단");
+    await tick();
+    assert.equal(visit.state, "input-error");
+    assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: "speech_misfire", client_utterance_id: unfinished });
+    ws.message(audioFrame({ turn_id: "t3" }));
+    assert.equal(items.length, 0);
+    assert.equal(core.ready, true);
+    assert.equal(sockets.length, 1);
+  } finally {
+    visit.stop();
+    await tick();
+  }
 }));
 
 test("empty transcript ends without audio; output count mismatch reports an error", () => scenario(({ core, emit, receiver, errors }) => {

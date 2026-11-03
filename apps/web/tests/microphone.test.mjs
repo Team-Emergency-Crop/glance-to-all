@@ -134,6 +134,27 @@ test("permission denial releases the context and allows an explicit retry", () =
   assert.equal(env.changes.at(-1).info.sampleRate, undefined);
 }));
 
+test("stop during device cleanup waits until input can be started again", () => scenario(async (env) => {
+  const input = env.stream();
+  env.media(() => Promise.resolve(input));
+  await env.session.start();
+  const closing = deferred();
+  env.contexts[0].close = () => closing.promise;
+  input.track.dispatchEvent(new Event("mute"));
+  let stopped = false;
+  const stopping = env.session.stop().then(() => { stopped = true; });
+  await new Promise(setImmediate);
+  assert.equal(stopped, false);
+  assert.equal(env.changes.at(-1).state, "stopping");
+  closing.resolve();
+  await stopping;
+  assert.equal(env.changes.at(-1).state, "idle");
+  const next = env.stream();
+  env.media(() => Promise.resolve(next));
+  await env.session.start();
+  assert.equal(env.session.getInput().stream, next);
+}));
+
 test("stopping during permission wait rejects a late stream without reviving input", () => scenario(async (env) => {
   const permission = deferred();
   env.media(() => permission.promise);

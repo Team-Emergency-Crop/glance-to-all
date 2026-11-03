@@ -20,7 +20,7 @@ Core: ArtworkTracker가 RECOGNIZED 연속(confirm_frames)으로 작품 확정 �
 | S3 타깃 없음 | NO_ARTWORK | 연속(clear_frames)이면 현재 작품 해제 |
 | 1위 유사도 < low | UNKNOWN | 목록 밖 전시품. 해설하지 않음 |
 | 1위 ≥ high 그리고 1·2위 차이 ≥ margin | RECOGNIZED | `selected_artwork.artwork_id` = RAG `record_id`, `title` = RAG 제목 |
-| 위와 같지만 카탈로그 ID 없음(작품10·13·14) | UNKNOWN | 해설할 ID가 없음. 대응표를 채우면 RECOGNIZED가 됨 |
+| 위와 같지만 카탈로그 ID 없음 | UNKNOWN | 해설할 ID가 없음. 현재 17점 모두 ID가 있어 해당 없음 |
 | 그 외 | UNCERTAIN | 현재 작품·후보 연속을 건드리지 않음 |
 
 - `candidates`는 카탈로그 ID가 있는 작품만 유사도 순으로 3개 넣는다. 유사도는 보정된 확률이 아니다.
@@ -37,7 +37,26 @@ Core: ArtworkTracker가 RECOGNIZED 연속(confirm_frames)으로 작품 확정 �
 | `decision.low` | 0.7 | 1위 유사도가 이 값 미만이면 UNKNOWN(목록 밖) | 올리면 애매한 양성도 UNKNOWN으로 감(0.75에서 val 양성 2장). UNKNOWN과 UNCERTAIN은 둘 다 해설하지 않으므로 확정에는 영향 없음 |
 | `decision.candidates` | 3 | 응답 candidates 수 | Core·화면 표시용. 판정에는 영향 없음 |
 | `decision.embedding_model` | dinov2_vits14_cls_api-site | 이 기준값을 정한 임베딩 모델 | 다른 모델이 로드되면 경고. 모델을 바꾸면 기준값을 다시 정함 |
-| `artworks.yaml` | 14/17 ID | Vision 임시 키 → RAG `record_id`·제목 | ID를 채우면 그 작품이 RECOGNIZED로 나감 |
+| `artworks.yaml` | 17/17 ID (2026-11-02 확정) | Vision 임시 키 → RAG `record_id`·제목 | 작품을 추가하면 임베딩 DB와 이 표를 함께 갱신. ID를 비우면 그 작품은 UNKNOWN으로 나감 |
+
+## 작품 카탈로그 (2026-11-02 확정)
+
+[artworks.yaml](../apps/vision/config/artworks.yaml)의 Vision 임시 키와 RAG `record_id`(= `ArtworkRef.artwork_id`) 대응이다.
+
+| 키 | record_id | 제목 | 키 | record_id | 제목 |
+| --- | --- | --- | --- | --- | --- |
+| art_01 | `760_85` | 금관과 금허리띠 | art_10 | `760_50000` | (RAG 자료에 없음) |
+| art_02 | `760_27001` | 뿔잔 | art_11 | `759_29428` | 번개무늬가 있는 청자 배모양 그릇 |
+| art_03 | `760_27002` | 뚜껑 있는 굽다리 접시 | art_12 | `759_29677` | 청자 투각 칠보무늬 향로 |
+| art_04 | `760_27003` | 사슴장식 구멍 단지 | art_13 | `759_27635` | 청자 기린모양 향로 |
+| art_05 | `760_27092` | [촉각전시물] 백제금동대향로 | art_14 | `760_50001` | (RAG 자료에 없음) |
+| art_06 | `760_29938` | 새모양 토기 | art_15 | `759_17011` | 청녕사년명 동종 |
+| art_07 | `756_29590` | [촉각전시물] 가이우스 율리우스 카이사르의 초상 | art_16 | `759_29429` | 앉아있는 모습의 보살상菩薩像 |
+| art_08 | `756_27555` | 아테나/미네르바 | art_17 | `759_29229` | 새로운 선풍禪風을 일으킨 선각왕사禪覺王師 혜근惠勤 |
+| art_09 | `756_27554` | 베누스상 | | | |
+
+- 작품7은 현장에서 찍은 재현품(촉각전시물)이다. 원본은 `756_27560`이다.
+- 작품13·15·17 등 11점은 RAG 시나리오 문서([rag-scenario-test.md](rag-scenario-test.md))의 `record_id`와 같다.
 
 ## 기준값 정하기 (Offline B, val)
 
@@ -86,7 +105,7 @@ Mac에서 Vision gRPC(모델 로드)와 Core(uvicorn)를 띄우고, WebSocket �
 | 보낸 프레임 | Core가 받은 응답 |
 | --- | --- |
 | 작품16 × 3장 | RECOGNIZED, `759_29429` "앉아있는 모습의 보살상菩薩像" (유사도 0.94, 차이 0.17~0.24) → Core가 3연속으로 확정할 조건 |
-| 작품10 | UNKNOWN (`no_catalog_id`, 1위 art_10 0.90). candidates에는 ID가 있는 작품만 |
+| 작품10 | UNKNOWN (`no_catalog_id`, 1위 art_10 0.90). 당시 대응표에 ID가 없었음. 지금은 `760_50000`으로 RECOGNIZED |
 | trash | NO_ARTWORK (검출 없음) |
 | 작품 없는 프레임 | NO_ARTWORK (S3 타깃 없음) |
 
@@ -104,5 +123,5 @@ Mac에서 Vision gRPC(모델 로드)와 Core(uvicorn)를 띄우고, WebSocket �
 
 - 양성·음성 모두 한 번의 방문에서 찍은 자료다. 목록 밖 음성(trash)이 적어 작품 하나 빼기로 보완했다.
 - Core `ArtworkTracker`는 RECOGNIZED 3번 연속으로 확정하는데 웹은 정지할 때마다 1장을 보낸다(S3 문서 "Core와 맞출 점").
-- 작품15·17의 `record_id`는 추정이고, 작품10·13·14는 ID가 없어 UNKNOWN으로 나간다.
+- 작품10(`760_50000`)·14(`760_50001`)는 RAG 수집 자료(exhibits*.jsonl)에 없는 ID라 제목(`title`)을 비워 보낸다.
 - Docker 이미지에는 모델을 넣지 않는다. 컨테이너에서 인식하려면 `data/artifacts/vision`을 `/app/data/artifacts/vision`에 마운트해야 한다(Compose 설정은 바꾸지 않음).
