@@ -129,6 +129,146 @@ test("sends one raw PCM buffer before matching end; Core issues turn and output 
   assert.deepEqual(transcripts, ["이 작품이 궁금해요"]);
 }));
 
+for (const payload of [{ turn_id: "t1" }, { turn_id: "t1", client_utterance_id: null }]) {
+  test(`automatic narration accepts ${"client_utterance_id" in payload ? "null" : "omitted"} utterance ID and waits for the last ended event`, () => scenario(env => {
+    const { ws, emit, receiver, items, errors } = env;
+    emit("turn_start", payload);
+    ws.message(audioFrame());
+    ws.message(audioFrame({ chunk_seq: 1 }));
+    assert.equal(items.length, 2);
+    assert.equal(env.plays(), 2);
+    emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+    assert.equal(receiver.snapshot.state, "draining");
+    receiver.observePlaybackEvent("ended", items[0]);
+    assert.equal(receiver.snapshot.state, "draining");
+    receiver.observePlaybackEvent("ended", items[1]);
+    assert.equal(receiver.snapshot.state, "completed");
+    assert.equal(receiver.snapshot.completedCount, 2);
+    assert.deepEqual(ws.sent, []);
+    assert.deepEqual(errors, []);
+  }));
+}
+
+test("turn_start rejects malformed IDs instead of treating them as automatic narration", async () => {
+  const invalid = [
+    ...["", 0, false, {}, [], "x".repeat(129)].map(client_utterance_id => ({ turn_id: "t1", client_utterance_id })),
+    ...["", null, 3].map(turn_id => ({ turn_id })),
+    {},
+  ];
+  for (const payload of invalid) await scenario(({ core, emit, errors }) => {
+    emit("turn_start", payload);
+    assert.equal(core.ready, false);
+    assert.equal(errors.length, 1);
+  });
+});
+
+test("question IDs stay matched and pending questions take priority over automatic narration", () => scenario(({ core, ws, emit, receiver, items, errors }) => {
+  const id = core.speechStart();
+  emit("turn_start", { turn_id: "wrong", client_utterance_id: "other" });
+  emit("turn_start", { turn_id: "auto-recording", client_utterance_id: null });
+  assert.equal(receiver.snapshot.ref, null);
+  emit("turn_start", { turn_id: "t1", client_utterance_id: id });
+  core.speechEnd(segment());
+  emit("turn_start", { turn_id: "auto-pending" });
+  assert.equal(receiver.snapshot.ref.turnId, "t1");
+  ws.message(audioFrame());
+  emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+  receiver.observePlaybackEvent("ended", items[0]);
+  assert.equal(receiver.snapshot.state, "completed");
+
+  emit("turn_start", { turn_id: "auto-next" });
+  emit("turn_start", { turn_id: "stale-question", client_utterance_id: id });
+  assert.equal(receiver.snapshot.ref.turnId, "auto-next");
+  ws.message(audioFrame({ turn_id: "auto-next" }));
+  const sent = ws.sent.length;
+  core.cancel();
+  core.cancel();
+  assert.equal(items.length, 0);
+  assert.equal(ws.sent.length, sent);
+  emit("turn_start", { turn_id: "auto-next" });
+  ws.message(audioFrame({ turn_id: "auto-next", chunk_seq: 1 }));
+  emit("turn_end", { turn_id: "auto-next", total_chunks: 2 });
+  emit("error", { turn_id: "auto-next", code: "TTS_FAILED", message: "late" });
+  assert.equal(receiver.snapshot.state, "cancelled");
+  assert.deepEqual(errors, []);
+}));
+
+for (const eof of [false, true]) {
+  test(`speech interrupts automatic narration ${eof ? "after" : "before"} EOF and ignores its delayed output`, () => scenario(({ core, ws, emit, receiver, items, errors, transcripts }) => {
+    emit("turn_start", { turn_id: "t1" });
+    ws.message(audioFrame());
+    if (eof) emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+    assert.equal(items.length, 1);
+    const id = core.speechStart();
+    assert.equal(items.length, 0);
+    assert.equal(receiver.snapshot.state, "cancelled");
+    emit("turn_start", { turn_id: "auto-delayed" });
+    ws.message(audioFrame({ chunk_seq: 1 }));
+    emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+    emit("turn_start", { turn_id: "question", client_utterance_id: id });
+    core.speechEnd(segment());
+    emit("turn_cancel", { turn_id: "t1", reason: "barge_in" });
+    emit("transcript", { turn_id: "t1", text: "old" });
+    emit("error", { turn_id: "t1", code: "TTS_FAILED", message: "old" });
+    ws.message(audioFrame({ chunk_seq: 1 }));
+    ws.message(audioFrame({ turn_id: "question" }));
+    assert.equal(items.length, 1);
+    assert.equal(receiver.snapshot.ref.turnId, "question");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(transcripts, []);
+  }));
+}
+
+test("Core can cancel automatic narration without an utterance and start another turn", () => scenario(({ core, ws, emit, receiver, items, errors }) => {
+  emit("turn_start", { turn_id: "t1" });
+  ws.message(audioFrame());
+  emit("turn_cancel", { turn_id: "t1", reason: "barge_in" });
+  assert.equal(receiver.snapshot.state, "cancelled");
+  assert.equal(items.length, 0);
+  assert.equal(core.ready, true);
+  ws.message(audioFrame({ chunk_seq: 1 }));
+  emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+  emit("turn_start", { turn_id: "auto-next", client_utterance_id: null });
+  ws.message(audioFrame({ turn_id: "auto-next" }));
+  assert.equal(items.length, 1);
+  assert.equal(receiver.snapshot.ref.turnId, "auto-next");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(ws.sent, []);
+}));
+
+test("turn errors stop automatic narration locally and allow the next question", () => scenario(({ core, ws, emit, receiver, items, errors }) => {
+  emit("turn_start", { turn_id: "t1" });
+  ws.message(audioFrame());
+  emit("error", { turn_id: "t1", client_utterance_id: null, code: "TTS_FAILED", message: "provider failed" });
+  assert.equal(items.length, 0);
+  assert.equal(core.ready, true);
+  assert.deepEqual(errors, ["TTS_FAILED: provider failed"]);
+  ws.message(audioFrame({ chunk_seq: 1 }));
+  emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+  const id = core.speechStart();
+  emit("turn_start", { turn_id: "question", client_utterance_id: id });
+  core.speechEnd(segment());
+  ws.message(audioFrame({ turn_id: "question" }));
+  assert.equal(items.length, 1);
+  assert.equal(receiver.snapshot.ref.turnId, "question");
+  assert.equal(errors.length, 1);
+}));
+
+test("invalid automatic audio stops the turn without inventing an utterance or cancel event", () => scenario(({ core, ws, emit, receiver, items, errors }) => {
+  emit("turn_start", { turn_id: "t1" });
+  ws.message(audioFrame({ chunk_seq: 1 }));
+  assert.equal(items.length, 0);
+  assert.equal(receiver.snapshot.state, "cancelled");
+  assert.equal(core.ready, true);
+  assert.match(errors[0], /out_of_order/);
+  assert.deepEqual(ws.sent, []);
+  emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+  emit("turn_start", { turn_id: "auto-next" });
+  ws.message(audioFrame({ turn_id: "auto-next" }));
+  assert.equal(items.length, 1);
+  assert.equal(errors.length, 1);
+}));
+
 test("misfire/cap sends no PCM, ignores delayed turn_start and resumes with a new utterance", () => scenario(({ core, ws, emit, receiver }) => {
   const old = core.speechStart();
   core.discardSpeech();
