@@ -1,6 +1,8 @@
 """POST /frames가 Vision 관측을 세션의 ArtworkTracker로 넘기는지, HTTP 응답은 그대로인지 확인한다."""
 
+import os
 import unittest
+from unittest import mock
 
 from fastapi.testclient import TestClient
 from glance.v1 import common_pb2, vision_pb2
@@ -28,6 +30,10 @@ def recognized(artwork_id):
 
 class FramesArtworkTest(unittest.TestCase):
     def setUp(self):
+        # 이 파일은 3프레임 확정을 전제로 한다. 세션이 만들어질 때 환경 변수를 읽는다.
+        patcher = mock.patch.dict(os.environ, {"ARTWORK_CONFIRM_FRAMES": "3"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         client = TestClient(app)
         client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)

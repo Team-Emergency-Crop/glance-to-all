@@ -57,7 +57,7 @@ JSON 헤더는 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_h
 현재 `chunk_seq`는 턴별 완성 WAV 번호 0, 1, 2, …이고 `turn_end.total_chunks`는 그 WAV 개수다.
 완성 Blob 한 개씩 `AudioReceiver.receive`에 넣고 재생을 요청한다. 중복은 무시하고 번호 누락·용량 초과는 턴을 취소한다.
 `turn_end`는 **서버 전송 종료**다. 개수를 대조한 뒤 마지막 `ended`까지 확인해야 Web에서 재생 완료다.
-빈 전사는 오디오 없이 `total_chunks: 0`으로 끝난다. 서버로 재생 완료를 통지하는 이벤트는 아직 없다.
+빈 전사는 오디오 없이 `total_chunks: 0`으로 끝난다. Web이 서버로 재생 완료를 알리는 `playback_end`는 [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)에 있다.
 
 Core PR #6은 `artwork_context_version`을 보내지 않으므로 더미 음성 왕복에만 Web 내부 버전 0을 쓴다.
 작품 인식·RAG·무발화 자동 해설 연결 전에 Core의 문맥 버전과 턴 수용 조건을 맞춰야 한다.
@@ -79,8 +79,7 @@ Web의 검사만으로 서버 WS의 수신 전 최대 메시지 크기를 보장
 
 ## 자동 해설 정책
 
-2026-11-02 정리한 **구현 예정 정책**이다. 현재 Web의 무발화 턴 수용·재생 결과 통지와 Core의 작품별 자동 제공 기록은 아직 연결되지 않았다.
-이 절은 목표 동작이며, 위의 현재 송수신 계약과 검증 결과를 변경하지 않는다. 결과 통지의 이벤트 이름·payload는 Core와 Web이 함께 확정한다.
+2026-11-02 정리한 정책이다. Core는 [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)대로 구현했고, Web의 무발화 턴 수용·`playback_end` 전송은 아직 연결되지 않았다.
 
 Core는 세션 안에서 현재 작품·문맥 버전, 턴·취소 상태, 작품별 대화 이력과 자동 해설의 진행·제공 처리 여부를 관리한다.
 RAG·Voice는 Core가 전달한 작품 문맥·질문·텍스트를 처리하며 관람 세션 상태를 직접 소유하지 않는다.
@@ -119,11 +118,40 @@ RAG·TTS 생성 중이거나 전송·재생 대기 중인 이전 출력은 폐�
 미식별 안내의 시점·반복 억제, VAD 오탐으로 판명된 중단, 작품 변경·탭 숨김 등 다른 중단 사유의 제공 처리, 오류 후 재시도 조건은 추가로 정한다.
 구현 시 검증할 항목은 [자동 해설 연동 검증 예정](../apps/web/tests/README.md#자동-해설-연동-검증-예정)에 정리한다.
 
+## 자동 해설 이벤트 계약
+
+Core가 구현한 계약이다. 이벤트 봉투는 기존과 같고 `seq`를 공유한다. 이벤트 이름 정본은 Core `api/events.py`다.
+
+Core → Web
+
+| 이벤트 | payload | 보내는 때 |
+| --- | --- | --- |
+| `turn_start` | 기존 필드 + `trigger`, `artwork_id` | `trigger=auto_commentary`는 해설 대상 `artwork_id`(UNKNOWN 안내는 null), `trigger=user_speech`는 `client_utterance_id`와 현재 확정된 `artwork_id`(없으면 null)를 담는다. 자동해설 턴의 `client_utterance_id`는 null이다. |
+| `turn_cancel` | `reason`에 `artwork_changed` 추가 | 자동 해설 중 다른 작품이 확정돼 이전 턴을 취소할 때 |
+
+Web → Core: `{"type":"playback_end","turn_id":"..."}`. 그 턴의 마지막 WAV 재생이 끝나 현재 재생·대기가 모두 비었을 때 한 번 보낸다.
+Web은 `AudioReceiver`가 `completed`로 바뀌는 순간(`checkCompletion`)을 기준으로 삼는다. 취소·오류로 끝난 턴에는 보내지 않는다.
+
+Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
+
+- 작품이 확정되고 `auto_done`에 없고 진행 중인 사용자 턴이 없으면 고정 질문 → RAG → TTS로 자동 해설 턴을 시작한다(`trigger=auto_commentary`). 이미 `auto_done`인 작품은 다시 확정돼도 해설하지 않는다.
+- `playback_end`의 `turn_id`가 현재 자동 해설 턴일 때만 그 작품을 `auto_done`에 넣는다. 교체·취소된 턴의 늦은 통지와 사용자 턴의 통지는 무시한다.
+- `speech_start`로 자동 해설이 끊기면(`barge_in`) 그 작품을 `auto_done`에 넣고, 새 턴은 `trigger=user_speech`와 그 `client_utterance_id`로 발급한다.
+- 자동 해설 중 다른 작품이 확정되면 이전 턴을 `artwork_changed`로 취소하고 이전 작품을 `auto_done`에 넣은 뒤, 새 작품이 `auto_done`에 없으면 새 해설을 시작한다.
+- 오류(`error`)로 끝나면 `auto_done`에 넣지 않는다. 작품마다 오류 후 같은 작업 안에서 새 `turn_id`로 최대 1회만 다시 시도하고, 한계를 넘으면 더 시도하지 않는다.
+- 첫 인식이 UNKNOWN·UNCERTAIN(확정 작품 없음)이면 RAG 없이 고정 안내 "식별할 수 없습니다."를 TTS로 보낸다. NO_ARTWORK가 나오기 전까지 한 번만 보내며 `auto_done`에는 넣지 않는다.
+  이 턴은 `trigger=auto_commentary`, `artwork_id=null`이다.
+- 음성 설정(`GEMINI_API_KEY`)이 없으면 해설 턴을 시작하지 않는다.
+- 확정·해제 기준은 환경 변수 `ARTWORK_CONFIRM_FRAMES`(기본 1)와 `ARTWORK_CLEAR_FRAMES`(기본 5)로 바꾼다. 세션을 만들 때 읽는다.
+
+Web 호환: Web은 발화 id 없는 `turn_start`(`trigger=auto_commentary`)를 받아야 하고 `playback_end`를 보내야 한다.
+사용자 턴이 서버에서 생성·전송 중이면 자동 해설을 시작하지 않고(작품은 `auto_done`에 넣지 않는다), 전송이 끝나 Web 재생만 남은 사용자 턴은 새 자동 해설 턴이 대체한다.
+
 ## 담당 파트와 남은 연결
 
 | 파트 | 주고받을 것 |
 | --- | --- |
-| Core ↔ Web | 위 이벤트·binary 계약과 [자동 해설 정책](#자동-해설-정책)을 바탕으로 작품 문맥 버전·무발화 턴·턴 기반 중단·재생 결과 통지 계약을 구체화한다. Web의 상한 폐기는 기존 `speech_misfire`로 연결했다. |
+| Core ↔ Web | [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)의 Web 쪽 수용(무발화 턴·`playback_end` 전송)과 작품 문맥 버전 연동을 맞춘다. Web의 상한 폐기는 기존 `speech_misfire`로 연결했다. |
 | Core ↔ RAG | 더미 문장을 `AsyncIterable[str]`의 누적되지 않는 `text_delta`로 바꾸고 작품 문맥·sources·UNKNOWN 처리와 취소를 연결한다. |
 | Core ↔ Voice | 완성 PCM으로 STT 후 구절별 TTS를 연결한다. 공급자 호출 ID와 Core 턴 ID는 별개다. 빈 전사 후 생성은 막고 `VoiceError`는 공개 오류로 매핑한다. |
 | Web ↔ 실기기 | AirPods 입력 장치·출력 경로, 마이크 사용 중 음질·첫음절·말끝·끼어들기 지연을 직접 확인한다. |

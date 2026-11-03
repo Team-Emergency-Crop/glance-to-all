@@ -1,11 +1,14 @@
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 # 16kHz mono PCM16LE, 여유 구간 포함 최대 15초 (voice.audio.MAX_UTTERANCE_SECONDS와 같다)
 MAX_SPEECH_BYTES = 16000 * 2 * 15
+
+# Web이 턴의 마지막 음성 재생을 끝냈을 때 보내는 이벤트 이름. 이름은 여기서만 정의한다.
+PLAYBACK_END_EVENT: Final = "playback_end"
 
 
 class PingEvent(BaseModel):
@@ -33,8 +36,14 @@ class SpeechMisfireEvent(BaseModel):
     client_utterance_id: str = Field(min_length=1, max_length=128)
 
 
+class PlaybackEndEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal[PLAYBACK_END_EVENT]  # type: ignore[valid-type]
+    turn_id: str = Field(min_length=1, max_length=128)
+
+
 ClientEvent = Annotated[
-    PingEvent | SpeechStartEvent | SpeechEndEvent | SpeechMisfireEvent,
+    PingEvent | SpeechStartEvent | SpeechEndEvent | SpeechMisfireEvent | PlaybackEndEvent,
     Field(discriminator="type"),
 ]
 client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -42,7 +51,11 @@ client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
 class TurnStartPayload(BaseModel):
     turn_id: str
+    # artwork_id: auto_commentary는 해설 대상 작품(UNKNOWN 안내는 null),
+    # user_speech는 현재 확정된 작품(없으면 null). client_utterance_id는 user_speech에만 있다.
+    trigger: Literal["user_speech", "auto_commentary"] = "user_speech"
     client_utterance_id: str | None = None
+    artwork_id: str | None = None
 
 
 class TranscriptPayload(BaseModel):
@@ -57,7 +70,7 @@ class TurnEndPayload(BaseModel):
 
 class TurnCancelPayload(BaseModel):
     turn_id: str
-    reason: Literal["barge_in", "misfire", "input_error"]
+    reason: Literal["barge_in", "misfire", "input_error", "artwork_changed"]
 
 
 class ErrorPayload(BaseModel):
@@ -74,7 +87,13 @@ class ServerEvent(BaseModel):
     event_id: str
     seq: int = Field(ge=0)
     session_id: str
-    type: Literal["turn_start", "transcript", "turn_end", "turn_cancel", "error"]
+    type: Literal[
+        "turn_start",
+        "transcript",
+        "turn_end",
+        "turn_cancel",
+        "error",
+    ]
     ts: str
     payload: dict
 
