@@ -1,5 +1,5 @@
 import { AudioReceiver, RECEIVER_LIMITS } from "./receiver.ts";
-import type { AudioTurnRef } from "./receiver.ts";
+import type { AudioTurnRef, ReceiverSnapshot } from "./receiver.ts";
 import type { SpeechSegment } from "../vad/vad.ts";
 import { float32ToPcm16 } from "../vad/wav.ts";
 import { MAX_UTTERANCE_MS, VAD_SAMPLE_RATE } from "../vad/settings.ts";
@@ -143,6 +143,15 @@ export class CoreAudioSocket {
       this.send({ type: "speech_misfire", client_utterance_id: this.utterance.id });
     }
     this.receiver.stop();
+  }
+
+  /** AudioReceiver.onChange에서 전달한다. 정상 재생 완료를 현재 턴에 한 번만 통지한다. */
+  observeReceiverState(snapshot: ReceiverSnapshot): void {
+    const ref = snapshot.ref;
+    if (snapshot.state !== "completed" || !ref || ref.sessionId !== this.sessionId
+      || !this.currentTurn(ref.turnId) || ref.artworkContextVersion !== this.ref!.artworkContextVersion) return;
+    this.ref = null;
+    this.send({ type: "playback_end", turn_id: ref.turnId });
   }
 
   disconnect(): void {
