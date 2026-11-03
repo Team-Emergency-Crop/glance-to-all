@@ -45,8 +45,21 @@ function log(message: string) {
 }
 
 // ---------------------------------------------------------------- Core 연결 (기존 playback 코드를 읽기 전용으로 사용)
-const playback = new PlaybackQueue();
-const receiver = new AudioReceiver(playback);
+// receiver는 큐보다 나중에 만들어지므로 먼저 선언합니다. 재생 상태·이벤트를 receiver에 전달해야 playback_end가 나갑니다.
+let receiver: AudioReceiver | null = null;
+const playback = new PlaybackQueue({
+  onChange(snapshot) {
+    receiver?.observePlaybackState(snapshot);
+  },
+  onEvent(type, item) {
+    receiver?.observePlaybackEvent(type, item);
+  },
+});
+receiver = new AudioReceiver(playback, {
+  onChange(snapshot) {
+    core.observeReceiverState(snapshot);
+  },
+});
 const uploader = new FrameUploader({ log });
 
 const coreLabels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
@@ -339,7 +352,7 @@ if (import.meta.hot) {
     void stop();
     core.dispose();
     uploader.setSession(null);
-    receiver.dispose();
+    receiver?.dispose();
     playback.dispose();
   });
 }
