@@ -89,9 +89,14 @@ Core 프로세스의 랩 전용 메모리 세션은 기존 `DialogueHistory`를 
 ## 코드 경계
 
 - `api.py`: 전용 HTTP 계약과 NDJSON 스트리밍. 기존 `api/events.py`를 변경하지 않습니다.
-- `runtime.py`: 세션·턴·history·취소·공유 HTTP 클라이언트 수명. 관찰자는 실행마다 따로 주입합니다.
+- `runtime.py`: 세션·턴·history·취소·공유 HTTP 클라이언트 수명. 서비스는 상위 `rag/runtime.py`의
+  `build_rag_service()`로 조립하고 프리셋과 관찰자는 실행마다 따로 주입합니다.
 - 상위 `rag/`: 실제 어댑터와 검색·판단·생성 로직을 재사용합니다. 공통 모듈에서 `lab/`을 import하지 않습니다.
 - `main.py`: 라우터·수명 연결만 담당하며 RAG 실험실 주석으로 구분합니다. 기존 음성 경로는 계속 `FakeRag`입니다.
+
+Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_rag()`는 기준선 설정 검증과
+클라이언트 생성·collection 검사·종료를 담당하고, 실험실은 기존 클라이언트를 공유하며
+상태 조회·실행 전에 collection을 확인합니다. Core 연동은 [인수 문서](../../../../../../docs/rag-core-handoff.md)를 참고합니다.
 
 실행 POST는 `run_started`, 단계별 관찰 이벤트, `text_delta`, 종료 이벤트를 한 스트림으로
 보냅니다. 모든 이벤트에는 `run_id`, 실행 내 순번 `seq`, `type`, `data`가 있습니다.

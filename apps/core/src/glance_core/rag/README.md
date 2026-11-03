@@ -4,6 +4,7 @@
 검색이 필요하면 Query Rewriting(Optional) → Retrieval → Reranking(Optional)을 수행하고,
 검색 여부와 관계없이 하나의 공통 LLM 생성기로 답변합니다. 설정별 실행 흐름은 구현되어 있으며,
 Qdrant·Embedding·Jev·Luna는 `adapters.py`의 비동기 HTTP 어댑터로 연결합니다.
+Core 기준선 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공통 조립 함수를 재사용합니다.
 BM25·reranker는 후속 어댑터이며, 기존 음성 경로의 `FakeRag` 교체도 별도 통합입니다.
 [RAG 실험실](lab/README.md)은 같은 서비스를 기존 Web·Core에서 호출하고 단계별 실제 입력·결과를 표시합니다.
 
@@ -61,6 +62,7 @@ flowchart TD
 | `llm.py` | 전체 history·검색 상태·근거 조립, 주입한 TextModel 호출과 스트림 정리 |
 | `service.py` | 검색·재작성 필요 여부 판단, 검색 결과 정리, 공통 생성·Core 이벤트 스트림 |
 | `adapters.py` | Qdrant 조회와 임베딩·Jev·생성의 비동기 HTTP 호출, 오류·스트림 정리 |
+| `runtime.py` | 공통 어댑터 조립과 Core 기준선 인스턴스의 생성·종료, 시작 시 collection 검사 |
 | `trace.py` | 실행별 선택적 관찰 콜백. 실제 판단 적용·검색·프롬프트의 사본 전달 |
 | `lab/` | 실험용 HTTP API, 메모리 세션·history·취소와 시나리오 목록 |
 | `tests/` | 외부 API 없이 사용하는 대역과 서비스·검색기 단위 테스트 |
@@ -151,7 +153,8 @@ BM25/reranker도 선택한 어댑터가 없으면 명시적으로 실패하며 D
 - 이전 `rules` 선택은 제거했습니다. Jev 판단을 쓰려면 `conditional`, 비교 기준 검색은 `always`를 선택합니다.
 - `RAG_REWRITE_DECIDER`는 삭제합니다. `RAG_REWRITE_MODE=conditional`의 판단자는 항상 Jev입니다.
 
-두 작업 모두 Jev가 판단하게 하는 설정 예시는 다음과 같습니다.
+공통 `build_rag_service()`로 직접 조립할 때 두 작업 모두 Jev가 판단하게 하는 설정 예시는
+다음과 같습니다. Core용 `open_rag()`는 기준선만 허용하므로 이 설정을 거절합니다.
 
 ```dotenv
 RAG_RETRIEVAL_POLICY=conditional
@@ -190,10 +193,33 @@ RAG_REWRITE_MODE=conditional
   Core Voice가 delta마다 다른 task로 읽어도 공급자의 실행 문맥은 유지됩니다.
   취소·조기 종료 시 하위 스트림과 Hybrid 자식 task를 정리합니다.
 
-## 어댑터 연결
+## 인스턴스 생성·종료와 어댑터 연결
 
-`interfaces.py`의 계약에 맞춰 아래처럼 조립합니다. 변수들은 주입할 어댑터 인스턴스입니다.
-실제 Dense·임베딩·Jev·생성의 조립 예시는 `lab/runtime.py`의 `_make_service()`에 있습니다.
+Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 `RagSettings.from_env()`로 읽고,
+검색 `always`·재작성 `off`·`dense`·재정렬 끔 기준선을 검증합니다. 다른 정책은 자동으로
+덮어쓰지 않고 설정 오류를 반환합니다. 기준선에는 Jev 키가 필요하지 않습니다.
+
+```python
+from glance_core.rag import open_rag
+
+async with open_rag(artwork_to_record_ids) as rag:
+    # Core는 이 블록 안에서 여러 턴의 rag.stream_answer(context, question)을 소비합니다.
+    ...
+```
+
+시작 시 필수 임베딩·생성 키와 매핑을 검증하고 기존 collection의 모델·차원·거리 계약을
+조회합니다. 모델 호출·색인 생성은 하지 않습니다. 초기화 실패·본문 예외·취소 시에도
+소유한 HTTP 클라이언트를 닫습니다. 진행 중인 턴과 반환 스트림은 Core가 블록 종료 전에 정리합니다.
+설정을 직접 준비하면 `open_rag(mapping, settings=settings)`로 전달할 수 있습니다.
+Core lifespan 적용과 환경변수는 [인수 문서](../../../../../docs/rag-core-handoff.md)를 참고합니다.
+
+실험실은 `runtime.py`의 `build_rag_service()`에 설정·열린 클라이언트·작품 매핑·선택적 관찰자를
+전달합니다. 이 공통 조립 함수는 조건부 판단·재작성을 지원하지만 외부 호출이나 클라이언트 종료는
+하지 않습니다. collection 검사와 클라이언트 수명은 호출한 쪽이 관리합니다.
+
+어댑터를 직접 교체하는 경우 `interfaces.py`의 계약에 맞춰 아래처럼 조립할 수도 있습니다.
+변수들은 주입할 어댑터 인스턴스입니다. 실제 Dense·임베딩·Jev·생성의 공통 조립은
+`runtime.py`의 `build_rag_service()`에 있습니다.
 
 ```python
 from glance_core.rag import RagService, RagSettings

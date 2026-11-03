@@ -15,11 +15,11 @@ import httpx
 from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
-from ..adapters import JevDecisionModel, OpenAIQueryEmbedder, OpenAITextModel, QdrantDenseStore
+from ..adapters import QdrantDenseStore
 from ..config import RagConfigurationError, RagSettings
-from ..llm import PromptAnswerGenerator, PromptQueryRewriter
 from ..prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
-from ..retriever import ConfigurableRetriever, StaticArtworkResolver
+from ..retriever import StaticArtworkResolver
+from ..runtime import build_rag_service
 from ..schemas import RagAdapterError, SourcesFound, TextDelta
 from ..service import RagService
 from ..trace import TraceObserver
@@ -245,15 +245,8 @@ class LabRuntime:
 
     def _make_service(self, settings: RagSettings, observer: TraceObserver) -> RagService:
         assert self.client is not None
-        retriever = ConfigurableRetriever(settings, embedder=OpenAIQueryEmbedder(settings, self.client),
-                                          dense_store=QdrantDenseStore(settings, self.client), observer=observer)
-        return RagService(settings, resolver=StaticArtworkResolver({key: (key,) for key in BY_ID}),
-            retriever=retriever,
-            generator=PromptAnswerGenerator(OpenAITextModel(settings, self.client), observer=observer),
-            decision_model=JevDecisionModel(settings, self.client) if settings.requires_decision else None,
-            rewriter=PromptQueryRewriter(OpenAITextModel(settings, self.client, model=settings.rewrite_model),
-                                        observer=observer) if settings.requires_decision else None,
-            observer=observer)
+        return build_rag_service(settings, client=self.client,
+                                 artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer)
 
     async def _produce(self, session: LabSession, run: LabRun, settings: RagSettings, kind: str, question: str) -> None:
         first_text_ms = None

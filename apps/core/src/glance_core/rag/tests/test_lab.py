@@ -16,6 +16,7 @@ from glance_core.rag.lab.api import LabStreamResponse, router
 from glance_core.rag.lab.runtime import LabError, LabLimits, LabRuntime, history_data
 from glance_core.rag.lab.scenarios import INTRO_QUESTION, SCENARIOS
 from glance_core.rag.schemas import TextDelta
+from glance_core.rag.tests.test_adapters import ByteStream, collection_info, decision_response, event_bytes, payload
 
 
 class Store:
@@ -49,6 +50,53 @@ class Answerer:
 
 
 class LabTest(unittest.IsolatedAsyncioTestCase):
+    async def test_common_factory_preserves_lab_presets_trace_and_history(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            if request.method == "GET":
+                return httpx.Response(200, json=collection_info())
+            if request.url.path == "/v1/embeddings":
+                return httpx.Response(200, json={"model": "text-embedding-3-small",
+                    "data": [{"index": 0, "embedding": [1, 0]}]})
+            if request.url.path.endswith("/points/query"):
+                return httpx.Response(200, json={"result": {"points": [
+                    {"payload": payload(record_id="760_27001"), "score": 0.8}]}})
+            if request.url.path == "/v1/systemone":
+                return httpx.Response(200, json=decision_response())
+            self.assertEqual(request.url.path, "/v1/responses")
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "뿔잔에 대한 답변입니다."}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
+            ]))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        lab = LabRuntime(RagSettings(embedding_dimensions=2, embedding_api_key="embedding",
+                                    llm_api_key="llm", decision_api_key="decision"), client=client)
+        try:
+            sid = lab.create_session("760_27001")["session_id"]
+            for index, preset in enumerate(("baseline", "conditional")):
+                run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?", preset=preset)
+                events = [event async for event in lab.events(run)]
+                self.assertEqual(events[-1]["type"], "run_finished")
+                decision = next(e["data"] for e in events if e["type"] == "decision")
+                self.assertEqual(decision["status"], "skipped" if index == 0 else "applied")
+                prompts = [e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer"]
+                self.assertEqual(len(prompts), 1)
+                actual = json.loads(prompts[0]["input_text"])
+                self.assertEqual(len(actual["recent_dialogue"]), index * 2)
+                self.assertTrue(actual["evidence"])
+                retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
+                self.assertEqual(retrieval["evidence"][0]["record_ids"], ("760_27001",))
+                self.assertEqual([e["seq"] for e in events], list(range(len(events))))
+                self.assertFalse(client.is_closed)
+            self.assertEqual(sum(r.url.host == "api.typesafe.ai" for r in requests), 1)
+            self.assertEqual(len(history_data(lab.get_session(sid).history)), 4)
+        finally:
+            await lab.aclose()
+        self.assertTrue(client.is_closed)
+
     async def asyncSetUp(self):
         self.answerer = Answerer()
         self.settings_seen = []

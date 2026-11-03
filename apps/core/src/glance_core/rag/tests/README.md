@@ -2,7 +2,7 @@
 
 ## 기본 단위 테스트
 
-저장소 루트에서 실행한다. 별도의 실제 API 호출 플래그가 없으면 외부 연결 테스트 3개는 skip된다.
+저장소 루트에서 실행한다. 별도의 실제 API 호출 플래그가 없으면 외부 연결 테스트 5개는 skip된다.
 
 ```bash
 uv run --project apps/core --locked python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
@@ -10,6 +10,29 @@ uv run --project apps/core --locked python -m unittest discover -s apps/core/src
 
 `test_retriever.py`, `test_service.py`는 기존 대역 기반 실행 흐름 검증이다.
 `test_live_support.py`는 아래 smoke 도구의 설정·JSON/SSE 파서를 네트워크 없이 검사한다.
+`test_runtime.py`는 공개 생성 함수와 실제 어댑터를 HTTP 대역으로 연결해, Core 이벤트·오류·취소와
+클라이언트 수명을 확인한다. 운영 조립 함수는 테스트 전용 `live_support.py`를 사용하지 않는다.
+
+## Core용 runtime 실제 연결 테스트
+
+`test_runtime_live.py`는 공개 `open_rag()`로 생성한 서비스에 뿔잔(`760_27001`)의 실제
+작품 문맥과 질문을 전달한다. `SourcesFound`가 먼저 오고 비어 있지 않은 `TextDelta` 답변이
+정상 완료되는지 확인한다. 키·설정·DB 연결 오류는 skip이나 가짜 답변으로 대체하지 않는다.
+
+기존 Qdrant collection이 실행 중인 호스트에서 다음과 같이 실행한다.
+
+```bash
+RAG_RUN_RUNTIME_LIVE_TESTS=1 RAG_QDRANT_URL=http://localhost:6333 \
+  RAG_RETRIEVAL_POLICY=always RAG_REWRITE_MODE=off \
+  RAG_RETRIEVAL_MODE=dense RAG_RERANK_ENABLED=false \
+  uv run --project apps/core --locked --env-file apps/core/.env \
+  python -m unittest discover -s apps/core/src/glance_core/rag/tests -p test_runtime_live.py -v
+```
+
+정책 환경변수는 이 명령의 프로세스에만 적용하고 개인 `.env`를 변경하지 않는다.
+`RAG_EMBEDDING_API_KEY`, `RAG_LLM_API_KEY`를 사용하며 Jev 키는 필요하지 않다.
+collection 조회·검색과 임베딩 1회·답변 생성 1회를 요청한다. 색인 생성·적재·삭제는 하지 않는다.
+정상 완료는 실제 어댑터의 Responses API 완료 이벤트 검사까지 포함하지만, 답변 품질이나 음성 E2E의 합격 판정은 아니다.
 
 ## 실제 연결 smoke 테스트
 
@@ -123,3 +146,32 @@ RAG_QDRANT_URL=http://localhost:6333 RAG_RUN_LAB_LIVE_TESTS=1 RAG_LAB_ALL_SCENAR
 실행 중 일부 Jev 판단은 confidence 기준에 따라 원질의 검색으로 돌아갔다.
 이는 실제 적용 경로로 표시하며 재작성 성공으로 세지 않는다. 이 테스트는 기대 답변과의
 의미 일치나 답변 품질을 자동 채점하지 않으며, 실제 음성·카메라 E2E도 포함하지 않는다.
+
+## 공통 runtime 도입 후 검증 — 2026-11-03
+
+RAG 디렉토리 전체 118개 중 113개가 통과하고, 별도 실행이 필요한 실제 연결 5개는 skip됐다.
+새 runtime 테스트는 기준선 설정 거절, 필수 키·매핑 검증, 초기화 실패·timeout·취소 및
+본문 예외에서 클라이언트 종료, Core 이벤트와 오류 전파, 한 턴 취소 후 클라이언트 재사용을 확인했다.
+실험실은 공통 조립 경로에서도 기준선·조건부 프리셋, 관찰 이벤트와 history를 유지한다.
+
+```bash
+uv run --no-sync --project apps/core --locked \
+  python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
+```
+
+별도로 `test_runtime_live.py` 1개가 통과했다. 기존 `data/qdrant/`의 복사본을 임시 Qdrant
+컨테이너에 연결하고 `RAG_QDRANT_URL=http://localhost:16333`으로 실행했다. 공개 `open_rag()`가
+실제 뿔잔 문맥·질문에서 `SourcesFound`와 비어 있지 않은 `TextDelta`를 반환하고 정상 완료했다.
+기준선은 `always/off/dense/재정렬 끔`이며 Jev를 호출하지 않았다.
+
+```bash
+RAG_RUN_RUNTIME_LIVE_TESTS=1 RAG_QDRANT_URL=http://localhost:16333 \
+  RAG_RETRIEVAL_POLICY=always RAG_REWRITE_MODE=off \
+  RAG_RETRIEVAL_MODE=dense RAG_RERANK_ENABLED=false \
+  uv run --no-sync --project apps/core --locked --env-file apps/core/.env \
+  python -m unittest discover -s apps/core/src/glance_core/rag/tests -p test_runtime_live.py -v
+```
+
+이번 검증은 이미 설치된 Core 환경을 사용해 `--no-sync`로 실행했다. 테스트용 컨테이너는
+종료·자동 삭제했으며 원본 collection은 수정하지 않았다. 이번 변경에서 Core 전체 테스트나
+음성·카메라 E2E, 11개 작품의 실제 랩 시나리오 전체를 다시 실행하지는 않았다.
