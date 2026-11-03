@@ -52,6 +52,7 @@ jobs:
         env:
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
         shell: bash
         run: |
           set -euo pipefail
@@ -74,7 +75,16 @@ jobs:
             ssh "${ssh_opts[@]}" "$target" "bash '$DEPLOY_SCRIPT' --check"
             echo 'Connection checked; no deployment was performed.' >> "$GITHUB_STEP_SUMMARY"
           else
+            # Reject missing/malformed values without printing any key material.
+            if [[ ! "$GEMINI_API_KEYS" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]]; then
+              echo 'Set GEMINI_API_KEYS to comma-separated keys without spaces or quotes.' >&2
+              exit 1
+            fi
             git bundle create "$RUNNER_TEMP/source.bundle" HEAD
-            ssh "${ssh_opts[@]}" "$target" "bash '$DEPLOY_SCRIPT' '$SOURCE_SHA'" < "$RUNNER_TEMP/source.bundle"
+            # One line carries the secret; the remaining stdin is the unchanged Git bundle.
+            # Keep secrets out of the remote command and process arguments.
+            { printf '%s\n' "$GEMINI_API_KEYS"; cat "$RUNNER_TEMP/source.bundle"; } |
+              ssh "${ssh_opts[@]}" "$target" \
+                "IFS= read -r GEMINI_API_KEYS && export GEMINI_API_KEYS && bash '$DEPLOY_SCRIPT' '$SOURCE_SHA'"
             echo "Deployed $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
           fi
