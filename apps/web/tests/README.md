@@ -1,7 +1,7 @@
 # Web 테스트가 검증하는 동작
 
 2026-11-03 기준, `apps/web/tests`의 자동 테스트와 별도 브라우저 검증 범위를 정리한다.
-음성 관련 9개 파일에 111개, 프레임·센서 관련 3개 파일에 20개가 있으며 RAG 실험실 검사 16개를 포함한 전체 실행은 147개다.
+음성 관련 9개 파일에 122개, 프레임·센서 관련 3개 파일에 20개가 있으며 RAG 실험실 검사 16개를 포함한 전체 실행은 158개다.
 숫자는 실행 케이스 수이며 음성 검출 정확도나 코드 커버리지 비율을 뜻하지 않는다.
 반복문에서 생성하는 테스트도 실행 수에 포함한다.
 
@@ -19,7 +19,7 @@ node --test apps/web/tests/vad.test.mjs apps/web/tests/vad-engine.test.mjs apps/
 # 구절 수신·재생 30개
 node --test apps/web/tests/receiver.test.mjs apps/web/tests/playback.test.mjs
 
-# Core 계약의 송수신·프레임·자동 해설 수신 검사 19개 (소켓과 재생은 대체)
+# Core 계약의 송수신·프레임·자동 해설·재생 완료 통지 검사 30개 (소켓과 재생은 대체)
 node --test apps/web/tests/core-socket.test.mjs
 
 # 관람 시작·입력 장애·복구 20개 (각 장치는 대체)
@@ -29,7 +29,7 @@ node --test apps/web/tests/visit-session.test.mjs
 npm.cmd --prefix apps/web run build
 ```
 
-이번 자동 해설 수신 변경은 Node.js 24.18.0으로 전체 테스트 147개와 빌드를 통과했다.
+이번 자동 해설 수신·재생 완료 통지 변경은 Node.js 24.18.0으로 전체 테스트 158개와 빌드를 통과했다.
 빌드는 VAD 자산 준비·TypeScript 검사·Vite 빌드이며, 마이크나 모델의 실제 인식 품질을 검사하지 않는다.
 
 ## 파일별 역할
@@ -43,7 +43,7 @@ npm.cmd --prefix apps/web run build
 | [wav.test.mjs](wav.test.mjs) | 4 | Float32 → PCM16 변환과 WAV 바이트 생성 | 없음. 숫자 배열·바이트를 직접 비교 |
 | [playback.test.mjs](playback.test.mjs) | 10 | PlaybackQueue의 순서·중단·오류·URL 정리 | Audio 객체·재생 이벤트·Blob URL API |
 | [receiver.test.mjs](receiver.test.mjs) | 20 | AudioReceiver + PlaybackQueue + 일부 Mock 생산자 | Audio 객체·재생 이벤트·시계·Blob URL API. 서버 통신 없음 |
-| [core-socket.test.mjs](core-socket.test.mjs) | 19 | CoreAudioSocket + AudioReceiver, 자동 해설 수신·중단, VisitSession 입력 복구와 출력 유지 | WebSocket·재생 sink·마이크·VAD. 실제 Core·공급자 호출 없음 |
+| [core-socket.test.mjs](core-socket.test.mjs) | 30 | CoreAudioSocket + AudioReceiver, 자동 해설 수신·중단·playback_end 송신, VisitSession 입력 복구와 출력 유지 | WebSocket·재생 sink·마이크·VAD. 실제 Core·공급자 호출 없음 |
 | [visit-session.test.mjs](visit-session.test.mjs) | 20 | VisitSession의 준비·종료·입력 장애·복구·이전 결과 차단 | Core·마이크·VAD. 실제 권한·장치·모델·재생 없음 |
 | [frame-metrics.test.mjs](frame-metrics.test.mjs) | 6 | 프레임 지표와 중앙 ROI 계산 | 실제 카메라 대신 합성 픽셀 배열 |
 | [motion.test.mjs](motion.test.mjs) | 8 | 회전 크기·MotionGate·최근 구간 RMS 계산 | 실제 센서 대신 수치·시각 샘플 |
@@ -193,7 +193,10 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 | --- | --- |
 | binary 헤더·WAV 검증 | big-endian 길이, 세션·턴·번호·MIME·레이트·샘플 수·길이를 읽고 잘못된 메타데이터·범위·잘린 WAV를 거절한다. |
 | 정상 왕복 | 발화 ID를 공유한 시작 → raw PCM 한 개 → 실제 바이트 수의 종료를 보내며 WAV 헤더를 붙이지 않는다. Core 턴을 받아 전사·음성을 전달하고 EOF 뒤 실제 재생 종료를 기다린다. |
-| 무발화 자동 해설 | 발화 ID 생략·`null`을 수용하고 여러 WAV의 마지막 `ended`까지 기다린다. 가짜 발화 ID나 추가 송신 이벤트를 만들지 않는다. |
+| 무발화 자동 해설 | 발화 ID 생략·`null`을 수용하고 여러 WAV의 마지막 `ended`까지 기다린 뒤 정확한 `playback_end` JSON을 한 번만 보낸다. 가짜 발화 ID는 만들지 않는다. |
+| 재생 완료 통지 시점·중복 | WAV가 먼저 끝나도 EOF를 기다리며, 반복 상태 알림·늦은 `ended`·중복 EOF로 재전송하지 않는다. 질문 턴도 같은 경로를 사용한다. |
+| 완료를 통지하지 않는 경우 | 로컬 중단·새 발화·작품 전환 취소·서버 오류·재생 오류·구절 수 불일치·연결 종료·턴 교체 및 다른 세션·Mock의 완료를 통지하지 않는다. 교체된 새 턴은 정상 완료를 보낼 수 있다. |
+| 완료 송신 실패 | 예외 없이 연결을 정리하고 지연 완료로 자동 재전송하지 않는다. |
 | 턴 식별자·질문 우선 | 잘못된 ID는 오류이며, 질문의 발화 ID 대조를 유지한다. 녹음·질문 응답 전송 대기 중 자동 해설은 무시하고 질문 종료 뒤에는 수용한다. |
 | 자동 해설 중단·오류 | EOF 전후 사용자 발화, 서버 취소, 로컬 중단·출력 순서 오류, 턴 오류에서 지연 출력을 무시하고 다음 턴을 받는다. 이전 질문의 ID로 자동 해설 취소를 보내지 않는다. |
 | 오탐·상한 폐기와 다음 발화 | PCM 없이 misfire 한 번만 보내고 늦은 turn_start를 무시하며 새 ID로 다음 입력을 제출한다. |
@@ -223,7 +226,7 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 
 [자동 해설 정책](../../../docs/audio-core-handoff.md#자동-해설-정책)을 구현할 때 추가·보강할 시나리오다.
 아래 항목은 현재 자동 테스트의 통과 결과나 위 실행 수에 포함하지 않는다. 기존 EOF·재생 완료 구분과 지연 출력 폐기 검사는 재사용한다.
-Web의 발화 없는 턴 수용·로컬 끼어들기·취소·오류 처리는 위 `core-socket.test.mjs`에서 검증했다. 아래는 실제 Core 송신·상태 변경·결과 통지까지 연결하는 검증이다.
+Web의 발화 없는 턴 수용·로컬 끼어들기·취소·오류 처리와 `playback_end` 송신은 위 `core-socket.test.mjs`에서 검증했다. 아래는 실제 Core 송신·상태 변경·결과 통지까지 연결하는 검증이다.
 
 | 경계 | 추가·보강할 검증 |
 | --- | --- |
@@ -231,12 +234,12 @@ Web의 발화 없는 턴 수용·로컬 끼어들기·취소·오류 처리는 �
 | Core 자동 제공 기록 | 정상 재생 완료와 오류가 아닌 중단은 제공 처리하고, 생성·전송·재생 오류는 제공 처리하지 않는다. 사용자 발화·명시적 중단·작품 전환 및 관람 종료·탭 숨김과 연결 실패의 구분을 포함한다. 질문·재설명 결과는 기존 제공 기록을 덮어쓰지 않는다. |
 | Core 미식별 안내 | UNKNOWN·UNCERTAIN 고정 안내에서 RAG를 호출하지 않고 작품별 제공 기록을 만들지 않는다. 안내 시점·반복 기준 확정 후 중복 안내 억제도 검사한다. |
 | Core–Web 턴 계약 | 실제 Core가 발화 ID 없는 자동 해설 턴을 보내 Web이 수용한다. 추가 질의는 발화 ID와 새 턴을 연결하고, 질문 PCM·발화 종료를 받은 뒤 STT·RAG·TTS로 진행한다. |
-| Web 재생 결과 통지 | 전송 종료·전체 WAV 수신·마지막 정상 재생 종료를 확인한 뒤 해당 턴의 정상 완료를 통지한다. 일시적으로 빈 큐·발화 중단·오류를 정상 완료로 보고하지 않는다. |
+| Web 재생 결과 통지 | Web이 마지막 정상 재생 종료 뒤 보낸 `playback_end`로 실제 Core의 대상 작품만 제공 처리된다. 일시적으로 빈 큐·발화 중단·오류에서 완료를 통지하지 않으며, 지연 통지가 다른 턴의 기록을 바꾸지 않는다. |
 | Core–Web 끼어들기 | Web은 서버 응답 전에 현재·대기 음성을 비우고 Core는 이전 생성을 취소한다. 서버 전송 종료 후 재생 중인 경우도 포함하며, 이전 턴의 지연 WAV·종료·취소·오류·결과 통지가 새 턴을 변경하지 않는다. |
 
 Web 연결 검사는 `core-socket.test.mjs`, 구절·큐 검사는 `receiver.test.mjs`·`playback.test.mjs`에서 보강한다.
 Core의 상태·호출·취소 검사는 [Core 테스트](../../core/tests/)에서 확인하며, Web의 소켓·재생 대체 검사로 검증했다고 보고하지 않는다.
-실제 Core·TTS 공급자·브라우저 청취는 통합 검증으로 별도 확인한다. 결과 통지 이벤트의 이름·payload는 아직 확정하지 않았다.
+실제 Core·TTS 공급자·브라우저 청취는 통합 검증으로 별도 확인한다. 정상 완료는 Core PR #60의 `playback_end` 계약에 연결했으며, 명시적 중단·브라우저 오류의 별도 통지는 후속 계약 대상이다.
 
 ## 프레임·센서 테스트
 
