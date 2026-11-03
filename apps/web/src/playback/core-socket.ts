@@ -75,7 +75,6 @@ export class CoreAudioSocket {
   private currentSessionId: string | null = null;
   private utterance: { id: string; state: "recording" | "submitted" | "discarded" } | null = null;
   private ref: AudioTurnRef | null = null;
-  private turnUtteranceId: string | null = null;
   private lastSeq = -1;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -111,6 +110,7 @@ export class CoreAudioSocket {
     if (!this.ready) return null;
     const utteranceId = crypto.randomUUID();
     this.utterance = { id: utteranceId, state: "recording" };
+    this.ref = null;
     this.receiver.speechStart(utteranceId);
     return this.send({ type: "speech_start", client_utterance_id: utteranceId }) ? utteranceId : null;
   }
@@ -137,6 +137,7 @@ export class CoreAudioSocket {
   }
 
   cancel(): void {
+    this.ref = null;
     if (this.ready && this.utterance && this.utterance.state !== "discarded") {
       this.utterance.state = "discarded";
       this.send({ type: "speech_misfire", client_utterance_id: this.utterance.id });
@@ -153,7 +154,6 @@ export class CoreAudioSocket {
     this.currentSessionId = null;
     this.utterance = null;
     this.ref = null;
-    this.turnUtteranceId = null;
     this.lastSeq = -1;
     socket?.close();
     this.receiver.disconnect();
@@ -180,8 +180,7 @@ export class CoreAudioSocket {
   }
 
   private currentTurn(turnId: unknown): boolean {
-    return !!this.ref && this.ref.turnId === turnId
-      && this.utterance?.id === this.turnUtteranceId && this.utterance.state !== "discarded";
+    return !!this.ref && this.ref.turnId === turnId;
   }
 
   private receive(data: unknown): void {
@@ -221,12 +220,19 @@ export class CoreAudioSocket {
     this.lastSeq = event.seq;
     const payload = object(event.payload);
     if (event.type === "turn_start") {
-      if (!id(payload.turn_id) || !id(payload.client_utterance_id)) throw new Error("Core 턴 식별자가 올바르지 않습니다.");
-      if (payload.client_utterance_id !== this.utterance?.id || this.utterance.state === "discarded") return;
-      // shortcut: PR #6은 문맥 버전이 없다. 더미 왕복에만 0을 쓰며 작품 연동 전에 Core의 버전을 받아야 한다.
-      this.ref = { sessionId: this.sessionId, turnId: payload.turn_id, artworkContextVersion: 0 };
-      this.turnUtteranceId = payload.client_utterance_id;
-      this.receiver.activate(this.ref);
+      const utteranceId = payload.client_utterance_id;
+      if (!id(payload.turn_id) || (utteranceId != null && !id(utteranceId))) {
+        throw new Error("Core 턴 식별자가 올바르지 않습니다.");
+      }
+      if (utteranceId == null) {
+        // 사용자 질문이 진행 중이면 늦게 도착한 자동 해설로 덮어쓰지 않는다.
+        if (this.utterance && this.utterance.state !== "discarded") return;
+      } else if (utteranceId !== this.utterance?.id || this.utterance.state === "discarded") return;
+      // shortcut: Core가 문맥 버전을 보내지 않아 0을 쓴다. 작품 문맥 이벤트 연동 때 실제 버전을 받는다.
+      const ref = { sessionId: this.sessionId, turnId: payload.turn_id, artworkContextVersion: 0 };
+      if (!this.receiver.activate(ref)) return;
+      this.ref = ref;
+      if (utteranceId == null) this.utterance = null;
     } else if (event.type === "transcript") {
       if (this.currentTurn(payload.turn_id)) {
         if (typeof payload.text !== "string") throw new Error("Core 전사 결과가 올바르지 않습니다.");
@@ -235,20 +241,25 @@ export class CoreAudioSocket {
     } else if (event.type === "turn_end") {
       if (this.currentTurn(payload.turn_id)) {
         if (!integer(payload.total_chunks)) throw new Error("Core 출력 개수가 올바르지 않습니다.");
+        // 질문 전송이 끝나면 다음 Core 턴을 허용한다. 실제 재생 완료는 수신부가 판단한다.
+        this.utterance = null;
         if (!this.receiver.finish(this.ref!, payload.total_chunks)) {
+          this.ref = null;
           this.callbacks.onError(this.receiver.snapshot.error ?? "Core 출력 종료를 처리하지 못했습니다.");
         }
       }
     } else if (event.type === "turn_cancel") {
       if (this.currentTurn(payload.turn_id)) {
         this.receiver.cancel(this.ref!);
-        this.utterance!.state = "discarded";
+        this.ref = null;
+        if (this.utterance) this.utterance.state = "discarded";
       }
     } else if (event.type === "error") {
       if (payload.turn_id && !this.currentTurn(payload.turn_id)) return;
-      if (payload.client_utterance_id && payload.client_utterance_id !== this.utterance?.id) return;
+      if (payload.client_utterance_id && (payload.client_utterance_id !== this.utterance?.id || this.utterance.state === "discarded")) return;
       if (typeof payload.code !== "string" || typeof payload.message !== "string") throw new Error("Core 오류 형식이 올바르지 않습니다.");
       if (payload.turn_id || payload.client_utterance_id) {
+        this.ref = null;
         this.receiver.stop();
         if (this.utterance) this.utterance.state = "discarded";
       }

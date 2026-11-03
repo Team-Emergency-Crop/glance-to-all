@@ -77,7 +77,7 @@ const playback = new PlaybackQueue({
     receiver?.observePlaybackEvent(type, item);
     if (type === "error" && core.ready) {
       core.cancel();
-      element("core-message").textContent = "응답을 재생하지 못해 턴을 취소했습니다. 재생 오류를 확인한 뒤 다시 질문하세요.";
+      element("core-message").textContent = "응답을 재생하지 못해 재생을 중단했습니다. 재생 오류를 확인한 뒤 다시 질문하세요.";
     }
     const labels = { started: "시작", ended: "정상 완료", stopped: "중단·큐 비우기", error: "실패" };
     log(`구절 재생 ${labels[type]}${item ? ` · ${item.label}` : ""}`);
