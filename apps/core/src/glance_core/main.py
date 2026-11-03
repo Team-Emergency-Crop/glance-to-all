@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from uuid import uuid4
 
 import grpc
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from google.protobuf.json_format import MessageToDict
 from pydantic import BaseModel, ValidationError
@@ -40,6 +41,20 @@ from glance_core.rag.catalog import ARTWORK_TO_RECORD_IDS
 
 logger = logging.getLogger("glance_core")
 
+
+def describe_failure(error: BaseException) -> str:
+    """예외 클래스와 cause 체인의 클래스 이름, HTTP 상태코드만 요약한다. 메시지·헤더·URL은 담지 않는다."""
+    names: list[str] = []
+    status: int | None = None
+    current: BaseException | None = error
+    while current is not None and len(names) < 8:
+        names.append(type(current).__name__)
+        if status is None and isinstance(current, httpx.HTTPStatusError):
+            status = current.response.status_code
+        current = current.__cause__
+    text = " <- ".join(names)
+    return f"{text} status={status}" if status is not None else text
+
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
 
@@ -59,8 +74,8 @@ async def lifespan(app: FastAPI):
     try:
         app.state.rag = await rag_stack.enter_async_context(open_rag(ARTWORK_TO_RECORD_IDS))
     except Exception as error:
-        # 키·URL 값이 섞일 수 있는 예외 메시지는 남기지 않고 종류만 기록한다.
-        logger.error("RAG를 시작하지 못했습니다(%s). RAG 없이 기동합니다.", type(error).__name__)
+        # 키·URL 값이 섞일 수 있는 예외 메시지는 남기지 않고 종류·원인 클래스·상태코드만 기록한다.
+        logger.error("RAG를 시작하지 못했습니다(%s). RAG 없이 기동합니다.", describe_failure(error))
         app.state.rag = None
     # 키가 없거나 설정이 잘못돼도 Core는 뜨고, 음성 응답만 VOICE_NOT_CONFIGURED로 거절한다.
     voice: GeminiVoice | None

@@ -76,7 +76,9 @@ async def _check_status(response: httpx.Response, service: str) -> None:
             code = f" ({candidate})"
     except RagAdapterError:
         pass
-    raise RagAdapterError(f"{service}: HTTP {response.status_code}{code}")
+    # 진단용으로 원인 체인에 상태코드만 남긴다. 요청·응답 본문과 헤더는 담지 않는다.
+    cause = httpx.HTTPStatusError("HTTP 오류 응답", request=response.request, response=response)
+    raise RagAdapterError(f"{service}: HTTP {response.status_code}{code}") from cause
 
 
 async def _request_json(
@@ -91,8 +93,8 @@ async def _request_json(
         ) as response:
             await _check_status(response, service)
             return _json_object(await _read_limited(response, service, MAX_JSON_BYTES), service)
-    except httpx.HTTPError:
-        raise RagAdapterError(f"{service}: 연결 오류 또는 timeout") from None
+    except httpx.HTTPError as error:
+        raise RagAdapterError(f"{service}: 연결 오류 또는 timeout") from error
 
 
 class OpenAIQueryEmbedder:
@@ -356,5 +358,5 @@ class OpenAITextModel:
                     elif kind in {"error", "response.failed", "response.incomplete", "response.refusal.delta", "response.refusal.done"}:
                         raise RagAdapterError(f"OpenAI: 정상 완료 대신 {kind} 이벤트를 받았습니다")
                 raise RagAdapterError("OpenAI: response.completed 이전에 스트림이 종료됐습니다")
-        except httpx.HTTPError:
-            raise RagAdapterError("OpenAI generation: 연결 오류 또는 timeout") from None
+        except httpx.HTTPError as error:
+            raise RagAdapterError("OpenAI generation: 연결 오류 또는 timeout") from error

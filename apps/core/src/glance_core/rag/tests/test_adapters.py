@@ -124,6 +124,10 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertIn(str(status), str(raised.exception))
                 self.assertNotIn("secret", str(raised.exception))
+                cause = raised.exception.__cause__
+                self.assertIsInstance(cause, httpx.HTTPStatusError)
+                self.assertEqual(cause.response.status_code, status)
+                self.assertNotIn("secret", str(cause))
 
     async def test_timeout_is_normalized_without_request_details(self):
         def handle(request):
@@ -134,6 +138,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 await JevDecisionModel(settings(), client).decide(RagRequest.from_core(make_context(), "질문"))
             self.assertNotIn("secret", str(raised.exception))
             self.assertIn("timeout", str(raised.exception))
+            self.assertIsInstance(raised.exception.__cause__, httpx.ReadTimeout)
 
     async def test_collection_contract_and_filter_are_preserved(self):
         requests = []
