@@ -17,6 +17,8 @@ export default defineConfig({
         "/rag_lab": "/rag-lab.html",
         "/rag_lab/": "/rag-lab.html",
         // RAG 실험실 별칭 끝.
+        "/visit_lab": "/visit-lab.html",
+        "/visit_lab/": "/visit-lab.html",
       };
       server.middlewares.use((request, _response, next) => {
         const url = new URL(request.url ?? "/", "http://localhost");
@@ -33,6 +35,7 @@ export default defineConfig({
         audioLab: fileURLToPath(new URL("./audio-lab.html", import.meta.url)),
         captureLab: fileURLToPath(new URL("./capture-lab.html", import.meta.url)),
         s1Lab: fileURLToPath(new URL("./s1-lab.html", import.meta.url)),
+        visitLab: fileURLToPath(new URL("./visit-lab.html", import.meta.url)),
         // RAG 실험실: 배포용 정적 빌드에 포함합니다.
         ragLab: fileURLToPath(new URL("./rag-lab.html", import.meta.url)),
       },

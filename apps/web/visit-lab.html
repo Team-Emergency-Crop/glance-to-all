@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Glance-To-All 카메라 · Core 통합</title>
+  </head>
+  <body>
+    <main id="s1-lab">
+      <nav aria-label="개발 화면 이동">
+        <a href="/">← 개발 연결 확인</a> · <a href="/audio_lab">오디오 실험실</a>
+      </nav>
+      <p class="eyebrow">GLANCE-TO-ALL · WEB 통합</p>
+      <h1>카메라 → Core 프레임 전송</h1>
+      <p>Core 세션을 연결하고 카메라를 켜면, 폰이 멈출 때마다 가장 선명한 1장을 골라 Core의 <code>/api/sessions/{id}/frames</code>로 보냅니다. 마이크·음성 질문은 오디오 실험실에서 확인하세요.</p>
+
+      <section aria-labelledby="core-heading">
+        <h2 id="core-heading">Core 세션</h2>
+        <div class="status"><span>연결 상태</span><strong id="core-state" role="status">미연결</strong></div>
+        <div class="actions">
+          <button id="core-connect" type="button">Core 연결</button>
+          <button id="core-disconnect" type="button" disabled>연결 종료</button>
+        </div>
+        <p id="core-message" role="status">카메라 전송에는 Core 세션이 필요합니다. 연결 전에는 프레임을 보내지 않습니다.</p>
+        <dl class="device-details">
+          <div><dt>세션 ID</dt><dd id="core-session">없음</dd></div>
+          <div><dt>다음 frame_seq</dt><dd id="next-seq">–</dd></div>
+        </dl>
+      </section>
+
+      <section aria-labelledby="camera-heading">
+        <h2 id="camera-heading">카메라 · 자이로</h2>
+        <div class="status"><span>판정</span><strong id="gate-state" role="status">시작 전</strong></div>
+        <div class="preview-frame">
+          <video id="preview" autoplay muted playsinline></video>
+        </div>
+        <div class="actions">
+          <button id="start" type="button">카메라 · 센서 시작</button>
+          <button id="stop" type="button" disabled>종료</button>
+          <button id="manual-send" type="button" disabled>프레임 1장 수동 전송 (개발용)</button>
+        </div>
+        <p id="message" role="status">센서가 없는 PC에서는 카메라를 켠 뒤 수동 전송으로 확인하세요.</p>
+        <p id="upload-status" role="status">아직 전송한 프레임이 없습니다.</p>
+        <dl class="device-details">
+          <div><dt>회전 속도 RMS(최근 200ms)</dt><dd id="live-rms">–</dd></div>
+          <div><dt>트랙(해상도 · fps)</dt><dd id="live-track">–</dd></div>
+        </dl>
+      </section>
+
+      <section aria-labelledby="events-heading">
+        <h2 id="events-heading">이벤트</h2>
+        <pre id="events" role="log" aria-label="이벤트 기록">아직 실행한 동작이 없습니다.</pre>
+      </section>
+    </main>
+    <script type="module" src="/src/visit-lab.ts"></script>
+  </body>
+</html>

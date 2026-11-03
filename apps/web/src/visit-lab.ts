@@ -1,0 +1,345 @@
+import "./style.css";
+import "./capture-lab.css";
+import "./s1-lab.css";
+import { centerRoi, computeFrameMetrics } from "./capture/frame-metrics";
+import { FrameUploader, type UploadResult } from "./capture/frame-uploader";
+import { DEG_TO_RAD, MotionGate, rotationMagnitude } from "./capture/motion";
+import { pickBestIndex, stillFrameScore } from "./capture/still-capture";
+import { PlaybackQueue } from "./playback/queue";
+import { AudioReceiver } from "./playback/receiver";
+import { CoreAudioSocket } from "./playback/core-socket";
+
+// 정지 캡처 설정입니다. s1-lab.ts와 같은 값입니다.
+const ROI_FRACTION = 0.5;
+const METRICS_MAX_WIDTH = 160;
+const BURST_COUNT = 3;
+const BURST_INTERVAL_MS = 200;
+const SEND_WIDTH = 960;
+const SEND_QUALITY = 0.7;
+const MOTION_NOTICE_MS = 2000;
+
+type WakeLockHandle = { release(): Promise<void> };
+type WakeLockApi = { request(type: "screen"): Promise<WakeLockHandle> };
+type MotionPermission = { requestPermission?: () => Promise<"granted" | "denied"> };
+type BurstFrame = { canvas: HTMLCanvasElement; score: number };
+
+const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const video = element<HTMLVideoElement>("preview");
+const startButton = element<HTMLButtonElement>("start");
+const stopButton = element<HTMLButtonElement>("stop");
+const manualButton = element<HTMLButtonElement>("manual-send");
+const connectButton = element<HTMLButtonElement>("core-connect");
+const disconnectButton = element<HTMLButtonElement>("core-disconnect");
+
+const setText = (id: string, text: string) => {
+  element(id).textContent = text;
+};
+const errorText = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+const logLines: string[] = [];
+function log(message: string) {
+  logLines.push(`${new Date().toLocaleTimeString("ko-KR")} · ${message}`);
+  if (logLines.length > 30) logLines.shift();
+  setText("events", logLines.join("\n"));
+}
+
+// ---------------------------------------------------------------- Core 연결 (기존 playback 코드를 읽기 전용으로 사용)
+const playback = new PlaybackQueue();
+const receiver = new AudioReceiver(playback);
+const uploader = new FrameUploader({ log });
+
+const coreLabels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
+const core = new CoreAudioSocket(receiver, {
+  onState(state, message) {
+    setText("core-state", coreLabels[state]);
+    setText("core-message", message);
+    connectButton.disabled = state === "connecting" || state === "ready";
+    disconnectButton.disabled = state === "idle" || state === "error";
+    syncSession();
+    log(`Core · ${coreLabels[state]} · ${message}`);
+  },
+  onTranscript() {},
+  onError(message) {
+    setText("core-message", message);
+    log(`Core 오류 · ${message}`);
+  },
+});
+
+/** Core의 현재 세션 ID를 업로더에 반영합니다. 세션이 바뀌면 진행 중인 업로드가 취소되고 순번이 0으로 돌아갑니다. */
+function syncSession(): string | null {
+  const sessionId = core.sessionId;
+  uploader.setSession(sessionId);
+  setText("core-session", sessionId ?? "없음");
+  setText("next-seq", sessionId === null ? "–" : String(uploader.nextSeq));
+  return sessionId;
+}
+
+connectButton.onclick = () => {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  core.connect(`${protocol}//${location.host}/ws/session`);
+};
+disconnectButton.onclick = () => core.disconnect();
+
+// ---------------------------------------------------------------- 상태
+let stream: MediaStream | null = null;
+let track: MediaStreamTrack | null = null;
+let wakeLock: WakeLockHandle | null = null;
+let displayTimer: number | null = null;
+let motionNoticeTimer: number | null = null;
+const gate = new MotionGate();
+let previousState = gate.state;
+let lastSampleTime = 0;
+let bursting = false;
+// 판정이 바뀔 때마다 올립니다. 버스트 도중 한 번이라도 바뀌었으면 취소합니다.
+let motionEpoch = 0;
+const metricsCanvas = document.createElement("canvas");
+const metricsContext = metricsCanvas.getContext("2d", { willReadFrequently: true });
+
+// ---------------------------------------------------------------- 시작·종료
+async function start() {
+  if (stream) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setText("message", "이 주소에서는 카메라를 쓸 수 없습니다. https 또는 localhost로 여세요.");
+    return;
+  }
+  startButton.disabled = true;
+  try {
+    // iOS 모션 권한은 반드시 사용자 클릭 안에서, 다른 await보다 먼저 요청해야 합니다.
+    let motionDenied = false;
+    const permission = (globalThis as unknown as { DeviceMotionEvent?: MotionPermission }).DeviceMotionEvent?.requestPermission;
+    if (typeof permission === "function") {
+      motionDenied = (await permission.call(globalThis.DeviceMotionEvent)) !== "granted";
+    }
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: false,
+    });
+    track = stream.getVideoTracks()[0];
+    track.addEventListener("ended", () => void stop());
+    video.srcObject = stream;
+    await video.play();
+    gate.reset();
+    previousState = gate.state;
+    lastSampleTime = 0;
+    motionEpoch++;
+    if (!motionDenied) window.addEventListener("devicemotion", onDeviceMotion);
+    displayTimer = window.setInterval(refreshLive, 100);
+    stopButton.disabled = false;
+    manualButton.disabled = false;
+    setText(
+      "message",
+      motionDenied
+        ? "모션 센서 권한이 거부되어 자동 캡처는 쓸 수 없습니다. 수동 전송만 가능합니다."
+        : "폰을 작품 쪽으로 향하고 가만히 두면 정지 캡처 후 Core로 전송합니다.",
+    );
+    await acquireWakeLock();
+    log(`카메라 시작 · ${trackSummary()}`);
+    if (!motionDenied) {
+      motionNoticeTimer = window.setTimeout(() => {
+        if (stream && lastSampleTime === 0) {
+          setText("message", "DeviceMotion 이벤트가 오지 않습니다. 센서가 없거나 막힌 기기에서는 수동 전송으로 확인하세요.");
+        }
+      }, MOTION_NOTICE_MS);
+    }
+  } catch (error) {
+    await stop();
+    setText("message", `시작하지 못했습니다: ${errorText(error)}`);
+    log(`시작 실패: ${errorText(error)}`);
+  }
+}
+
+async function stop() {
+  const wasRunning = stream !== null;
+  window.removeEventListener("devicemotion", onDeviceMotion);
+  if (displayTimer !== null) window.clearInterval(displayTimer);
+  displayTimer = null;
+  if (motionNoticeTimer !== null) window.clearTimeout(motionNoticeTimer);
+  motionNoticeTimer = null;
+  stream?.getTracks().forEach((item) => item.stop());
+  stream = null;
+  track = null;
+  video.srcObject = null;
+  lastSampleTime = 0;
+  motionEpoch++; // 진행 중인 버스트를 취소합니다.
+  const handle = wakeLock;
+  wakeLock = null;
+  if (handle) await handle.release().catch(() => undefined);
+  startButton.disabled = false;
+  stopButton.disabled = true;
+  manualButton.disabled = true;
+  setText("gate-state", "시작 전");
+  if (wasRunning) log("카메라 종료");
+}
+
+async function acquireWakeLock() {
+  const api = (navigator as unknown as { wakeLock?: WakeLockApi }).wakeLock;
+  if (!api) return log("Wake Lock 미지원: 화면이 꺼질 수 있습니다.");
+  wakeLock = await api.request("screen").catch((error) => {
+    log(`Wake Lock 실패: ${errorText(error)}`);
+    return null;
+  });
+}
+
+function trackSummary() {
+  const current = track?.getSettings() ?? {};
+  const fps = current.frameRate === undefined ? "?" : current.frameRate.toFixed(0);
+  return `${current.width ?? "?"}×${current.height ?? "?"} · ${fps} fps`;
+}
+
+// ---------------------------------------------------------------- 자이로 → 정지 판정
+function onDeviceMotion(event: DeviceMotionEvent) {
+  const rate = event.rotationRate;
+  if (!rate) return;
+  const magnitude = rotationMagnitude(rate.alpha, rate.beta, rate.gamma);
+  if (magnitude === null) return;
+  const time = event.timeStamp || performance.now();
+  const state = gate.push(time, magnitude * DEG_TO_RAD);
+  lastSampleTime = time;
+  if (state !== previousState) motionEpoch++;
+  // MOVING → STILL이 되는 순간마다 한 번만 캡처합니다.
+  if (state === "STILL" && previousState !== "STILL") {
+    log(`정지 진입 · RMS ${gate.rms.toFixed(4)} rad/s`);
+    void onStill();
+  } else if (state === "MOVING" && previousState === "STILL") {
+    log("이동 감지");
+  }
+  previousState = state;
+}
+
+function refreshLive() {
+  setText("gate-state", gate.state === "STILL" ? "정지 (STILL)" : "이동 (MOVING)");
+  setText("live-rms", `${gate.rms.toFixed(4)} rad/s (임계 ${gate.options.thresholdRadPerSec})`);
+  setText("live-track", trackSummary());
+  setText("next-seq", core.sessionId === null ? "–" : String(uploader.nextSeq));
+}
+
+// ---------------------------------------------------------------- 정지 캡처 → 전송
+async function onStill() {
+  if (bursting) return;
+  const sessionId = syncSession();
+  if (sessionId === null) return log("Core 세션이 없어 캡처를 건너뜁니다.");
+  // 이전 프레임이 처리 중이면 새 정지는 보내지 않습니다.
+  if (!uploader.canSend) return log("이전 프레임을 처리 중이라 이번 정지는 건너뜁니다.");
+  await runBurst(sessionId);
+}
+
+function grabFrame(): BurstFrame {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (!metricsContext || width === 0 || height === 0) throw new Error("카메라 프레임이 아직 없습니다.");
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")!.drawImage(video, 0, 0, width, height);
+
+  const roi = centerRoi(width, height, ROI_FRACTION);
+  const scale = Math.min(1, METRICS_MAX_WIDTH / roi.width);
+  metricsCanvas.width = Math.max(3, Math.round(roi.width * scale));
+  metricsCanvas.height = Math.max(3, Math.round(roi.height * scale));
+  metricsContext.drawImage(canvas, roi.x, roi.y, roi.width, roi.height, 0, 0, metricsCanvas.width, metricsCanvas.height);
+  const metrics = computeFrameMetrics(metricsContext.getImageData(0, 0, metricsCanvas.width, metricsCanvas.height));
+  return { canvas, score: stillFrameScore(metrics.sharpness, metrics.satRatio) };
+}
+
+function toJpeg(canvas: HTMLCanvasElement, quality: number) {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("JPEG 인코딩 실패"))), "image/jpeg", quality);
+  });
+}
+
+/** 원본을 SEND_WIDTH 폭 JPEG로 줄입니다. */
+function encodeForUpload(source: HTMLCanvasElement) {
+  const width = Math.min(SEND_WIDTH, source.width);
+  const output = document.createElement("canvas");
+  output.width = width;
+  output.height = Math.round((source.height * width) / source.width);
+  output.getContext("2d")!.drawImage(source, 0, 0, output.width, output.height);
+  return toJpeg(output, SEND_QUALITY);
+}
+
+async function runBurst(sessionId: string) {
+  bursting = true;
+  const epoch = motionEpoch;
+  const interrupted = () => !stream || motionEpoch !== epoch || gate.state !== "STILL";
+  const frames: BurstFrame[] = [];
+  try {
+    for (let index = 0; index < BURST_COUNT; index++) {
+      if (index > 0) await sleep(BURST_INTERVAL_MS);
+      if (interrupted()) return log(`버스트 취소: 이동 감지 또는 종료 (${frames.length}/${BURST_COUNT}장) · 전송 안 함`);
+      frames.push(grabFrame());
+    }
+    const best = frames[pickBestIndex(frames.map((frame) => frame.score))];
+    const blob = await encodeForUpload(best.canvas);
+    if (interrupted()) return log("버스트 취소: 인코딩 중 이동 감지 · 전송 안 함");
+    report(await uploader.submit(sessionId, blob), blob.size);
+  } catch (error) {
+    log(`캡처 실패: ${errorText(error)}`);
+  } finally {
+    bursting = false;
+    syncSessionDisplay();
+  }
+}
+
+/** 개발용: 정지 판정과 관계없이 지금 프레임 1장을 보냅니다. */
+async function manualSend() {
+  const sessionId = syncSession();
+  if (!stream || sessionId === null) return setText("upload-status", "카메라를 켜고 Core 세션을 연결한 뒤 보내세요.");
+  if (bursting || !uploader.canSend) return setText("upload-status", "이전 프레임을 처리 중입니다.");
+  bursting = true;
+  try {
+    const blob = await encodeForUpload(grabFrame().canvas);
+    report(await uploader.submit(sessionId, blob), blob.size);
+  } catch (error) {
+    setText("upload-status", `수동 전송 실패: ${errorText(error)}`);
+    log(`수동 전송 실패: ${errorText(error)}`);
+  } finally {
+    bursting = false;
+    syncSessionDisplay();
+  }
+}
+
+function report(result: UploadResult, bytes: number) {
+  const kb = `${(bytes / 1024).toFixed(0)} KB`;
+  switch (result.status) {
+    case "sent": {
+      const outcome = (result.body as { outcome?: string } | null)?.outcome;
+      return setText("upload-status", `프레임 #${result.seq} 전송 완료 · ${kb}${outcome ? ` · 인식 결과 ${outcome}` : ""}`);
+    }
+    case "rejected":
+      return setText("upload-status", `프레임 #${result.seq} 서버가 받지 않음 (HTTP ${result.httpStatus}) · 앱은 계속 동작합니다.`);
+    case "failed":
+      return setText("upload-status", `프레임 #${result.seq} 전송 실패: ${result.message}`);
+    case "discarded":
+      return setText("upload-status", `프레임 #${result.seq} 폐기: 세션이 끝나거나 바뀌었습니다.`);
+    case "skipped":
+      return setText("upload-status", `전송 건너뜀: ${result.reason}`);
+  }
+}
+
+function syncSessionDisplay() {
+  setText("next-seq", core.sessionId === null ? "–" : String(uploader.nextSeq));
+}
+
+// ---------------------------------------------------------------- 연결
+startButton.onclick = () => void start();
+stopButton.onclick = () => void stop();
+manualButton.onclick = () => void manualSend();
+// 탭이 숨겨지면 카메라·센서를 멈추고, 다시 보여도 자동으로 켜지 않습니다.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") void stop();
+});
+window.addEventListener("pagehide", () => {
+  void stop();
+  core.disconnect();
+});
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    void stop();
+    core.dispose();
+    uploader.setSession(null);
+    receiver.dispose();
+    playback.dispose();
+  });
+}
