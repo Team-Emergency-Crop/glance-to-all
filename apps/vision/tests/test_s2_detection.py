@@ -1,5 +1,7 @@
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -12,7 +14,7 @@ from glance_vision.detection import (
     letterbox,
     load_detection_config,
 )
-from glance_vision.detection.config import APP_ROOT, config_from_dict
+from glance_vision.detection.config import APP_ROOT, MODEL_ENV, config_from_dict
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s2_detection.yaml"
 
@@ -70,9 +72,16 @@ class CenterTest(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     def test_relative_model_path_is_app_root_based(self):
-        config = load_detection_config(CONFIG_PATH)
+        with mock.patch.dict(os.environ, {MODEL_ENV: ""}):
+            config = load_detection_config(CONFIG_PATH)
         self.assertTrue(Path(config.model).is_relative_to(APP_ROOT))
         self.assertIsNone(config.conf)
+
+    def test_env_overrides_yaml_model(self):
+        with mock.patch.dict(os.environ, {MODEL_ENV: "/models/det/artifact_det.onnx"}):
+            self.assertEqual(load_detection_config(CONFIG_PATH).model, "/models/det/artifact_det.onnx")
+        with mock.patch.dict(os.environ, {MODEL_ENV: "models/det.onnx"}):
+            self.assertEqual(load_detection_config(CONFIG_PATH).model, str(APP_ROOT / "models/det.onnx"))
 
     def test_rejects_unknown_key_and_bad_threshold(self):
         with self.assertRaises(ValueError):

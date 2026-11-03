@@ -1,10 +1,12 @@
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 from glance_vision.embedding import ArtworkEmbedder, load_embedding_config, preprocess, rank_artworks
-from glance_vision.embedding.config import APP_ROOT, config_from_dict
+from glance_vision.embedding.config import APP_ROOT, MODEL_DIR_ENV, config_from_dict
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "s5_embedding.yaml"
 MEAN, STD = np.float32([0.485, 0.456, 0.406]), np.float32([0.229, 0.224, 0.225])
@@ -32,9 +34,15 @@ class RankTest(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     def test_yaml_resolves_relative_dir(self):
-        config = load_embedding_config(CONFIG_PATH)
-        self.assertTrue(Path(config.model_dir).is_absolute())
+        with mock.patch.dict(os.environ, {MODEL_DIR_ENV: ""}):
+            config = load_embedding_config(CONFIG_PATH)
+        self.assertTrue(Path(config.model_dir).is_relative_to(APP_ROOT))
         self.assertEqual(config.top_k, 5)
+
+    def test_env_overrides_yaml_model_dir(self):
+        with mock.patch.dict(os.environ, {MODEL_DIR_ENV: "/models/embedding"}):
+            config = load_embedding_config(CONFIG_PATH)
+        self.assertEqual((config.model_dir, config.top_k), ("/models/embedding", 5))
 
     def test_rejects_unknown_key_and_bad_value(self):
         with self.assertRaises(ValueError):
