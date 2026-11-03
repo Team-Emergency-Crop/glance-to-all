@@ -40,7 +40,10 @@ class VisionFakeSwitchTest(unittest.TestCase):
         self.assertTrue(any("FAKE VISION 사용 중(개발용)" in line for line in logs.output))
         self.assertIsInstance(app.state.vision, FakeVision)
         app.state.voice = None
-        with client.websocket_connect("/ws/session") as ws:
+        # 세션이 만들어질 때 환경 변수를 읽으므로 연결 전에 3프레임 확정으로 맞춘다.
+        with mock.patch.dict(os.environ, {"ARTWORK_CONFIRM_FRAMES": "3"}), client.websocket_connect(
+            "/ws/session"
+        ) as ws:
             session_id = ws.receive_json()["session_id"]
             session = app.state.sessions.get(session_id)
             for seq in range(3):

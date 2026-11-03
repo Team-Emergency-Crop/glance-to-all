@@ -14,6 +14,7 @@ from glance_core.api.events import (
     MAX_SPEECH_BYTES,
     ErrorPayload,
     PingEvent,
+    PlaybackEndEvent,
     SpeechEndEvent,
     SpeechMisfireEvent,
     SpeechStartEvent,
@@ -25,6 +26,7 @@ from glance_core.api.events import (
 from glance_core.clients.fake_vision import FakeVision
 from glance_core.clients.vision import VisionClient
 from glance_core.config import Settings
+from glance_core.orchestration.auto_commentary import AutoCommentary
 from glance_core.orchestration.rag_port import FakeRag
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.voice_turn import run_voice_turn
@@ -140,9 +142,11 @@ async def recognize_frame(session_id: str, request: Request, frame_seq: int = Qu
         raise HTTPException(
             status, detail={"code": error.code().name, "message": error.details()}
         ) from error
-    # 작품이 바뀌어도 진행 중인 턴 취소·이벤트 전송은 하지 않는다(정책 미정).
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
-    session.artwork.observe(response.outcome, selected)
+    change = session.artwork.observe(response.outcome, selected)
+    # 자동해설은 WebSocket 연결이 붙인 실행기가 처리한다.
+    if session.auto is not None:
+        await session.auto.on_observation(response.outcome, change)
     return MessageToDict(response, preserving_proto_field_name=True)
 
 
@@ -194,6 +198,14 @@ async def session_socket(websocket: WebSocket):
         if not task.cancelled():
             task.exception()
 
+    session.auto = AutoCommentary(
+        session,
+        send_event=send_json,
+        send_binary=send_bytes,
+        get_voice=lambda: getattr(websocket.app.state, "voice", None),
+        get_rag=lambda: websocket.app.state.rag,
+    )
+
     try:
         await send_json({"type": "session.created", "session_id": session.session_id, "mode": "scaffold"})
         while True:
@@ -224,7 +236,7 @@ async def session_socket(websocket: WebSocket):
                     {
                         "type": "error",
                         "code": "UNSUPPORTED_EVENT",
-                        "message": "현재 ping, speech_start, speech_end, speech_misfire만 구현되어 있습니다.",
+                        "message": "현재 ping, speech_start, speech_end, speech_misfire, playback_end만 구현되어 있습니다.",
                     }
                 )
                 continue
@@ -233,10 +245,23 @@ async def session_socket(websocket: WebSocket):
                     {"type": "pong", "session_id": session.session_id, "request_id": event.request_id}
                 )
             elif isinstance(event, SpeechStartEvent):
+                # 자동해설을 끊는 발화이면 취소 전에 그 작품을 완료로 기록한다.
+                session.auto.on_user_speech_start()
                 await cancel_current_turn("barge_in")
                 turn_id = session.start_turn(event.client_utterance_id)
                 utterance_open, utterance_id, pcm = True, event.client_utterance_id, None
-                await emit(TurnStartPayload(turn_id=turn_id, client_utterance_id=utterance_id))
+                await emit(
+                    TurnStartPayload(
+                        turn_id=turn_id,
+                        trigger="user_speech",
+                        client_utterance_id=utterance_id,
+                        artwork_id=(
+                            session.artwork.current.artwork_id if session.artwork.current else None
+                        ),
+                    )
+                )
+            elif isinstance(event, PlaybackEndEvent):
+                session.auto.on_playback_end(event.turn_id)
             elif isinstance(event, SpeechMisfireEvent):
                 if utterance_open and event.client_utterance_id == utterance_id:
                     utterance_open, utterance_id, pcm = False, None, None
@@ -280,6 +305,7 @@ async def session_socket(websocket: WebSocket):
         pass
     finally:
         turn_task = session.turn_task
+        session.auto = None
         session.cancel_turn()
         if turn_task is not None:
             await asyncio.gather(turn_task, return_exceptions=True)

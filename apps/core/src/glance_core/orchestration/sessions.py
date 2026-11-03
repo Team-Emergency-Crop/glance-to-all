@@ -1,9 +1,13 @@
 import asyncio
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from glance_core.orchestration.artwork_state import ArtworkTracker
+from glance_core.orchestration.artwork_state import ArtworkTracker, tracker_from_env
 from glance_core.orchestration.turn_context import DialogueHistory
+
+if TYPE_CHECKING:
+    from glance_core.orchestration.auto_commentary import AutoCommentary
 
 
 @dataclass
@@ -16,9 +20,17 @@ class Session:
     turn_task: asyncio.Task | None = field(default=None, repr=False)
     _event_seq: int = field(default=0, repr=False)
     # 프레임별 Vision 관측으로 확정한 현재 작품.
-    artwork: ArtworkTracker = field(default_factory=ArtworkTracker, repr=False)
+    artwork: ArtworkTracker = field(default_factory=tracker_from_env, repr=False)
     # RAG에 넘길 최근 대화.
     history: DialogueHistory = field(default_factory=DialogueHistory, repr=False)
+    # 자동해설 상태. 해설을 끝까지 들은(playback_end) 작품, 작품별 오류 횟수, 현재 자동해설 턴.
+    auto_done: set[str] = field(default_factory=set, repr=False)
+    auto_attempts: dict[str, int] = field(default_factory=dict, repr=False)
+    auto_turn_id: str | None = None
+    auto_turn_artwork_id: str | None = None  # UNKNOWN 고정 안내 턴은 None
+    unknown_notified: bool = False  # NO_ARTWORK를 보기 전까지 UNKNOWN 안내는 한 번만
+    # WebSocket 연결이 붙인 자동해설 실행기. 연결이 없으면 None이다.
+    auto: "AutoCommentary | None" = field(default=None, repr=False)
 
     def next_event_seq(self) -> int:
         """서버 이벤트 seq. 세션 안에서 0부터 하나씩 늘린다."""
@@ -43,7 +55,8 @@ class Session:
         """진행 중인 턴 task를 취소하고 턴 상태를 비운다."""
         task, self.turn_task = self.turn_task, None
         self.turn_id = self.utterance_id = None
-        if task is not None and not task.done():
+        # 턴 task가 스스로 재시도 턴을 시작할 때 자기 자신을 취소하지 않는다.
+        if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
 
     @property

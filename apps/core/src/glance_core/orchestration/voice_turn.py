@@ -5,6 +5,7 @@ import logging
 import struct
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
+from enum import Enum
 
 from pydantic import BaseModel
 
@@ -28,6 +29,9 @@ from glance_core.voice import (
 
 INPUT_SAMPLE_RATE_HZ = 16000
 INSUFFICIENT_EVIDENCE_MESSAGE = "죄송해요, 이 질문에 답할 만한 근거를 찾지 못했어요."
+# 자동해설이 RAG에 보내는 고정 질문과, 작품을 식별하지 못했을 때 읽어 주는 고정 안내.
+AUTO_COMMENTARY_QUESTION = "이 작품에 대해 설명해 주세요."
+UNKNOWN_ARTWORK_MESSAGE = "식별할 수 없습니다."
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +55,84 @@ def pack_audio_frame(session_id: str, turn_id: str, chunk_seq: int, phrase: Synt
     return struct.pack(">I", len(header)) + header + audio.data
 
 
+class TurnOutcome(Enum):
+    COMPLETED = "completed"  # turn_end까지 전송했다.
+    CANCELLED = "cancelled"  # 취소·교체돼 더 보내지 않았다.
+    ERROR = "error"  # error 이벤트로 끝났다.
+
+
+async def _guarded_turn(
+    session: Session,
+    turn_id: str,
+    send_event: Callable[[dict], Awaitable[None]],
+    work: Callable[[Callable[[BaseModel], Awaitable[bool]]], Awaitable[bool]],
+) -> TurnOutcome:
+    """work(emit)을 실행하고 예외를 error 이벤트로 바꾼다. work는 turn_end를 보냈으면 True를 돌려준다.
+
+    emit은 현재 턴일 때만 보낸다. CancelledError는 그대로 전파한다.
+    """
+
+    async def emit(payload: BaseModel) -> bool:
+        if not session.is_current(turn_id):
+            return False
+        await send_event(build_server_event(session.session_id, session.next_event_seq(), payload))
+        return True
+
+    async def fail(code: str, message: str, retryable: bool) -> TurnOutcome:
+        sent = await emit(
+            ErrorPayload(
+                turn_id=turn_id,
+                client_utterance_id=session.utterance_id,
+                code=code,
+                message=message,
+                retryable=retryable,
+            )
+        )
+        return TurnOutcome.ERROR if sent else TurnOutcome.CANCELLED
+
+    try:
+        completed = await work(emit)
+        return TurnOutcome.COMPLETED if completed else TurnOutcome.CANCELLED
+    except VoiceError as error:
+        return await fail(error.code, str(error), error.retryable)
+    except Exception:
+        logger.exception("voice turn failed: turn_id=%s", turn_id)
+        return await fail("INTERNAL_ERROR", "음성 응답을 만드는 중 내부 오류가 발생했습니다.", False)
+
+
+async def _deliver(
+    session: Session,
+    turn_id: str,
+    deltas: AsyncIterator[str],
+    voice: GeminiVoice,
+    send_binary: Callable[[bytes], Awaitable[None]],
+    emit: Callable[[BaseModel], Awaitable[bool]],
+    phrase_settings: PhraseSettings | None,
+) -> str | None:
+    """텍스트 조각을 구절별 TTS로 보내고 turn_end를 낸다. 끝까지 보냈으면 전체 텍스트, 아니면 None."""
+    answer: list[str] = []
+
+    async def collected() -> AsyncIterator[str]:
+        async with aclosing(deltas) as stream:
+            async for delta in stream:
+                answer.append(delta)
+                yield delta
+
+    chunks = 0
+    speech = iter_speech(collected(), voice.synthesize, phrase_settings)
+    async with aclosing(speech) as phrases:
+        async for phrase in phrases:
+            if not session.is_current(turn_id):
+                return None
+            # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
+            await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase))
+            chunks += 1
+    # turn_end는 서버 전송이 끝났다는 뜻이며 Web 재생 완료가 아니다.
+    if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks)):
+        return "".join(answer).strip()
+    return None
+
+
 async def run_voice_turn(
     session: Session,
     turn_id: str,
@@ -61,7 +143,7 @@ async def run_voice_turn(
     send_binary: Callable[[bytes], Awaitable[None]],
     *,
     phrase_settings: PhraseSettings | None = None,
-) -> None:
+) -> TurnOutcome:
     """검증을 통과한 발화 하나를 처리한다. voice(공유 SDK 클라이언트)는 닫지 않는다.
 
     보내기 직전마다 현재 턴인지 확인해 취소·교체된 턴의 늦은 출력은 버린다.
@@ -70,68 +152,82 @@ async def run_voice_turn(
     turn_end까지 정상 완료했을 때만 session.history에 남긴다.
     """
 
-    async def emit(payload: BaseModel) -> bool:
-        if not session.is_current(turn_id):
-            return False
-        await send_event(build_server_event(session.session_id, session.next_event_seq(), payload))
-        return True
-
-    try:
+    async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
         transcript = await voice.transcribe(AudioPayload(data=pcm, sample_rate_hz=INPUT_SAMPLE_RATE_HZ))
         text = transcript.text.strip()
         if not await emit(TranscriptPayload(turn_id=turn_id, text=text)):
-            return
+            return False
         if not text:
-            await emit(TurnEndPayload(turn_id=turn_id, total_chunks=0))
-            return
-        # 현재 질문은 question으로 따로 넘기므로, context에는 이전 대화만 담기도록 add_user보다 먼저 만든다.
-        context = build_turn_context(
-            session.session_id,
-            turn_id,
-            session.artwork.current,
-            session.artwork.context_version,
-            session.history,
-        )
-        session.history.add_user(text)
-        answer: list[str] = []
+            return await emit(TurnEndPayload(turn_id=turn_id, total_chunks=0))
+        return await _answer(session, turn_id, text, voice, rag, send_binary, emit, phrase_settings)
 
-        async def answer_deltas() -> AsyncIterator[str]:
-            deltas = text_deltas(rag.stream_answer(context, text), lambda: INSUFFICIENT_EVIDENCE_MESSAGE)
-            async with aclosing(deltas) as stream:
-                async for delta in stream:
-                    answer.append(delta)
-                    yield delta
+    return await _guarded_turn(session, turn_id, send_event, work)
 
-        chunks = 0
-        speech = iter_speech(answer_deltas(), voice.synthesize, phrase_settings)
-        async with aclosing(speech) as phrases:
-            async for phrase in phrases:
-                if not session.is_current(turn_id):
-                    return
-                # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
-                await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase))
-                chunks += 1
-        # turn_end는 서버 전송이 끝났다는 뜻이며 Web 재생 완료가 아니다.
-        if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks)):
-            session.history.add_assistant("".join(answer).strip())
-    except VoiceError as error:
-        await emit(
-            ErrorPayload(
-                turn_id=turn_id,
-                client_utterance_id=session.utterance_id,
-                code=error.code,
-                message=str(error),
-                retryable=error.retryable,
-            )
+
+async def _answer(
+    session: Session,
+    turn_id: str,
+    question: str,
+    voice: GeminiVoice,
+    rag: RagAnswerer,
+    send_binary: Callable[[bytes], Awaitable[None]],
+    emit: Callable[[BaseModel], Awaitable[bool]],
+    phrase_settings: PhraseSettings | None,
+) -> bool:
+    # 현재 질문은 question으로 따로 넘기므로, context에는 이전 대화만 담기도록 add_user보다 먼저 만든다.
+    context = build_turn_context(
+        session.session_id,
+        turn_id,
+        session.artwork.current,
+        session.artwork.context_version,
+        session.history,
+    )
+    session.history.add_user(question)
+    deltas = text_deltas(rag.stream_answer(context, question), lambda: INSUFFICIENT_EVIDENCE_MESSAGE)
+    answer = await _deliver(session, turn_id, deltas, voice, send_binary, emit, phrase_settings)
+    if answer is None:
+        return False
+    session.history.add_assistant(answer)
+    return True
+
+
+async def run_auto_turn(
+    session: Session,
+    turn_id: str,
+    voice: GeminiVoice,
+    rag: RagAnswerer,
+    send_event: Callable[[dict], Awaitable[None]],
+    send_binary: Callable[[bytes], Awaitable[None]],
+    *,
+    phrase_settings: PhraseSettings | None = None,
+) -> TurnOutcome:
+    """사용자 발화 없이 고정 질문으로 현재 작품 해설을 만든다(STT·transcript 없음)."""
+
+    async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
+        return await _answer(
+            session, turn_id, AUTO_COMMENTARY_QUESTION, voice, rag, send_binary, emit, phrase_settings
         )
-    except Exception:
-        logger.exception("voice turn failed: turn_id=%s", turn_id)
-        await emit(
-            ErrorPayload(
-                turn_id=turn_id,
-                client_utterance_id=session.utterance_id,
-                code="INTERNAL_ERROR",
-                message="음성 응답을 만드는 중 내부 오류가 발생했습니다.",
-                retryable=False,
-            )
-        )
+
+    return await _guarded_turn(session, turn_id, send_event, work)
+
+
+async def run_fixed_speech_turn(
+    session: Session,
+    turn_id: str,
+    text: str,
+    voice: GeminiVoice,
+    send_event: Callable[[dict], Awaitable[None]],
+    send_binary: Callable[[bytes], Awaitable[None]],
+    *,
+    phrase_settings: PhraseSettings | None = None,
+) -> TurnOutcome:
+    """RAG 없이 고정 문장을 TTS로 읽어 준다. 대화 기록에는 남기지 않는다."""
+
+    async def one_text() -> AsyncIterator[str]:
+        yield text
+
+    async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
+        spoken = await _deliver(session, turn_id, one_text(), voice, send_binary, emit, phrase_settings)
+        return spoken is not None
+
+    return await _guarded_turn(session, turn_id, send_event, work)

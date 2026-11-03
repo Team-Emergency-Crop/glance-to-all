@@ -1,12 +1,32 @@
 """프레임별 Vision 관측을 모아 현재 작품을 확정한다. 네트워크 호출 없는 순수 로직."""
 
+import logging
+import os
 from enum import Enum
 
 from glance.v1 import common_pb2, vision_pb2
 
+logger = logging.getLogger(__name__)
+
 # 팀이 정할 임시값이다. 실제 카메라 프레임률과 인식 안정성을 보고 조정한다.
-DEFAULT_CONFIRM_FRAMES = 3
+# 환경 변수 ARTWORK_CONFIRM_FRAMES, ARTWORK_CLEAR_FRAMES로 바꿀 수 있다.
+DEFAULT_CONFIRM_FRAMES = 1
 DEFAULT_CLEAR_FRAMES = 5
+
+
+def _frames_from_env(name: str, default: int) -> int:
+    """비었거나 1 이상의 정수가 아니면 경고를 남기고 기본값을 쓴다."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        logger.warning("%s=%r는 1 이상의 정수가 아니어서 기본값 %d를 씁니다.", name, raw, default)
+        return default
+    return value
 
 
 class ArtworkChange(Enum):
@@ -77,3 +97,11 @@ class ArtworkTracker:
             self.context_version += 1
             self._last_confirmed_id = selected.artwork_id
         return ArtworkChange.SWITCHED
+
+
+def tracker_from_env() -> ArtworkTracker:
+    """호출 시점의 환경 변수로 ArtworkTracker를 만든다(세션마다 호출)."""
+    return ArtworkTracker(
+        confirm_frames=_frames_from_env("ARTWORK_CONFIRM_FRAMES", DEFAULT_CONFIRM_FRAMES),
+        clear_frames=_frames_from_env("ARTWORK_CLEAR_FRAMES", DEFAULT_CLEAR_FRAMES),
+    )
