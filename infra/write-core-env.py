@@ -9,7 +9,7 @@ import tempfile
 
 def write_core_env(path: Path) -> None:
     keys = ",".join(key.strip() for key in os.environ.get("GEMINI_API_KEYS", "").split(","))
-    if not re.fullmatch(r"[A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*", keys):
+    if not re.fullmatch(r"[A-Za-z0-9._~+/=:-]+(?:,[A-Za-z0-9._~+/=:-]+)*", keys):
         raise ValueError("GEMINI_API_KEYS must contain comma-separated keys without spaces or quotes")
 
     existing = path.read_bytes().decode("utf-8") if path.exists() else ""
