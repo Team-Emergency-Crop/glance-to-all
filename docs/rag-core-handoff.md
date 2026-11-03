@@ -12,7 +12,7 @@
 | `/api/rag-lab/*` → 실험실 | `app.state.rag_lab`이 실제 어댑터와 `RagService`를 조립 |
 | 공통 RAG | `open_rag()`로 기준선 인스턴스 생성·종료. `adapters.py`와 `RagService`를 조립 |
 
-실험실의 `LabRuntime`에는 11개 시나리오 매핑, 실험 프리셋, 별도 메모리 세션과 화면용
+실험실의 `LabRuntime`에는 13개 시나리오 매핑, 실험 프리셋, 별도 메모리 세션과 화면용
 관찰 정보가 있습니다. 정식 Core의 `app.state.rag`에 `LabRuntime`을 넣거나
 `lab/runtime.py`의 비공개 `_make_service()`를 운영 진입점으로 사용하지 않습니다.
 Core는 `glance_core.rag`의 `open_rag()`를 가져와 사용합니다. 실험실은 같은 공통
@@ -112,7 +112,7 @@ OpenAI 생성 어댑터의 현재 요청 옵션은 `reasoning.effort=none`, `max
 
 `artwork_to_record_ids`의 키는 Core가 확정한 `artwork_id`, 값은 KB의 `metadata.record_ids`에
 사용할 ID 배열입니다. 뿔잔 한 작품의 예시는 `{"760_27001": ("760_27001",)}`입니다.
-두 식별자가 같은 문자열이어도 매핑을 명시해야 합니다. 운영에서는 시나리오 11개로 제한하지 않고
+두 식별자가 같은 문자열이어도 매핑을 명시해야 합니다. 운영에서는 실험실 시나리오 목록으로 제한하지 않고
 팀에서 확정한 대상 카탈로그를 전달합니다. 이 매핑은 collection을 만들거나 데이터를 적재하지 않습니다.
 
 ## Core lifespan에 반영할 위치

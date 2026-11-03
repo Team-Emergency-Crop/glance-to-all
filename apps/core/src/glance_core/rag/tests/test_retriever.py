@@ -4,7 +4,7 @@ import asyncio
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from glance_core.rag.config import RagConfigurationError, RagSettings
 from glance_core.rag.retriever import ConfigurableRetriever, StaticArtworkResolver, reciprocal_rank_fusion
@@ -57,6 +57,84 @@ class RetrieverTest(unittest.IsolatedAsyncioTestCase):
         rows = await retriever.retrieve("기와의 용도", self.scope)
         self.assertEqual([row.chunk_id for row in rows], ["b", "c"])
         self.bm25.search.assert_awaited_once_with("기와의 용도", self.scope, 20)
+
+    async def test_embedding_and_dense_search_have_separate_sequential_timings(self):
+        events, now = [], [10.0]
+
+        async def embed(query):
+            now[0] += 2.5
+            return [0.5, 0.1]
+
+        async def search(vector, scope, limit):
+            now[0] += 0.025
+            return [evidence("a")]
+
+        self.embedder.embed.side_effect = embed
+        self.dense.search.side_effect = search
+        retriever = ConfigurableRetriever(settings(), embedder=self.embedder, dense_store=self.dense,
+            observer=lambda kind, data: events.append((kind, data)))
+        # trace가 사용하는 시계만 바꾸며 asyncio의 시계는 그대로 둡니다.
+        with patch("glance_core.rag.trace.time", SimpleNamespace(monotonic=lambda: now[0])):
+            rows = await retriever.retrieve("질문", self.scope)
+        boundaries = [(kind, data) for kind, data in events if kind.startswith("stage_")]
+        self.assertEqual(boundaries, [
+            ("stage_started", {"stage": "embedding"}),
+            ("stage_finished", {"stage": "embedding", "status": "completed", "duration_ms": 2500.0}),
+            ("stage_started", {"stage": "dense_search"}),
+            ("stage_finished", {"stage": "dense_search", "status": "completed", "duration_ms": 25.0}),
+        ])
+        self.assertEqual([row.chunk_id for row in rows], ["a"])
+        self.embedder.embed.assert_awaited_once()
+        self.dense.search.assert_awaited_once()
+
+    async def test_invalid_embedding_finishes_with_error_without_starting_search_timer(self):
+        events = []
+        self.embedder.embed.return_value = [0, 0]
+        retriever = ConfigurableRetriever(settings(), embedder=self.embedder, dense_store=self.dense,
+            observer=lambda kind, data: events.append((kind, data)))
+        with self.assertRaises(RagAdapterError):
+            await retriever.retrieve("질문", self.scope)
+        self.assertEqual([(k, d["stage"]) for k, d in events],
+                         [("stage_started", "embedding"), ("stage_finished", "embedding")])
+        self.assertEqual(events[-1][1]["status"], "error")
+        self.dense.search.assert_not_awaited()
+
+    async def test_dense_search_failure_preserves_successful_embedding_time(self):
+        events = []
+        self.dense.search.side_effect = RagAdapterError("검색 오류")
+        retriever = ConfigurableRetriever(settings(), embedder=self.embedder, dense_store=self.dense,
+            observer=lambda kind, data: events.append((kind, data)))
+        with self.assertRaisesRegex(RagAdapterError, "검색 오류"):
+            await retriever.retrieve("질문", self.scope)
+        finished = [d for k, d in events if k == "stage_finished"]
+        self.assertEqual([(d["stage"], d["status"]) for d in finished],
+                         [("embedding", "completed"), ("dense_search", "error")])
+
+    async def test_cancellation_closes_the_active_retrieval_substage(self):
+        for stage in ("embedding", "dense_search"):
+            with self.subTest(stage=stage):
+                events, started, stopped = [], asyncio.Event(), asyncio.Event()
+
+                async def blocked(*args):
+                    started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        stopped.set()
+
+                self.embedder.embed.side_effect = blocked if stage == "embedding" else None
+                self.dense.search.side_effect = blocked if stage == "dense_search" else None
+                retriever = ConfigurableRetriever(settings(), embedder=self.embedder, dense_store=self.dense,
+                    observer=lambda kind, data: events.append((kind, data)))
+                task = asyncio.create_task(retriever.retrieve("질문", self.scope))
+                await asyncio.wait_for(started.wait(), timeout=1)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(events[-1][0], "stage_finished")
+                self.assertEqual(events[-1][1]["stage"], stage)
+                self.assertEqual(events[-1][1]["status"], "cancelled")
 
     async def test_hybrid_rrf_uses_same_scope_and_deduplicates(self):
         """두 검색기의 원점수 크기와 무관하게 순위를 합쳐 B를 최상위로 둔다."""

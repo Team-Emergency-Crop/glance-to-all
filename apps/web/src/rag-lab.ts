@@ -4,6 +4,7 @@ import {
   LAB_API, RunLog, createRun, exportRuns, requestJson, streamRun,
   type Exhibit, type LabEvent, type LabRun,
 } from "./rag-lab/client";
+import { RunClock, formatStageTiming } from "./rag-lab/timing";
 
 type Session = { session_id: string; artwork: { id: string; title: string }; history_limit: number };
 type Status = { ready: boolean; error: string | null; settings: Record<string, unknown>; configured: { embedding: boolean; llm: boolean; decision: boolean } };
@@ -20,6 +21,8 @@ const sendButton = element<HTMLButtonElement>("send-question");
 const cancelButton = element<HTMLButtonElement>("cancel-run");
 const newSessionButton = element<HTMLButtonElement>("new-session");
 const log = new RunLog();
+const runClock = new RunClock();
+let timingTimer: ReturnType<typeof setInterval> | null = null;
 let exhibits: Exhibit[] = [];
 let status: Status | null = null;
 let session: Session | null = null;
@@ -70,6 +73,7 @@ function scheduleRender(): void {
   requestAnimationFrame(() => {
     renderScheduled = false;
     if (disposed) return;
+    runClock.retain(log.runs);
     if (!log.find(selectedRunId)) selectedRunId = log.runs.at(-1)?.run_id ?? null;
     renderConversation();
     renderInspector();
@@ -155,7 +159,7 @@ function renderProcess(target: HTMLElement, run: LabRun): void {
   }
   const finished = latest(run, "run_finished") || latest(run, "run_error") || latest(run, "run_cancelled");
   if (finished) {
-    const section = card("Generation · 종료 상태와 시간");
+    const section = card("전체 실행 · 종료 상태와 시간");
     const data = { ...finished.data };
     delete data.answer;
     delete data.history;
@@ -221,19 +225,39 @@ function renderInspector(): void {
   state.textContent = run ? statusLabel(run) : "실행 전";
   state.dataset.state = run?.status ?? "";
   element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
-  const stages = element("stages").children;
-  ["decision", "rewrite", "retrieval", "prompt"].forEach((type, index) => {
-    const stage = stages[index] as HTMLElement;
-    const event = run ? latest(run, type) : undefined;
-    const skipped = event && (event.data.status === "skipped" || event.data.status === "not_requested" || event.data.status === "unavailable");
-    stage.dataset.state = event ? skipped ? "skipped" : type === "prompt" && run?.status === "running" ? "running" : "done" : "";
-  });
+  renderTiming();
   if (!run) { addEmpty(target, "실행 결과가 여기에 표시됩니다."); return; }
   if (selectedTab === "process") renderProcess(target, run);
   else if (selectedTab === "evidence") renderEvidence(target, run);
   else if (selectedTab === "prompt") renderPrompts(target, run);
   else if (selectedTab === "history") renderHistory(target, run);
   else target.append(jsonBlock(run));
+}
+
+function renderTiming(): void {
+  const run = log.find(selectedRunId);
+  for (const [index, name] of (["routing", "rewriting", "retrieval", "generation"] as const).entries()) {
+    const timing = run ? runClock.stage(run, name) : { status: "waiting" as const };
+    const target = element(`${name}-time`);
+    target.textContent = formatStageTiming(timing);
+    target.dataset.state = timing.status;
+    (element("stages").children[index] as HTMLElement).dataset.state = timing.status === "completed" ? "done"
+      : timing.status === "unavailable" || timing.status === "not_run" ? "skipped" : timing.status;
+  }
+  for (const name of ["embedding", "dense_search"] as const) {
+    const timing = run ? runClock.stage(run, name) : { status: "waiting" as const };
+    const target = element(`${name}-time`);
+    target.textContent = formatStageTiming(timing, "milliseconds");
+    target.dataset.state = timing.status;
+  }
+  const terminal = run?.events.find(event => ["run_finished", "run_error", "run_cancelled"].includes(event.type));
+  const firstText = run?.events.find(event => event.type === "text_delta");
+  const firstMs = terminal?.data.first_text_ms ?? firstText?.elapsed_ms;
+  const total = run ? `${terminal ? "" : "약 "}${(runClock.elapsed(run) / 1000).toFixed(1)}초` : "—";
+  element("total-time").textContent = `전체 경과 ${total} · 첫 답변까지 ${typeof firstMs === "number" ? `${(firstMs / 1000).toFixed(1)}초` : "—"}`;
+  const ticking = run?.status === "running" && !terminal && !disposed;
+  if (ticking && timingTimer === null) timingTimer = setInterval(renderTiming, 100);
+  else if (!ticking && timingTimer !== null) { clearInterval(timingTimer); timingTimer = null; }
 }
 
 function renderDocuments(data: Documents): void {
@@ -302,7 +326,9 @@ function cancelRun(message = "사용자가 실행을 중단했습니다."): void
   });
   void Promise.allSettled([cancellation, previous.settled]).then(() => { closingRuns--; scheduleRender(); });
   previous.controller.abort();
-  log.markEnded(previous.id, "cancelled", message);
+  const run = log.find(previous.id);
+  if (run) runClock.stop(run);
+  log.markEnded(previous.id, "cancelled", message, run ? runClock.elapsed(run) : undefined);
   scheduleRender();
 }
 async function replaceSession(): Promise<void> {
@@ -356,6 +382,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   active = current;
   const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question });
   log.add(run);
+  runClock.start(run);
   selectedRunId = current.id;
   notice(kind === "intro" ? "작품의 근거를 검색해 해설을 생성합니다." : "질문과 이전 대화를 사용해 실행합니다.");
   if (kind === "question") questionInput.value = "";
@@ -364,7 +391,10 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   try {
     await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
-      if (!log.accept(event)) {
+      const accepted = log.accept(event);
+      const recorded = log.find(current.id);
+      if (accepted && recorded) runClock.accept(recorded, event);
+      if (!accepted) {
         cancelRun("브라우저 기록 용량 상한에 도달해 실행을 중단했습니다.");
         notice("한 실행의 기록이 5 MiB 상한에 도달했습니다. 보관된 부분 기록을 다운로드할 수 있습니다.", true);
       }
@@ -380,7 +410,10 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   } catch (error) {
     if (active !== current || disposed) return;
     const message = error instanceof Error ? error.message : "실행 요청을 처리하지 못했습니다.";
-    log.markEnded(current.id, current.controller.signal.aborted ? "cancelled" : "error", message);
+    const failed = log.find(current.id);
+    if (failed) runClock.stop(failed);
+    log.markEnded(current.id, current.controller.signal.aborted ? "cancelled" : "error", message,
+      failed ? runClock.elapsed(failed) : undefined);
     notice(message, true);
   } finally {
     if (active === current) active = null;
@@ -403,6 +436,7 @@ function cleanup(): void {
   if (disposed) return;
   cancelRun("페이지를 종료해 실행을 중단했습니다.");
   disposed = true;
+  if (timingTimer !== null) { clearInterval(timingTimer); timingTimer = null; }
   selectionEpoch++;
   selectionController?.abort();
   if (session) releaseSession(session.session_id, true);
@@ -445,6 +479,7 @@ async function initialize(): Promise<void> {
     const data = await requestJson<{ exhibits: Exhibit[] }>("/exhibits");
     if (disposed) return;
     exhibits = data.exhibits;
+    element("artwork-label").textContent = `전시품 · 시나리오 ${exhibits.length}개`;
     artworkInput.replaceChildren();
     for (const exhibit of exhibits) {
       const option = node("option", `${exhibit.scenario_id} · ${exhibit.title}`);
