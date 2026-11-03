@@ -10,6 +10,12 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+# CD exports the secret over SSH stdin. Local deployments leave existing values alone.
+if [[ "${GEMINI_API_KEYS+x}" == x ]]; then
+  python3 "$INFRA_DIR/write-core-env.py" apps/core/.env
+  unset GEMINI_API_KEYS
+fi
+
 # The training operator only changes ~/deploy-models/vision/{detection,embedding}.
 # A restricted local SSH key runs the snapshot as the source owner, following links
 # without granting gta_deploy access to all training data.
