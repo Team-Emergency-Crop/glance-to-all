@@ -9,7 +9,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-KEYS = "test-key_1,test-key_2"
+KEYS = "AQ.test-key_1,AQ.test-key_2"
 
 
 class CoreEnvTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class CoreEnvTests(unittest.TestCase):
                     self.assertNotIn(keys, result.stdout + result.stderr)
 
     def test_normalizes_pasted_whitespace(self):
-        result = self.write(" \r\n test-key_1,\t test-key_2\r\n")
+        result = self.write(" \r\n AQ.test-key_1,\t AQ.test-key_2\r\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.path.read_text(), f"GEMINI_API_KEYS={KEYS}\n")
 
@@ -132,7 +132,7 @@ class WorkflowTransportTests(unittest.TestCase):
                 self.assertFalse((self.root / "commands").exists())
 
     def test_normalizes_pasted_whitespace_before_transmitting(self):
-        result = self.run_step(keys=" \r\n test-key_1,\t test-key_2\r\n")
+        result = self.run_step(keys=" \r\n AQ.test-key_1,\t AQ.test-key_2\r\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.remote / "received-keys").read_text(), KEYS)
 
