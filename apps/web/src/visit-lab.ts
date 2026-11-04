@@ -8,6 +8,9 @@ import { pickBestIndex, stillFrameScore } from "./capture/still-capture";
 import { PlaybackQueue } from "./playback/queue";
 import { AudioReceiver } from "./playback/receiver";
 import { CoreAudioSocket } from "./playback/core-socket";
+import { MicrophoneSession } from "./vad/microphone";
+import { VadSession } from "./vad/vad";
+import { VisitSession } from "./visit-session";
 
 // 정지 캡처 설정입니다. s1-lab.ts와 같은 값입니다.
 const ROI_FRACTION = 0.5;
@@ -25,11 +28,10 @@ type BurstFrame = { canvas: HTMLCanvasElement; score: number };
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = element<HTMLVideoElement>("preview");
+const retryButton = element<HTMLButtonElement>("input-retry");
 const startButton = element<HTMLButtonElement>("start");
 const stopButton = element<HTMLButtonElement>("stop");
 const manualButton = element<HTMLButtonElement>("manual-send");
-const connectButton = element<HTMLButtonElement>("core-connect");
-const disconnectButton = element<HTMLButtonElement>("core-disconnect");
 
 const setText = (id: string, text: string) => {
   element(id).textContent = text;
@@ -67,9 +69,8 @@ const core = new CoreAudioSocket(receiver, {
   onState(state, message) {
     setText("core-state", coreLabels[state]);
     setText("core-message", message);
-    connectButton.disabled = state === "connecting" || state === "ready";
-    disconnectButton.disabled = state === "idle" || state === "error";
     syncSession();
+    visit.observeCoreState(state, message);
     log(`Core · ${coreLabels[state]} · ${message}`);
   },
   onTranscript() {},
@@ -77,6 +78,55 @@ const core = new CoreAudioSocket(receiver, {
     setText("core-message", message);
     log(`Core 오류 · ${message}`);
   },
+});
+
+// ---------------------------------------------------------------- 마이크·VAD (audio-lab.ts와 같은 구성)
+// 이 페이지에서 첫 RECOGNIZED 응답을 받기 전의 발화는 Core에 보내지 않습니다. 한번 받으면 이후에는 막지 않습니다.
+let firstRecognized = false;
+let starting = false;
+const vad = new VadSession({
+  onState(state, message) {
+    visit.observeVadState(state, message);
+    log(`VAD · ${state} · ${message}`);
+  },
+  onProbability() {},
+  onSpeechStart() {
+    if (!firstRecognized) return;
+    if (core.ready) core.speechStart();
+    else receiver?.speechStart(crypto.randomUUID());
+  },
+  onSpeechEnd(segment) {
+    if (!firstRecognized) return;
+    core.speechEnd(segment);
+  },
+  onVADMisfire() {
+    if (firstRecognized) core.discardSpeech();
+  },
+  onSpeechDiscarded() {
+    if (firstRecognized) core.discardSpeech();
+  },
+  onError(message) {
+    log(`VAD 오류 · ${message}`);
+  },
+  onLog: log,
+});
+const microphone = new MicrophoneSession({
+  onChange(state, message) {
+    visit.observeMicrophoneState(state, message);
+    log(`마이크 · ${state} · ${message}`);
+  },
+  onLevel() {},
+  onLog: log,
+});
+const visitLabels = {
+  idle: "시작 전", starting: "준비 중", ready: "음성 입력 준비 완료", stopping: "정리 중", error: "관람 준비·연결 오류",
+  "input-stopping": "관람 유지 · 입력 정리 중", "input-error": "관람 유지 · 입력 중단", recovering: "관람 유지 · 입력 복구 중",
+};
+const visit: VisitSession = new VisitSession(core, microphone, vad, (state, message) => {
+  setText("visit-state", `${visitLabels[state]} · ${message}`);
+  retryButton.hidden = !["input-stopping", "input-error", "recovering"].includes(state);
+  retryButton.disabled = state !== "input-error";
+  log(`관람 · ${visitLabels[state]} · ${message}`);
 });
 
 /** Core의 현재 세션 ID를 업로더에 반영합니다. 세션이 바뀌면 진행 중인 업로드가 취소되고 순번이 0으로 돌아갑니다. */
@@ -87,12 +137,6 @@ function syncSession(): string | null {
   setText("next-seq", sessionId === null ? "–" : String(uploader.nextSeq));
   return sessionId;
 }
-
-connectButton.onclick = () => {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  core.connect(`${protocol}//${location.host}/ws/session`);
-};
-disconnectButton.onclick = () => core.disconnect();
 
 // ---------------------------------------------------------------- 상태
 let stream: MediaStream | null = null;
@@ -110,26 +154,30 @@ const metricsCanvas = document.createElement("canvas");
 const metricsContext = metricsCanvas.getContext("2d", { willReadFrequently: true });
 
 // ---------------------------------------------------------------- 시작·종료
+/** 클릭 핸들러에서 호출합니다. 마이크(visit.start)·모션·카메라 요청을 await 없이 모두 먼저 시작한 뒤 결과를 기다립니다. */
 async function start() {
-  if (stream) return;
+  if (stream || starting || visit.active) return;
   if (!navigator.mediaDevices?.getUserMedia) {
     setText("message", "이 주소에서는 카메라를 쓸 수 없습니다. https 또는 localhost로 여세요.");
     return;
   }
+  starting = true;
   startButton.disabled = true;
+  let cameraRequest: Promise<MediaStream> | null = null;
   try {
-    // iOS 모션 권한은 반드시 사용자 클릭 안에서, 다른 await보다 먼저 요청해야 합니다.
-    let motionDenied = false;
+    firstRecognized = false;
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    visit.start(`${protocol}//${location.host}/ws/session`); // 마이크 권한 요청이 여기서 동기적으로 시작됩니다.
     const permission = (globalThis as unknown as { DeviceMotionEvent?: MotionPermission }).DeviceMotionEvent?.requestPermission;
-    if (typeof permission === "function") {
-      motionDenied = (await permission.call(globalThis.DeviceMotionEvent)) !== "granted";
-    }
-    stream = await navigator.mediaDevices.getUserMedia({
+    const motionRequest = typeof permission === "function" ? permission.call(globalThis.DeviceMotionEvent) : null;
+    cameraRequest = navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
       audio: false,
     });
+    const motionDenied = motionRequest ? (await motionRequest.catch(() => "denied")) !== "granted" : false;
+    stream = await cameraRequest;
     track = stream.getVideoTracks()[0];
-    track.addEventListener("ended", () => void stop());
+    track.addEventListener("ended", () => void stopAll("카메라 입력이 끊겨 관람을 종료했습니다."));
     video.srcObject = stream;
     await video.play();
     gate.reset();
@@ -156,10 +204,21 @@ async function start() {
       }, MOTION_NOTICE_MS);
     }
   } catch (error) {
-    await stop();
+    // 모션 대기 중 카메라 요청이 늦게 성공해도 트랙이 남지 않도록 정리합니다.
+    void cameraRequest?.then((late) => late.getTracks().forEach((item) => item.stop())).catch(() => undefined);
+    await stopAll();
     setText("message", `시작하지 못했습니다: ${errorText(error)}`);
     log(`시작 실패: ${errorText(error)}`);
+  } finally {
+    starting = false;
+    if (!stream) startButton.disabled = false;
   }
+}
+
+/** 관람(마이크·VAD·Core)과 카메라·센서를 함께 종료합니다. */
+async function stopAll(message?: string) {
+  visit.stop(message);
+  await stop();
 }
 
 async function stop() {
@@ -317,6 +376,10 @@ function report(result: UploadResult, bytes: number) {
   switch (result.status) {
     case "sent": {
       const outcome = (result.body as { outcome?: string } | null)?.outcome;
+      if (outcome && /^(RECOGNITION_OUTCOME_)?RECOGNIZED$/.test(outcome) && !firstRecognized) {
+        firstRecognized = true;
+        log("첫 RECOGNIZED 수신 · 이후 발화를 Core로 보냅니다.");
+      }
       return setText("upload-status", `프레임 #${result.seq} 전송 완료 · ${kb}${outcome ? ` · 인식 결과 ${outcome}` : ""}`);
     }
     case "rejected":
@@ -336,21 +399,26 @@ function syncSessionDisplay() {
 
 // ---------------------------------------------------------------- 연결
 startButton.onclick = () => void start();
-stopButton.onclick = () => void stop();
+stopButton.onclick = () => void stopAll();
 manualButton.onclick = () => void manualSend();
-// 탭이 숨겨지면 카메라·센서를 멈추고, 다시 보여도 자동으로 켜지 않습니다.
+retryButton.onclick = () => {
+  if (document.visibilityState === "visible") visit.retryInput();
+};
+// 탭이 숨겨지면 관람·카메라·센서를 멈추고, 다시 보여도 자동으로 켜지 않습니다.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") void stop();
+  if (document.visibilityState === "hidden") void stopAll("탭이 숨겨져 관람을 종료했습니다. 돌아온 뒤 다시 시작하세요.");
 });
 window.addEventListener("pagehide", () => {
-  void stop();
+  void stopAll("페이지를 벗어나 관람을 종료했습니다.");
   core.disconnect();
 });
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    void stop();
+    void stopAll();
     core.dispose();
+    void vad.dispose();
+    void microphone.dispose();
     uploader.setSession(null);
     receiver?.dispose();
     playback.dispose();

@@ -18,11 +18,9 @@
       <section aria-labelledby="core-heading">
         <h2 id="core-heading">Core 세션</h2>
         <div class="status"><span>연결 상태</span><strong id="core-state" role="status">미연결</strong></div>
-        <div class="actions">
-          <button id="core-connect" type="button">Core 연결</button>
-          <button id="core-disconnect" type="button" disabled>연결 종료</button>
-        </div>
-        <p id="core-message" role="status">카메라 전송에는 Core 세션이 필요합니다. 연결 전에는 프레임을 보내지 않습니다.</p>
+        <p id="core-message" role="status">"카메라 · 센서 시작"을 누르면 Core·마이크·음성 감지도 함께 시작합니다.</p>
+        <p id="visit-state" role="status">시작 전</p>
+        <div class="actions"><button id="input-retry" type="button" hidden disabled>음성 입력 다시 연결</button></div>
         <dl class="device-details">
           <div><dt>세션 ID</dt><dd id="core-session">없음</dd></div>
           <div><dt>다음 frame_seq</dt><dd id="next-seq">–</dd></div>
