@@ -1,3 +1,6 @@
+import base64
+import importlib.util
+import json
 import os
 from pathlib import Path
 import stat
@@ -6,6 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,7 +93,7 @@ class WorkflowTransportTests(unittest.TestCase):
         self.receiver.write_text(
             '#!/bin/bash\nset -euo pipefail\n'
             'if [[ "$1" == --check ]]; then exit 0; fi\n'
-            'printf "%s" "$GEMINI_API_KEYS" > "$REMOTE_DIR/received-keys"\n'
+            "python3 -c 'import os,json,base64; print(json.loads(base64.b64decode(os.environ[\"DEPLOY_ENV_B64\"]))[\"core\"][\"GEMINI_API_KEYS\"], end=\"\")' > \"$REMOTE_DIR/received-keys\"\n"
             'cat > "$REMOTE_DIR/source.bundle"\n'
         )
         self.script = textwrap.dedent(
@@ -103,7 +107,9 @@ class WorkflowTransportTests(unittest.TestCase):
                 **os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
                 "DEPLOY_HOST": "local-test", "DEPLOY_PORT": "22", "DEPLOY_USER": "test",
                 "DEPLOY_SCRIPT": str(self.receiver), "SSH_PRIVATE_KEY": "dummy-private-key",
-                "SSH_KNOWN_HOSTS": "dummy-host-key", "GEMINI_API_KEYS": keys,
+                "SSH_KNOWN_HOSTS": "dummy-host-key",
+                "DEPLOY_SECRETS_JSON": json.dumps({"GEMINI_API_KEYS": keys}),
+                "DEPLOY_VARIABLES_JSON": "{}",
                 "SOURCE_SHA": "0" * 40, "GITHUB_EVENT_NAME": "workflow_dispatch",
                 "CHECK_ONLY": check_only, "RUNNER_TEMP": str(self.root),
                 "GITHUB_STEP_SUMMARY": str(self.root / "summary"),
@@ -135,6 +141,58 @@ class WorkflowTransportTests(unittest.TestCase):
         result = self.run_step(keys=" \r\n AQ.test-key_1,\t AQ.test-key_2\r\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.remote / "received-keys").read_text(), KEYS)
+
+
+class DeploymentSettingsTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("deployment_env", ROOT / "infra/write-core-env.py")
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_example_allowlist_secrets_variables_and_defaults(self):
+        secrets = {
+            "GEMINI_API_KEYS": KEYS,
+            "RAG_EMBEDDING_API_KEY": "embedding-test",
+            "RAG_LLM_API_KEY": "llm-test",
+            "RAG_DECISION_API_KEY": "decision-test",
+            "DEPLOY_SSH_KEY": "must-not-transfer",
+        }
+        variables = {"RAG_TIMEOUT_SECONDS": "45", "VISION_ADDRESS": "wrong", "WEB_BIND": "0.0.0.0"}
+        with patch.dict(os.environ, DEPLOY_SECRETS_JSON=json.dumps(secrets),
+                        DEPLOY_VARIABLES_JSON=json.dumps(variables)):
+            payload = self.module.build_payload()
+        self.assertEqual(payload["core"]["RAG_QDRANT_URL"], "http://qdrant:6333")
+        self.assertEqual(payload["core"]["RAG_TIMEOUT_SECONDS"], "45")
+        for name in ("RAG_EMBEDDING_API_KEY", "RAG_LLM_API_KEY", "RAG_DECISION_API_KEY"):
+            self.assertEqual(payload["core"][name], secrets[name])
+        for name in ("DEPLOY_SSH_KEY", "VISION_ADDRESS", "WEB_BIND", "RAG_QDRANT_API_KEY"):
+            self.assertNotIn(name, payload["core"])
+        self.assertEqual(payload["vision"], {})
+
+    def test_apply_both_apps_and_reject_unexpected_keys_before_writing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for app in ("core", "vision"):
+                path = root / "apps" / app
+                path.mkdir(parents=True)
+                (path / ".env.example").write_text((ROOT / "apps" / app / ".env.example").read_text())
+            core_env = root / "apps/core/.env"
+            core_env.write_text("RAG_QDRANT_API_KEY=existing\nOTHER=keep\n")
+            payload = {"core": {"RAG_LLM_API_KEY": "llm-test"},
+                       "vision": {"VISION_DETECTION_MODEL": "/app/custom.onnx"}}
+            encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+            with patch.object(self.module, "ROOT", root), patch.dict(os.environ, DEPLOY_ENV_B64=encoded):
+                self.module.apply_payload()
+            self.assertIn("RAG_QDRANT_API_KEY=existing", core_env.read_text())
+            self.assertIn("RAG_LLM_API_KEY=llm-test", core_env.read_text())
+            self.assertIn("VISION_DETECTION_MODEL=/app/custom.onnx", (root / "apps/vision/.env").read_text())
+            original = core_env.read_bytes()
+            payload["vision"]["UNEXPECTED"] = "bad"
+            encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+            with patch.object(self.module, "ROOT", root), patch.dict(os.environ, DEPLOY_ENV_B64=encoded):
+                with self.assertRaises(ValueError):
+                    self.module.apply_payload()
+            self.assertEqual(core_env.read_bytes(), original)
 
 
 if __name__ == "__main__":
