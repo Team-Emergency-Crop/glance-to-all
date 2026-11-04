@@ -163,3 +163,17 @@ class SessionSocketTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HealthRagFeatureTest(unittest.TestCase):
+    def test_health_rag_reflects_app_state(self):
+        from fake_rag import FakeRag
+        from fastapi.testclient import TestClient
+        from glance_core.main import app
+
+        with TestClient(app) as client:
+            app.state.rag = None
+            self.assertFalse(client.get("/api/health").json()["features"]["rag"])
+            app.state.rag = FakeRag()
+            self.assertTrue(client.get("/api/health").json()["features"]["rag"])
+            app.state.rag = None

@@ -323,10 +323,9 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await disabled.aclose()
 
-    async def test_core_lifespan_registers_lab_without_replacing_voice_rag(self):
+    async def test_core_lifespan_registers_lab_and_leaves_rag_unset_without_config(self):
         from glance_core.clients.fake_vision import FakeVision
         from glance_core.main import app, lifespan
-        from glance_core.orchestration.rag_port import FakeRag
 
         with patch.dict("os.environ", {"RAG_ROUTING_MODE": "removed"}, clear=True), \
                 patch("glance_core.main.VisionClient", return_value=FakeVision()):
@@ -335,7 +334,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.get("/api/health")).status_code, 200)
                     self.assertEqual(len((await client.get("/api/rag-lab/exhibits")).json()["exhibits"]), 13)
                     self.assertFalse((await client.get("/api/rag-lab/status")).json()["ready"])
-                    self.assertIsInstance(app.state.rag, FakeRag)
+                    self.assertIsNone(app.state.rag)  # 설정이 없으면 가짜로 대체하지 않는다.
+                    self.assertFalse((await client.get("/api/health")).json()["features"]["rag"])
             self.assertTrue(app.state.rag_lab._closed)
 
     async def test_http_send_failure_always_cleans_run(self):

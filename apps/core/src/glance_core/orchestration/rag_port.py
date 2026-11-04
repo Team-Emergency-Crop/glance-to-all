@@ -1,7 +1,7 @@
-"""Core가 RAG에 바라는 호출 모양과 가짜 구현.
+"""Core가 RAG에 바라는 호출 모양과 이벤트 계약.
 
-성연님 rag/ 구현과 맞추기 전의 Core 쪽 제안이다. 실제 RAG와 시그니처·이벤트가
-다르면 이 파일을 RAG 쪽에 맞춰 조정한다.
+실제 구현은 glance_core.rag(open_rag)이며, rag/schemas.py가 이 파일의 이벤트 클래스를
+그대로 재사용한다. 테스트용 가짜(FakeRag)는 tests/fake_rag.py에 있다.
 """
 
 from __future__ import annotations
@@ -43,29 +43,6 @@ class RagAnswerer(Protocol):
         구현체는 이를 삼키거나 다른 예외로 바꾸지 않는다.
         """
         ...
-
-
-class FakeRag:
-    """고정 문장을 여러 TextDelta로 내보낸 뒤 SourcesFound로 끝낸다."""
-
-    DELTAS = (
-        "이 작품은 ", "부드러운 색감과 ", "섬세한 붓질이 ",
-        "돋보이는 그림입니다. ", "화면 중앙의 인물에 ", "시선이 모입니다.",
-    )
-    SOURCES = ["fake-source-1", "fake-source-2"]
-
-    def __init__(self, insufficient: bool = False) -> None:
-        self.insufficient = insufficient
-
-    async def stream_answer(
-        self, context: common_pb2.TurnContext, question: str,
-    ) -> AsyncIterator[RagEvent]:
-        if self.insufficient:
-            yield InsufficientEvidence(reason="fake: 근거 부족")
-            return
-        for text in self.DELTAS:
-            yield TextDelta(text)
-        yield SourcesFound(list(self.SOURCES))
 
 
 async def text_deltas(

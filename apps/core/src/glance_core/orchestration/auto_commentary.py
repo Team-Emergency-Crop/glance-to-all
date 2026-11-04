@@ -48,7 +48,7 @@ class AutoCommentary:
         send_event: Callable[[dict], Awaitable[None]],
         send_binary: Callable[[bytes], Awaitable[None]],
         get_voice: Callable[[], GeminiVoice | None],
-        get_rag: Callable[[], RagAnswerer],
+        get_rag: Callable[[], RagAnswerer | None],
     ) -> None:
         self.session = session
         self._send_event = send_event
