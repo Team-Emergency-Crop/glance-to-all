@@ -137,16 +137,19 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_collection_contract_and_filter_are_preserved(self):
         requests = []
+        collection = collection_info()
+        collection["result"]["status"] = "grey"
 
         def handle(request):
             requests.append(request)
-            return httpx.Response(200, json=collection_info() if request.method == "GET" else
+            return httpx.Response(200, json=collection if request.method == "GET" else
                                   {"result": {"points": [{"payload": payload(), "score": 0.8}]}})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             store = QdrantDenseStore(settings(qdrant_api_key="qdrant-secret"), client)
             info = await store.check_collection()
             self.assertEqual(info["points_count"], 362)
+            self.assertEqual(info["status"], "grey")
             rows = await store.search((1, 0), RetrievalScope("art-1", ("record-1",)), 5)
             self.assertEqual(rows[0].record_ids, ("record-1",))
             self.assertEqual(rows[0].score, 0.8)
@@ -157,16 +160,21 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(body["with_vector"])
         self.assertEqual(requests[1].headers["api-key"], "qdrant-secret")
 
-    async def test_collection_rejects_missing_or_incompatible_metadata(self):
+    async def test_collection_rejects_invalid_contracts_or_unavailable_states(self):
         bodies = []
         for key, value in (("embedding_model", "other"), ("dimensions", 3), ("distance", "Dot")):
             body = collection_info()
+            body["result"]["status"] = "grey"
             body["result"]["config"]["metadata"]["glance_index"][key] = value
             bodies.append(body)
         body = collection_info()
         body["result"]["config"]["params"]["vectors"] = {"named": {"size": 2, "distance": "Cosine"}}
         bodies.append(body)
         bodies.append({"result": {"config": {}}})
+        for status in ("red", "unknown", None):
+            body = collection_info()
+            body["result"]["status"] = status
+            bodies.append(body)
         for body in bodies:
             async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))) as client:
                 with self.subTest(body=body), self.assertRaises(RagAdapterError):
