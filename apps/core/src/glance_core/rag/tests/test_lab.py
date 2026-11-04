@@ -13,9 +13,10 @@ from fastapi import FastAPI
 
 from glance_core.rag.config import RagSettings
 from glance_core.rag.lab.api import LabStreamResponse, router
-from glance_core.rag.lab.runtime import LabError, LabLimits, LabRuntime, history_data
+from glance_core.rag.lab.runtime import LabError, LabLimits, LabRun, LabRuntime, history_data
 from glance_core.rag.lab.scenarios import INTRO_QUESTION, SCENARIOS
 from glance_core.rag.schemas import TextDelta
+from glance_core.rag.trace import observe_stage
 from glance_core.rag.tests.test_adapters import ByteStream, collection_info, decision_response, event_bytes, payload
 
 
@@ -89,6 +90,14 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(actual["evidence"])
                 retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
                 self.assertEqual(retrieval["evidence"][0]["record_ids"], ("760_27001",))
+                timings = events[-1]["data"]["timings"]
+                expected_stages = {"retrieval", "embedding", "dense_search", "generation"}
+                if index:
+                    expected_stages.add("routing")
+                self.assertEqual(set(timings), expected_stages)
+                for timing in timings.values():
+                    self.assertEqual(timing["status"], "completed")
+                    self.assertGreaterEqual(timing["duration_ms"], 0)
                 self.assertEqual([e["seq"] for e in events], list(range(len(events))))
                 self.assertFalse(client.is_closed)
             self.assertEqual(sum(r.url.host == "api.typesafe.ai" for r in requests), 1)
@@ -232,8 +241,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_api_validation_and_read_only_document_listing(self):
         exhibits = (await self.client.get("/api/rag-lab/exhibits")).json()["exhibits"]
-        self.assertEqual(len(exhibits), 11)
-        self.assertEqual(len(SCENARIOS), 11)
+        self.assertEqual(len(exhibits), 13)
+        self.assertEqual(len(SCENARIOS), 13)
         self.assertEqual((await self.client.post("/api/rag-lab/sessions", json={"artwork_id": "UNKNOWN"})).status_code, 422)
         self.assertEqual((await self.client.get("/api/rag-lab/exhibits/760_27001/documents")).status_code, 200)
         self.assertEqual((await self.client.get("/api/rag-lab/exhibits/UNKNOWN/documents")).status_code, 404)
@@ -254,6 +263,47 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(raised.exception.status_code, 503)
         finally:
             await disabled.aclose()
+
+    async def test_new_exhibits_support_documents_intro_and_questions(self):
+        exhibits = (await self.client.get("/api/rag-lab/exhibits")).json()["exhibits"]
+        self.assertEqual(len({item["id"] for item in exhibits}), 13)
+        for artwork_id, title in (("760_50000", "흑색 도기 크라테르"), ("760_50001", "청자 새모양 주자")):
+            item = next(item for item in exhibits if item["id"] == artwork_id)
+            self.assertEqual(item["title"], title)
+            self.assertEqual([q["kind"] for q in item["questions"]], ["supported", "insufficient"])
+            response = await self.client.post("/api/rag-lab/sessions", json={"artwork_id": artwork_id})
+            self.assertEqual(response.status_code, 201)
+            sid = response.json()["session_id"]
+            documents = await self.client.get(f"/api/rag-lab/exhibits/{artwork_id}/documents")
+            self.assertEqual(documents.json()["artwork_id"], artwork_id)
+            for kind, question in [("intro", ""), *[("question", q["text"]) for q in item["questions"]]]:
+                events = await self.collect(self.start_run(sid=sid, kind=kind, question=question))
+                self.assertEqual(events[-1]["type"], "run_finished")
+                self.assertEqual(self.answerer.calls[-1][0].artwork.artwork_id, artwork_id)
+
+    async def test_cancel_retains_stage_time_when_pending_events_are_discarded(self):
+        started = asyncio.Event()
+
+        class TimedAnswerer:
+            def __init__(self, observer):
+                self.observer = observer
+
+            async def stream_answer(self, context, question):
+                with observe_stage(self.observer, "generation"):
+                    yield TextDelta("부분 답변")
+                    started.set()
+                    await asyncio.Event().wait()
+
+        self.lab.service_factory = lambda settings, observer: TimedAnswerer(observer)
+        run = self.start_run()
+        await asyncio.wait_for(started.wait(), 1)
+        await self.lab.cancel(self.sid, run.run_id)
+        events = await self.collect(run)
+        self.assertEqual([event["type"] for event in events], ["run_cancelled"])
+        timing = events[-1]["data"]["timings"]["generation"]
+        self.assertEqual(timing["status"], "cancelled")
+        self.assertGreaterEqual(timing["duration_ms"], 0)
+        self.assertEqual(events[-1]["elapsed_ms"], events[-1]["data"]["elapsed_ms"])
 
     async def test_status_contains_no_secrets(self):
         response = await self.client.get("/api/rag-lab/status")
@@ -282,7 +332,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             async with lifespan(app):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                     self.assertEqual((await client.get("/api/health")).status_code, 200)
-                    self.assertEqual(len((await client.get("/api/rag-lab/exhibits")).json()["exhibits"]), 11)
+                    self.assertEqual(len((await client.get("/api/rag-lab/exhibits")).json()["exhibits"]), 13)
                     self.assertFalse((await client.get("/api/rag-lab/status")).json()["ready"])
                     self.assertIsNone(app.state.rag)  # 설정이 없으면 가짜로 대체하지 않는다.
                     self.assertFalse((await client.get("/api/health")).json()["features"]["rag"])
@@ -311,6 +361,44 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                     await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
                 self.assertTrue(run.task.done())
                 self.assertIsNone(self.lab.get_session(self.sid).active)
+
+
+class LabTimingTest(unittest.TestCase):
+    def test_terminal_retains_routing_and_rewriting_timings(self):
+        run = LabRun("run", asyncio.Queue(), started=10)
+        with patch("glance_core.rag.lab.runtime.time.monotonic", side_effect=[10.1, 10.3, 10.31, 11]):
+            run.event("stage_started", {"stage": "routing"})
+            run.event("stage_finished", {"stage": "routing", "status": "completed", "duration_ms": 200})
+            run.event("stage_started", {"stage": "rewriting"})
+            terminal = run.event("run_cancelled", {"status": "cancelled"})
+        self.assertEqual(terminal["data"]["timings"], {
+            "routing": {"status": "completed", "started_ms": 100, "duration_ms": 200},
+            "rewriting": {"status": "cancelled", "started_ms": 310, "duration_ms": 690},
+        })
+
+    def test_terminal_preserves_nested_retrieval_times_after_events_are_discarded(self):
+        run = LabRun("run", asyncio.Queue(), started=10)
+        with patch("glance_core.rag.lab.runtime.time.monotonic", side_effect=[10.1, 10.11, 12.11, 12.12, 12.2]):
+            run.event("stage_started", {"stage": "retrieval"})
+            run.event("stage_started", {"stage": "embedding"})
+            run.event("stage_finished", {"stage": "embedding", "status": "completed", "duration_ms": 2000})
+            run.event("stage_started", {"stage": "dense_search"})
+            terminal = run.event("run_cancelled", {"status": "cancelled"})
+        self.assertEqual(terminal["data"]["timings"], {
+            "retrieval": {"status": "cancelled", "started_ms": 100, "duration_ms": 2100},
+            "embedding": {"status": "completed", "started_ms": 110, "duration_ms": 2000},
+            "dense_search": {"status": "cancelled", "started_ms": 2120, "duration_ms": 80},
+        })
+
+    def test_terminal_contains_independent_snapshot_and_unfinished_stage_duration(self):
+        run = LabRun("run", asyncio.Queue(), started=10)
+        with patch("glance_core.rag.lab.runtime.time.monotonic", side_effect=[10.1, 10.6, 11]):
+            start = run.event("stage_started", {"stage": "retrieval"})
+            terminal = run.event("run_error", {"status": "error"})
+            run.event("stage_finished", {"stage": "retrieval", "status": "completed", "duration_ms": 900})
+        self.assertEqual(start["elapsed_ms"], 100)
+        self.assertEqual(terminal["data"]["timings"]["retrieval"],
+                         {"started_ms": 100, "duration_ms": 500, "status": "error"})
 
 
 if __name__ == "__main__":

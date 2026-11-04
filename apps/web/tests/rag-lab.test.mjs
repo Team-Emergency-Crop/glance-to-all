@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LabApiError, MAX_EVENT_BYTES, RunLog, createRun, exportRuns, parseLabEvent, readLabEvents, requestJson, streamRun } from "../src/rag-lab/client.ts";
+import { RunClock, formatStageTiming } from "../src/rag-lab/timing.ts";
 
 const event = (seq, type, data = {}, run_id = "run-1") => ({ run_id, seq, type, data });
 const encode = value => new TextEncoder().encode(value);
@@ -190,4 +191,270 @@ test("user cancellation after run_finished but before EOF stays cancelled", asyn
   assert.equal(log.find("run-1").status, "cancelled");
   assert.equal(log.find("run-1").stream_complete, false);
   assert.equal(log.find("run-1").answer, "서버 답변");
+});
+
+function timedRun(maxBytes = 5 * 1024 * 1024) {
+  let now = 10000;
+  const log = new RunLog(20, maxBytes), clock = new RunClock(() => now);
+  log.add(run()); clock.start(log.find("run-1"));
+  let seq = 0;
+  return {
+    log, clock,
+    current: () => log.find("run-1"),
+    tick: ms => { now += ms; },
+    send(type, elapsed_ms, data = {}) {
+      const e = { ...event(seq++, type, data), elapsed_ms };
+      assert.equal(log.accept(e), true);
+      clock.accept(log.find("run-1"), e);
+    },
+  };
+}
+
+test("stage timers exclude routing and rewriting, then freeze at server durations", () => {
+  const t = timedRun();
+  t.send("run_started", 0);
+  t.send("prompt", 100, { purpose: "rewrite" });
+  t.tick(500);
+  assert.equal(t.clock.stage(t.current(), "generation").status, "waiting");
+  assert.equal(t.clock.stage(t.current(), "retrieval").status, "waiting");
+  t.send("stage_started", 700, { stage: "retrieval" });
+  t.tick(350);
+  assert.equal(t.clock.stage(t.current(), "retrieval").durationMs, 350);
+  t.send("stage_finished", 1000, { stage: "retrieval", status: "completed", duration_ms: 300 });
+  t.send("stage_started", 1010, { stage: "generation" });
+  t.tick(2000);
+  assert.equal(t.clock.stage(t.current(), "retrieval").durationMs, 300);
+  assert.equal(t.clock.stage(t.current(), "generation").durationMs, 2000);
+  t.send("stage_finished", 3200, { stage: "generation", status: "completed", duration_ms: 2190 });
+  t.send("run_finished", 3210, { elapsed_ms: 3210 });
+  t.tick(5000);
+  assert.equal(t.clock.elapsed(t.current()), 3210);
+  assert.equal(t.clock.stage(t.current(), "generation").durationMs, 2190);
+  assert.equal(formatStageTiming(t.clock.stage(t.current(), "generation")), "완료 · 2.2초");
+});
+
+test("skipped and unavailable retrieval never show an invented zero-second search", () => {
+  for (const [status, label] of [["not_requested", "생략"], ["unavailable", "검색 불가"]]) {
+    const t = timedRun();
+    t.send("retrieval", 100, { status });
+    assert.equal(formatStageTiming(t.clock.stage(t.current(), "retrieval")), label);
+    t.send("stage_started", 110, { stage: "generation" });
+    t.tick(700);
+    assert.equal(t.clock.stage(t.current(), "generation").durationMs, 700);
+  }
+});
+
+test("terminal snapshots retain exact cancelled timings even if stage events were cleared", () => {
+  const t = timedRun();
+  t.send("run_cancelled", 2300, { timings: {
+    retrieval: { started_ms: 200, status: "completed", duration_ms: 300 },
+    generation: { started_ms: 510, status: "cancelled", duration_ms: 1790 },
+  } });
+  t.tick(3000);
+  assert.equal(t.clock.stage(t.current(), "retrieval").status, "completed");
+  assert.deepEqual(t.clock.stage(t.current(), "generation"), { status: "cancelled", durationMs: 1790 });
+  assert.equal(JSON.parse(exportRuns(t.log.runs)).events[0].data.timings.generation.duration_ms, 1790);
+});
+
+test("local cancellation and connection errors freeze estimated elapsed time for export", () => {
+  for (const status of ["cancelled", "error"]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "generation" });
+    t.tick(450);
+    t.clock.stop(t.current());
+    t.log.markEnded("run-1", status, "연결 종료", t.clock.elapsed(t.current()));
+    t.tick(4000);
+    assert.deepEqual(t.clock.stage(t.current(), "generation"), { status, durationMs: 450, estimated: true });
+    assert.equal(JSON.parse(exportRuns(t.log.runs)).client_elapsed_ms, 550);
+    t.send("text_delta", 9000, { text: "늦은 답변" });
+    assert.equal(t.clock.elapsed(t.current()), 550);
+  }
+});
+
+test("server errors stop the current stage and leave later stages unexecuted", () => {
+  const t = timedRun();
+  t.send("stage_started", 80, { stage: "retrieval" });
+  t.send("run_error", 580, { message: "검색 오류" });
+  t.tick(3000);
+  assert.deepEqual(t.clock.stage(t.current(), "retrieval"), { status: "error", durationMs: 500, estimated: true });
+  assert.equal(t.clock.stage(t.current(), "generation").status, "not_run");
+});
+
+test("selecting an older run and starting another run does not share their clocks", () => {
+  const t = timedRun();
+  t.send("stage_started", 100, { stage: "retrieval" });
+  t.tick(400); t.clock.stop(t.current());
+  t.log.markEnded("run-1", "cancelled", "새 대화", t.clock.elapsed(t.current()));
+  const old = t.current(), next = run("run-2");
+  t.log.add(next); t.clock.start(next);
+  t.tick(2000);
+  assert.equal(t.clock.elapsed(old), 500);
+  assert.equal(t.clock.elapsed(next), 2000);
+  t.clock.accept(next, { ...event(9, "run_finished", {}, "run-1"), elapsed_ms: 9999 });
+  assert.equal(t.clock.elapsed(next), 2000);
+  t.clock.retain([old]);
+  assert.equal(t.clock.elapsed(next), 0);
+});
+
+test("record overflow keeps its cancellation reason and freezes exported time within the byte cap", () => {
+  const t = timedRun(1500);
+  t.send("stage_started", 100, { stage: "generation" });
+  t.tick(450);
+  assert.equal(t.log.accept(event(1, "text_delta", { text: "큰 응답".repeat(2000) })), false);
+  const reason = t.current().client_message;
+  t.clock.stop(t.current());
+  t.log.markEnded("run-1", "cancelled", "다른 중단 문구", t.clock.elapsed(t.current()));
+  assert.equal(t.current().client_message, reason);
+  assert.equal(t.current().status, "cancelled");
+  assert.ok(t.log.bytes <= 1500);
+  const exported = JSON.parse(exportRuns(t.log.runs));
+  assert.equal(exported.client_elapsed_ms, 550);
+  assert.equal(new RunClock().stage(exported, "generation").durationMs, 450);
+});
+
+test("retrieval substage clocks separate slow embedding from fast Qdrant requests", () => {
+  const t = timedRun();
+  t.send("stage_started", 100, { stage: "retrieval" });
+  t.send("stage_started", 110, { stage: "embedding" });
+  t.tick(2500);
+  assert.equal(t.clock.stage(t.current(), "retrieval").durationMs, 2510);
+  assert.equal(t.clock.stage(t.current(), "embedding").durationMs, 2500);
+  assert.equal(t.clock.stage(t.current(), "dense_search").status, "waiting");
+  t.send("stage_finished", 2610, { stage: "embedding", status: "completed", duration_ms: 2500 });
+  t.send("stage_started", 2620, { stage: "dense_search" });
+  t.tick(4.2);
+  assert.equal(t.clock.stage(t.current(), "embedding").durationMs, 2500);
+  assert.equal(formatStageTiming(t.clock.stage(t.current(), "dense_search"), "milliseconds"), "진행 중 · 약 4.2 ms");
+  t.send("stage_finished", 2624.2, { stage: "dense_search", status: "completed", duration_ms: 4.2 });
+  t.send("stage_finished", 2630, { stage: "retrieval", status: "completed", duration_ms: 2530 });
+  t.tick(10000);
+  assert.equal(t.clock.stage(t.current(), "retrieval").durationMs, 2530);
+  assert.equal(formatStageTiming(t.clock.stage(t.current(), "dense_search"), "milliseconds"), "완료 · 4.2 ms");
+});
+
+test("skipped or unavailable retrieval also skips its unstarted substages", () => {
+  for (const status of ["not_requested", "unavailable"]) {
+    const t = timedRun();
+    t.send("retrieval", 100, { status });
+    const expected = status === "not_requested" ? "skipped" : "unavailable";
+    for (const stage of ["embedding", "dense_search"]) {
+      assert.deepEqual(t.clock.stage(t.current(), stage), { status: expected });
+    }
+  }
+});
+
+test("embedding failure marks Qdrant unexecuted and retains the failed API duration", () => {
+  const t = timedRun();
+  t.send("stage_started", 100, { stage: "retrieval" });
+  t.send("stage_started", 110, { stage: "embedding" });
+  t.send("stage_finished", 1110, { stage: "embedding", status: "error", duration_ms: 1000 });
+  t.send("stage_finished", 1120, { stage: "retrieval", status: "error", duration_ms: 1020 });
+  assert.equal(t.clock.stage(t.current(), "dense_search").status, "not_run");
+  t.send("run_error", 1130);
+  assert.deepEqual(t.clock.stage(t.current(), "embedding"), { status: "error", durationMs: 1000 });
+  assert.equal(t.clock.stage(t.current(), "generation").status, "not_run");
+});
+
+test("terminal snapshots export both nested timings when cancellation discards events", () => {
+  const t = timedRun();
+  t.send("run_cancelled", 1700, { timings: {
+    retrieval: { status: "cancelled", started_ms: 100, duration_ms: 1600 },
+    embedding: { status: "completed", started_ms: 110, duration_ms: 1400 },
+    dense_search: { status: "cancelled", started_ms: 1520, duration_ms: 180 },
+  } });
+  const saved = JSON.parse(exportRuns(t.log.runs)), clock = new RunClock();
+  assert.deepEqual(clock.stage(saved, "embedding"), { status: "completed", durationMs: 1400 });
+  assert.deepEqual(clock.stage(saved, "dense_search"), { status: "cancelled", durationMs: 180 });
+});
+
+test("older completed retrieval records without substage events show unmeasured", () => {
+  const t = timedRun();
+  t.send("stage_finished", 1000, { stage: "retrieval", status: "completed", duration_ms: 900 });
+  for (const stage of ["embedding", "dense_search"]) {
+    assert.equal(formatStageTiming(t.clock.stage(t.current(), stage), "milliseconds"), "미측정");
+  }
+});
+
+test("routing and rewriting tick independently before retrieval and generation", () => {
+  const t = timedRun();
+  t.send("stage_started", 100, { stage: "routing" });
+  t.tick(400);
+  assert.equal(t.clock.stage(t.current(), "routing").durationMs, 400);
+  assert.equal(t.clock.stage(t.current(), "rewriting").status, "waiting");
+  t.send("stage_finished", 500, { stage: "routing", status: "completed", duration_ms: 400 });
+  t.send("decision", 501, { status: "applied", needs_retrieval: true, needs_rewrite: true });
+  t.send("stage_started", 510, { stage: "rewriting" });
+  t.send("prompt", 510, { purpose: "rewrite" });
+  t.tick(1200);
+  assert.equal(t.clock.stage(t.current(), "routing").durationMs, 400);
+  assert.equal(t.clock.stage(t.current(), "rewriting").durationMs, 1200);
+  assert.equal(t.clock.stage(t.current(), "retrieval").status, "waiting");
+  assert.equal(t.clock.stage(t.current(), "generation").status, "waiting");
+  t.send("stage_finished", 1710, { stage: "rewriting", status: "completed", duration_ms: 1200 });
+  t.send("rewrite", 1711, { status: "applied" });
+  t.send("stage_started", 1720, { stage: "retrieval" });
+  t.tick(500);
+  assert.equal(formatStageTiming(t.clock.stage(t.current(), "routing")), "완료 · 0.4초");
+  assert.equal(formatStageTiming(t.clock.stage(t.current(), "rewriting")), "완료 · 1.2초");
+  assert.equal(t.clock.stage(t.current(), "retrieval").durationMs, 500);
+});
+
+test("fixed routing and skipped rewriting have no invented duration", () => {
+  for (const reason of ["policy", "retrieval_not_requested", "unconfirmed_artwork", "unmapped_artwork"]) {
+    const t = timedRun();
+    t.send("decision", 100, { status: "skipped", reason: "fixed_policy" });
+    t.send("rewrite", 110, { status: "skipped", reason });
+    t.tick(2000);
+    assert.deepEqual(t.clock.stage(t.current(), "routing"), { status: "skipped" });
+    assert.deepEqual(t.clock.stage(t.current(), "rewriting"), { status: "skipped" });
+    assert.equal(formatStageTiming(t.clock.stage(t.current(), "rewriting")), "생략");
+  }
+});
+
+test("routing fallbacks retain measured times and distinguish failed calls from low confidence", () => {
+  for (const status of ["error", "completed"]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "routing" });
+    t.send("stage_finished", 600, { stage: "routing", status, duration_ms: 500 });
+    t.send("decision", 610, { status: "fallback", reason: status === "error" ? "decision_error:TimeoutError" : "low_confidence" });
+    t.send("rewrite", 620, { status: "skipped", reason: "policy" });
+    t.send("stage_started", 630, { stage: "retrieval" });
+    t.tick(1000);
+    assert.deepEqual(t.clock.stage(t.current(), "routing"), { status, durationMs: 500, fallback: true });
+    assert.equal(formatStageTiming(t.clock.stage(t.current(), "routing")),
+      status === "error" ? "오류 후 기본 정책 · 0.5초" : "기본 정책 적용 · 0.5초");
+    assert.equal(t.clock.stage(t.current(), "retrieval").status, "running");
+  }
+});
+
+test("routing and rewriting interruption times survive export and freeze later stages", () => {
+  for (const stage of ["routing", "rewriting"]) {
+    for (const status of ["cancelled", "error"]) {
+      const t = timedRun();
+      t.send(`run_${status}`, 2000, { timings: {
+        [stage]: { status, started_ms: 500, duration_ms: 1500 },
+      } });
+      t.tick(1000);
+      const saved = JSON.parse(exportRuns(t.log.runs));
+      assert.deepEqual(new RunClock().stage(saved, stage), { status, durationMs: 1500 });
+      assert.equal(t.clock.stage(t.current(), "retrieval").status, "not_run");
+      assert.equal(t.clock.stage(t.current(), "generation").status, "not_run");
+    }
+    const t = timedRun();
+    t.send("stage_started", 500, { stage });
+    t.tick(800);
+    t.clock.stop(t.current());
+    t.log.markEnded("run-1", "cancelled", "로컬 중단", t.clock.elapsed(t.current()));
+    t.tick(5000);
+    assert.deepEqual(t.clock.stage(t.current(), stage), { status: "cancelled", durationMs: 800, estimated: true });
+  }
+});
+
+test("older decision and rewrite results without timing records show unmeasured", () => {
+  const t = timedRun();
+  t.send("decision", 100, { status: "applied" });
+  t.send("rewrite", 500, { status: "applied" });
+  for (const stage of ["routing", "rewriting"]) {
+    assert.equal(formatStageTiming(t.clock.stage(t.current(), stage)), "미측정");
+  }
 });

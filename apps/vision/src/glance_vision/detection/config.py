@@ -1,12 +1,15 @@
-"""S2 검출 설정. 모델 파일은 Git 밖(data/artifacts)에 두고 경로만 config/s2_detection.yaml에 적는다."""
+"""S2 검출 설정. 모델 파일은 Git 밖(data/artifacts)에 두고 경로만 config/s2_detection.yaml에 적는다.
+환경 변수 VISION_DETECTION_MODEL이 있으면 YAML의 model 대신 쓴다."""
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
 APP_ROOT = Path(__file__).resolve().parents[3]
+MODEL_ENV = "VISION_DETECTION_MODEL"
 
 
 @dataclass(frozen=True)
@@ -39,4 +42,8 @@ def load_detection_config(path: str | Path) -> DetectionConfig:
     import yaml  # 지연 import: S1 quality config와 같은 방식
 
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    return config_from_dict(data.get("detection", data))
+    data = dict(data.get("detection", data))
+    # 비어 있으면 YAML 값을 쓴다. 상대 경로는 YAML과 같이 apps/vision 기준이다.
+    if model := os.environ.get(MODEL_ENV, "").strip():
+        data["model"] = model
+    return config_from_dict(data)

@@ -1,7 +1,8 @@
 # S5 임베딩 설정. 학습 서버 ~/data/vision-db/models/<name>/에서 embed.onnx·gallery.npy·gallery.json·manifest.json을
 # 복사한다(Git에 넣지 않음). 결과와 출처는 docs/vision-s5-embedding.md 참고.
 embedding:
-  # apps/vision 기준 상대 경로.
+  # apps/vision 기준 상대 경로. 환경 변수 VISION_EMBEDDING_MODEL_DIR이 있으면 이 값 대신 쓴다.
+  # 운영 CD는 이 YAML 값으로 모델 배치 경로를 정한다.
   model_dir: ../../data/artifacts/vision/embedding/dinov2_vits14_cls_api-site
   verify_sha256: true
   top_k: 5

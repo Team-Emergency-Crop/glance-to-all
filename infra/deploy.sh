@@ -10,8 +10,11 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-# CD exports the secret over SSH stdin. Local deployments leave existing values alone.
-if [[ "${GEMINI_API_KEYS+x}" == x ]]; then
+# CD sends allowlisted application settings over SSH stdin.
+if [[ "${DEPLOY_ENV_B64+x}" == x ]]; then
+  python3 "$INFRA_DIR/write-core-env.py"
+  unset DEPLOY_ENV_B64
+elif [[ "${GEMINI_API_KEYS+x}" == x ]]; then
   python3 "$INFRA_DIR/write-core-env.py" apps/core/.env
   unset GEMINI_API_KEYS
 fi
@@ -56,7 +59,7 @@ if [[ -n "$models_source" ]]; then
   docker compose run --rm --no-deps vision python -c \
     'from glance_vision.pipeline import VisionPipeline; p = VisionPipeline(); p.load(); print("Vision models verified:", p.model_version)'
 fi
-docker compose up -d --wait --wait-timeout 120
+docker compose --profile rag up -d --wait --wait-timeout 120
 docker compose exec -T \
   -e SMOKE_BASE_URL="${SMOKE_BASE_URL:-${PUBLIC_URL:-http://web}}" \
   -e SMOKE_CHECK_WEB=1 \

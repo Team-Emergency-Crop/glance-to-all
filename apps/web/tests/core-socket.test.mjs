@@ -57,6 +57,8 @@ async function scenario(run) {
   let plays = 0;
   const receiver = new AudioReceiver({
     enqueue(entries) { items.push(...entries); }, play() { plays++; }, stop() { items.length = 0; },
+  }, {
+    onChange(snapshot) { core.observeReceiverState(snapshot); },
   });
   const core = new CoreAudioSocket(receiver, {
     onState: state => states.push(state), onError: message => errors.push(message),
@@ -124,14 +126,16 @@ test("sends one raw PCM buffer before matching end; Core issues turn and output 
   assert.equal(env.plays(), 1);
   emit("turn_end", { turn_id: "t1", total_chunks: 1 });
   assert.equal(receiver.snapshot.state, "draining");
+  assert.equal(ws.sent.length, 3);
   receiver.observePlaybackEvent("ended", items[0]);
   assert.equal(receiver.snapshot.state, "completed");
+  assert.deepEqual(JSON.parse(ws.sent[3]), { type: "playback_end", turn_id: "t1" });
   assert.deepEqual(transcripts, ["이 작품이 궁금해요"]);
 }));
 
 for (const payload of [{ turn_id: "t1" }, { turn_id: "t1", client_utterance_id: null }]) {
   test(`automatic narration accepts ${"client_utterance_id" in payload ? "null" : "omitted"} utterance ID and waits for the last ended event`, () => scenario(env => {
-    const { ws, emit, receiver, items, errors } = env;
+    const { core, ws, emit, receiver, items, errors } = env;
     emit("turn_start", payload);
     ws.message(audioFrame());
     ws.message(audioFrame({ chunk_seq: 1 }));
@@ -141,13 +145,87 @@ for (const payload of [{ turn_id: "t1" }, { turn_id: "t1", client_utterance_id: 
     assert.equal(receiver.snapshot.state, "draining");
     receiver.observePlaybackEvent("ended", items[0]);
     assert.equal(receiver.snapshot.state, "draining");
+    assert.deepEqual(ws.sent, []);
     receiver.observePlaybackEvent("ended", items[1]);
     assert.equal(receiver.snapshot.state, "completed");
     assert.equal(receiver.snapshot.completedCount, 2);
-    assert.deepEqual(ws.sent, []);
+    assert.deepEqual(ws.sent.map(JSON.parse), [{ type: "playback_end", turn_id: "t1" }]);
+    core.observeReceiverState(receiver.snapshot);
+    receiver.observePlaybackEvent("ended", items[1]);
+    emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+    assert.equal(ws.sent.length, 1);
     assert.deepEqual(errors, []);
   }));
 }
+
+test("playback_end waits for EOF even when all WAVs have already ended", () => scenario(({ ws, emit, receiver, items }) => {
+  emit("turn_start", { turn_id: "t1", client_utterance_id: null, trigger: "auto_commentary", artwork_id: "A" });
+  ws.message(audioFrame());
+  receiver.observePlaybackEvent("ended", items[0]);
+  assert.equal(receiver.snapshot.state, "receiving");
+  assert.deepEqual(ws.sent, []);
+  ws.message(audioFrame({ chunk_seq: 1 }));
+  receiver.observePlaybackEvent("ended", items[1]);
+  assert.deepEqual(ws.sent, []);
+  emit("turn_end", { turn_id: "t1", total_chunks: 2 });
+  assert.deepEqual(ws.sent.map(JSON.parse), [{ type: "playback_end", turn_id: "t1" }]);
+}));
+
+for (const reason of ["local_stop", "speech_start", "turn_cancel", "error", "playback_error", "wrong_count", "disconnect", "replacement"]) {
+  test(`playback_end is not sent for ${reason} or its delayed completion`, () => scenario(({ core, ws, emit, receiver, items }) => {
+    emit("turn_start", { turn_id: "t1" });
+    ws.message(audioFrame());
+    const old = items[0];
+    emit("turn_end", { turn_id: "t1", total_chunks: reason === "wrong_count" ? 2 : 1 });
+    if (reason === "local_stop") core.cancel();
+    else if (reason === "speech_start") core.speechStart();
+    else if (reason === "turn_cancel") emit("turn_cancel", { turn_id: "t1", reason: "artwork_changed" });
+    else if (reason === "error") emit("error", { turn_id: "t1", code: "TTS_FAILED", message: "failed" });
+    else if (reason === "playback_error") receiver.observePlaybackEvent("error", old);
+    else if (reason === "disconnect") core.disconnect();
+    else if (reason === "replacement") emit("turn_start", { turn_id: "next", trigger: "auto_commentary", artwork_id: "B" });
+    receiver.observePlaybackEvent("ended", old);
+    emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+    core.observeReceiverState(receiver.snapshot);
+    assert.equal(ws.sent.some(event => JSON.parse(event).type === "playback_end"), false);
+    if (reason === "replacement") {
+      ws.message(audioFrame({ turn_id: "next" }));
+      emit("turn_end", { turn_id: "next", total_chunks: 1 });
+      receiver.observePlaybackEvent("ended", items[0]);
+      assert.deepEqual(ws.sent.map(JSON.parse), [{ type: "playback_end", turn_id: "next" }]);
+    }
+  }));
+}
+
+test("receiver completion outside the active Core turn or session cannot send playback_end", () => scenario(({ core, ws, emit, receiver, items }) => {
+  const mock = { sessionId: "s1", turnId: "mock", artworkContextVersion: 0 };
+  receiver.activate(mock);
+  receiver.finish(mock, 0);
+  assert.deepEqual(ws.sent, []);
+  emit("turn_start", { turn_id: "t1" });
+  ws.message(audioFrame());
+  emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+  core.observeReceiverState({ ...receiver.snapshot, state: "completed", ref: { ...mock, turnId: "t1", sessionId: "old-session" } });
+  core.observeReceiverState({ ...receiver.snapshot, state: "completed", ref: mock });
+  assert.deepEqual(ws.sent, []);
+  receiver.observePlaybackEvent("ended", items[0]);
+  assert.deepEqual(ws.sent.map(JSON.parse), [{ type: "playback_end", turn_id: "t1" }]);
+}));
+
+test("playback_end send failure disconnects safely and is not retried by late completion", () => scenario(({ core, ws, emit, receiver, items, states, errors }) => {
+  emit("turn_start", { turn_id: "t1" });
+  ws.message(audioFrame());
+  emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+  const old = items[0];
+  ws.failSend = true;
+  assert.doesNotThrow(() => receiver.observePlaybackEvent("ended", old));
+  assert.equal(core.ready, false);
+  assert.equal(states.at(-1), "error");
+  assert.equal(errors.length, 1);
+  receiver.observePlaybackEvent("ended", old);
+  core.observeReceiverState(receiver.snapshot);
+  assert.deepEqual(ws.sent, []);
+}));
 
 test("turn_start rejects malformed IDs instead of treating them as automatic narration", async () => {
   const invalid = [

@@ -1,6 +1,7 @@
 # S2 검출 설정. 모델은 학습 서버 ~/data/s2/models/<run>/에서 manifest.json과 함께 복사한다(Git에 넣지 않음).
 detection:
   # apps/vision 기준 상대 경로. 모델 결과와 출처는 docs/vision-s2-detection.md 참고.
+  # 환경 변수 VISION_DETECTION_MODEL이 있으면 이 값 대신 쓴다. 운영 CD는 이 YAML 값으로 모델 배치 경로를 정한다.
   model: ../../data/artifacts/vision/detection/v1_sample480_yolo26n/artifact_det.onnx
   # 비워 두면 manifest 값(conf 0.25, nms_iou 0.7)을 쓴다.
   conf: null

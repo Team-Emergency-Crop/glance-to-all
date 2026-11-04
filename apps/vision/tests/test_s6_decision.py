@@ -1,6 +1,8 @@
 import asyncio
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -121,7 +123,9 @@ class PartialLoadTest(unittest.TestCase):
             shutil.copytree(CONFIG_DIR, config)
             (config / "s5_embedding.yaml").write_text("embedding:\n  model_dir: /nonexistent\n", encoding="utf-8")
             pipeline = VisionPipeline(config)
-            with self.assertRaises((FileNotFoundError, ValueError)):
+            with mock.patch.dict(os.environ, {"VISION_EMBEDDING_MODEL_DIR": ""}), self.assertRaises(
+                (FileNotFoundError, ValueError)
+            ):
                 pipeline.load()
             self.assertFalse(pipeline.ready)
 

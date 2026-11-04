@@ -169,7 +169,9 @@ class QdrantDenseStore:
             raise RagAdapterError("Qdrant: Dense collection 또는 glance_index 계약 형식 오류") from None
         if not compatible:
             raise RagAdapterError("Qdrant: 임베딩 모델·차원·벡터 설정이 현재 색인 계약과 다릅니다")
-        if result.get("status") not in ("green", "yellow"):
+        # grey는 최적화 대기 상태입니다.
+        # 미색인 데이터도 전체 스캔으로 검색할 수 있습니다.
+        if result.get("status") not in ("green", "yellow", "grey"):
             raise RagAdapterError("Qdrant: collection이 검색 가능한 상태가 아닙니다")
         return {"collection": self.settings.qdrant_collection, "points_count": points,
                 "status": result["status"], "embedding_model": contract["embedding_model"],
