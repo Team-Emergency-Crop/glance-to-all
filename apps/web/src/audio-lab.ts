@@ -119,7 +119,10 @@ function renderReceiver(snapshot: ReceiverSnapshot) {
 }
 
 receiver = new AudioReceiver(playback, {
-  onChange: renderReceiver,
+  onChange(snapshot) {
+    renderReceiver(snapshot);
+    core.observeReceiverState(snapshot);
+  },
   onSpeechStart(notice) {
     log(`로컬 출력 중단 · 발화 ${notice.clientUtteranceId} · 이전 턴 ${notice.interruptedTurn?.turnId ?? "없음"}`);
   },
