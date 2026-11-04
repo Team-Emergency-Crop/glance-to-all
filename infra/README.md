@@ -107,17 +107,37 @@ bash infra/deploy.sh
 
 CD는 CI에 성공한 main의 정확한 SHA를 Git bundle로 전송하고 서버의 `infra/receive-deploy.sh`를 호출합니다.
 서버에는 GitHub 접근 토큰이 필요하지 않습니다. 동시 배포와 진행 중인 배포 취소를 막고,
-서버 checkout을 해당 SHA의 detached HEAD로 고정합니다. 모델·볼륨과 기존 환경 설정은 보존하되,
-`apps/core/.env`의 `GEMINI_API_KEYS`는 배포마다 GitHub Secret 값으로 갱신합니다.
+서버 checkout을 해당 SHA의 detached HEAD로 고정합니다.
 
 GitHub Variables에는 `DEPLOY_HOST`, `DEPLOY_PORT`, `DEPLOY_USER`, `DEPLOY_SCRIPT`를 설정합니다.
 `DEPLOY_SCRIPT`는 서버 checkout의 `infra/receive-deploy.sh` 절대 경로입니다.
 Secrets에는 CD 전용 `DEPLOY_SSH_KEY`와 신뢰된 서버 host key인 `DEPLOY_KNOWN_HOSTS`를 설정합니다.
-음성용 키는 `GEMINI_API_KEYS` Secret에 `key1,key2`처럼 쉼표로 구분하고 공백·따옴표 없이 설정합니다.
-복사할 때 붙은 각 키 앞뒤의 공백·줄바꿈은 제거합니다. 실제 배포는 이 Secret이 없거나
-정리 후에도 형식이 잘못되면 중단됩니다. 접속 검사에는 필요하지 않습니다.
-키는 SSH 표준 입력으로 전달하고 배포 잠금 안에서 Core `.env`에 권한 `600`으로 저장한 뒤 Compose를 갱신합니다.
-다른 Core 변수는 유지합니다. Secret 변경만으로는 배포가 실행되지 않으므로 아래 수동 배포를 실행합니다.
+
+앱 설정은 `apps/core/.env.example`, `apps/vision/.env.example`의 변수명을 기준으로 자동 전달합니다.
+같은 이름의 변수를 예제에 추가하면 다음 CD부터 전달 대상이 됩니다.
+
+- `*_API_KEY`, `*_API_KEYS`는 같은 이름의 GitHub Actions Secrets에 등록합니다.
+  `GEMINI_API_KEYS`, `GEMINI_API_KEY`, `RAG_EMBEDDING_API_KEY`, `RAG_LLM_API_KEY`,
+  `RAG_DECISION_API_KEY`, `RAG_RERANKER_API_KEY`, `RAG_QDRANT_API_KEY`가 해당합니다.
+- 일반 설정은 같은 이름의 GitHub Actions Variables가 우선하며, 미등록이면 예제의 비어 있지 않은 기본값을 사용합니다.
+  모델명·검색 정책·타임아웃·작품 확정 기준 등을 이 방식으로 변경할 수 있습니다.
+  `RAG_QDRANT_URL` 기본값은 `http://qdrant:6333`입니다.
+- 비어 있는 선택 설정과 미등록 Secret은 기존 서버 값을 유지합니다. 기존 키를 삭제하려면 서버 환경 파일에서도 삭제합니다.
+  `GEMINI_STT_LANGUAGE`처럼 빈 값이 의미 있는 설정은 빈 Variable을 명시하면 빈 값으로 반영합니다.
+- `CORE_HOST`, `CORE_PORT`, `VISION_ADDRESS`, `VISION_HOST`, `VISION_PORT`는 Compose가 관리합니다.
+  루트 `.env`의 공개 포트·모델 마운트 등 서버 인프라 설정은 서버에서 관리합니다.
+- Vision 모델 경로는 주석 처리된 예제 변수도 Variables로 지정할 수 있습니다. 컨테이너 내부 경로를 사용합니다.
+
+음성 키는 `GEMINI_API_KEYS`에 `key1,key2`처럼 등록하거나 `GEMINI_API_KEY`를 사용합니다.
+키 앞뒤의 공백은 정리하며, 설정을 한 줄의 인코딩된 데이터로 SSH 표준 입력에 전송합니다.
+서버는 배포 잠금 안에서 앱별 `.env`를 권한 `600`으로 교체합니다.
+설정값은 로그·원격 명령 인자로 출력하지 않습니다. 접속 검사에서는 앱 설정을 전달하지 않습니다.
+Secret 또는 Variable 변경 후에는 CD를 `check_only=false`로 수동 실행합니다.
+
+`infra/deploy.sh`는 `rag` 프로필을 함께 실행해 내부 Qdrant를 시작합니다.
+Qdrant 데이터는 기존 `qdrant_storage` 볼륨에 보관합니다. `RAG_QDRANT_API_KEY`는 외부의 인증된 Qdrant에
+접속할 때 쓰는 클라이언트 키이며, 내부 Qdrant의 인증 설정은 별도로 구성해야 합니다.
+
 서버 첫 배포 확인 후에만 `DEPLOY_ENABLED=true`로 자동 배포를 활성화합니다.
 
 Actions의 CD 수동 실행은 `check_only=true`가 기본이며 SSH 접속과 Docker 상태만 확인합니다.
