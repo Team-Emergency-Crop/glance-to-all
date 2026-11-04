@@ -260,7 +260,12 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 observer=lambda kind, data, target=observations[index]: target.append((kind, data)),
             )
             await self.collect(service)
-        self.assertEqual([kind for kind, _ in observations[0]], [kind for kind, _ in observations[1]])
+        self.assertEqual([kind for kind, _ in observations[0]],
+                         [kind for kind, data in observations[1] if data.get("stage") != "routing"])
+        self.assertFalse(any(data.get("stage") == "routing" for _, data in observations[0]))
+        self.assertEqual([(kind, data.get("status")) for kind, data in observations[1]
+                          if data.get("stage") == "routing"],
+                         [("stage_started", None), ("stage_finished", "completed")])
         self.assertEqual(next(data for kind, data in observations[0] if kind == "decision")["status"], "skipped")
         self.assertEqual(next(data for kind, data in observations[1] if kind == "decision")["status"], "applied")
         self.assertEqual(sum(r.url.host == "api.typesafe.ai" for r in self.requests), 1)

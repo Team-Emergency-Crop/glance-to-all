@@ -5,7 +5,7 @@ export const MAX_STREAM_BYTES = 8 * 1024 * 1024;
 export const MAX_RUNS = 20;
 export const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
-export type LabEvent = { run_id: string; seq: number; type: string; data: Record<string, unknown> };
+export type LabEvent = { run_id: string; seq: number; type: string; elapsed_ms?: number; data: Record<string, unknown> };
 export type RunStatus = "running" | "completed" | "error" | "cancelled";
 export type Exhibit = {
   id: string; title: string; scenario_id: string;
@@ -26,6 +26,7 @@ export type LabRun = {
   truncated: boolean;
   stream_complete: boolean;
   client_message?: string;
+  client_elapsed_ms?: number;
 };
 
 export class LabApiError extends Error {
@@ -220,11 +221,19 @@ export class RunLog {
     run.stream_complete = true;
     if (run.status === "running" && run.events.at(-1)?.type === "run_finished") run.status = "completed";
   }
-  markEnded(id: string, status: "cancelled" | "error", message: string): void {
+  markEnded(id: string, status: "cancelled" | "error", message: string, clientElapsedMs?: number): void {
     const run = this.find(id);
-    if (!run || run.status !== "running") return;
-    run.status = status;
-    run.client_message = message.slice(0, 500);
+    if (!run) return;
+    if (run.status === "running") {
+      run.status = status;
+      run.client_message = message.slice(0, 500);
+    } else if (!run.truncated || run.status !== "cancelled" || run.client_elapsed_ms !== undefined) {
+      return;
+    }
+    // accept()가 기록 상한으로 먼저 중단했더라도 당시 추정 시간은 같은 상한 안에서 보존합니다.
+    if (clientElapsedMs !== undefined && Number.isFinite(clientElapsedMs) && clientElapsedMs >= 0) {
+      run.client_elapsed_ms = clientElapsedMs;
+    }
     while (this.bytes > this.maxBytes && run.events.length) { run.events.pop(); run.truncated = true; }
     if (this.bytes > this.maxBytes) { run.answer = ""; run.truncated = true; }
     if (this.bytes > this.maxBytes) delete run.client_message;

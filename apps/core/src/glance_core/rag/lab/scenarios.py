@@ -166,6 +166,36 @@ SCENARIOS = [
                 "text": "그럼 이 조각도 프락시텔레스가 만든 건가요?"
             }
         ]
+    },
+    {
+        "id": "760_50000",
+        "title": "흑색 도기 크라테르",
+        "scenario_id": "S12",
+        "questions": [
+            {
+                "kind": "supported",
+                "text": "표면에는 어떤 장식이 그려져 있나요?"
+            },
+            {
+                "kind": "insufficient",
+                "text": "그럼 이 그릇은 어느 신을 위한 제의에 쓰였나요?"
+            }
+        ]
+    },
+    {
+        "id": "760_50001",
+        "title": "청자 새모양 주자",
+        "scenario_id": "S13",
+        "questions": [
+            {
+                "kind": "supported",
+                "text": "몸통의 반점 무늬는 어떻게 만들었나요?"
+            },
+            {
+                "kind": "insufficient",
+                "text": "그럼 이 주자는 어느 가마에서 만들었나요?"
+            }
+        ]
     }
 ]
 BY_ID = {item["id"]: item for item in SCENARIOS}

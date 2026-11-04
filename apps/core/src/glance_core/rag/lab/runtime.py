@@ -27,7 +27,9 @@ from .scenarios import BY_ID, INTRO_QUESTION
 
 
 class LabError(Exception):
-    """실험 API에 전달할 제한된 공개 오류입니다."""
+    """
+    실험 API에 전달할 제한된 공개 오류입니다.
+    """
 
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
@@ -54,9 +56,24 @@ class LabRun:
     task: asyncio.Task | None = None
     terminal: dict | None = None
     delivered: bool = False
+    timings: dict[str, dict] = field(default_factory=dict)
 
     def event(self, kind: str, data: dict) -> dict:
-        value = {"run_id": self.run_id, "seq": self.seq, "type": kind, "data": data}
+        elapsed_ms = round((time.monotonic() - self.started) * 1000, 1)
+        stage = data.get("stage")
+        if kind == "stage_started" and stage in ("routing", "rewriting", "retrieval", "embedding", "dense_search", "generation"):
+            self.timings[stage] = {"status": "running", "started_ms": elapsed_ms}
+        elif kind == "stage_finished" and stage in self.timings:
+            self.timings[stage].update(status=data["status"], duration_ms=data["duration_ms"])
+        if kind in ("run_finished", "run_error", "run_cancelled"):
+            # 취소는 대기 큐를 비울 수 있으므로 최종 단계 시간은 종료 이벤트에도 보존합니다.
+            timings = {name: dict(timing) for name, timing in self.timings.items()}
+            for timing in timings.values():
+                if timing["status"] == "running":
+                    timing.update(status="cancelled" if kind == "run_cancelled" else "error",
+                                  duration_ms=round(max(0, elapsed_ms - timing["started_ms"]), 1))
+            data = {**data, "elapsed_ms": elapsed_ms, "timings": timings}
+        value = {"run_id": self.run_id, "seq": self.seq, "type": kind, "elapsed_ms": elapsed_ms, "data": data}
         self.seq += 1
         return value
 
@@ -76,7 +93,9 @@ def history_data(history: DialogueHistory) -> list[dict]:
 
 
 class LabRuntime:
-    """Core lifespan이 소유하는 실험 상태. RAG 서비스나 공유 HTTP 클라이언트에 이력을 두지 않습니다."""
+    """
+    Core lifespan이 소유하는 실험 상태. RAG 서비스나 공유 HTTP 클라이언트에 이력을 두지 않습니다.
+    """
 
     def __init__(self, settings: RagSettings | None, *, client: httpx.AsyncClient | None = None,
                  error: str | None = None, limits: LabLimits | None = None,
@@ -93,7 +112,9 @@ class LabRuntime:
 
     @classmethod
     async def from_env(cls) -> LabRuntime:
-        """설정 오류는 실험실에만 표시합니다. 생성·임베딩 API는 시작 시 호출하지 않습니다."""
+        """
+        설정 오류는 실험실에만 표시합니다. 생성·임베딩 API는 시작 시 호출하지 않습니다.
+        """
         client = None
         try:
             settings = RagSettings.from_env()
@@ -311,7 +332,9 @@ class LabRuntime:
             session.touched = time.monotonic()
 
     async def events(self, run: LabRun) -> AsyncIterator[dict]:
-        """소비자가 끊어지면 공급자 작업도 종료합니다. 정상 종료 표식은 큐 용량과 독립적입니다."""
+        """
+        소비자가 끊어지면 공급자 작업도 종료합니다. 정상 종료 표식은 큐 용량과 독립적입니다.
+        """
         assert run.task is not None
         sent_seq = 0
 

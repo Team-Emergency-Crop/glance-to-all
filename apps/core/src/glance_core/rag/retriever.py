@@ -17,7 +17,7 @@ from numbers import Real
 from .config import RagConfigurationError, RagSettings, RetrievalMode
 from .interfaces import BM25Store, DenseStore, QueryEmbedder, Reranker
 from .schemas import Evidence, RagAdapterError, RetrievalScope
-from .trace import TraceObserver, evidence_data, observe
+from .trace import TraceObserver, evidence_data, observe, observe_stage
 
 
 class StaticArtworkResolver:
@@ -173,25 +173,26 @@ class ConfigurableRetriever:
         """
         assert self.embedder is not None and self.dense_store is not None
 
-        vector = await asyncio.wait_for(
-            self.embedder.embed(query), timeout=self.settings.timeout_seconds,
-        )
-        if isinstance(vector, (str, bytes)) or not isinstance(vector, Sequence):
-            raise RagAdapterError("질의 임베딩은 숫자 배열이어야 합니다")
-        if len(vector) != self.settings.embedding_dimensions:
-            raise RagAdapterError("질의 임베딩 차원이 색인 설정과 다릅니다")
-        if any(isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value) for value in vector):
-            raise RagAdapterError("질의 임베딩에는 유한한 숫자만 허용합니다")
-        if not any(value != 0 for value in vector):
-            raise RagAdapterError("질의 임베딩은 영벡터일 수 없습니다")
+        with observe_stage(self.observer, "embedding"):
+            vector = await asyncio.wait_for(
+                self.embedder.embed(query), timeout=self.settings.timeout_seconds,
+            )
+            if isinstance(vector, (str, bytes)) or not isinstance(vector, Sequence):
+                raise RagAdapterError("질의 임베딩은 숫자 배열이어야 합니다")
+            if len(vector) != self.settings.embedding_dimensions:
+                raise RagAdapterError("질의 임베딩 차원이 색인 설정과 다릅니다")
+            if any(isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value) for value in vector):
+                raise RagAdapterError("질의 임베딩에는 유한한 숫자만 허용합니다")
+            if not any(value != 0 for value in vector):
+                raise RagAdapterError("질의 임베딩은 영벡터일 수 없습니다")
         
         # 입력 벡터가 변경될 가능성을 차단하고 표준 float로 어댑터에 전달한다.
-        rows = await asyncio.wait_for(
-            self.dense_store.search(tuple(float(value) for value in vector), scope, self.settings.dense_candidates),
-            timeout=self.settings.timeout_seconds,
-        )
-
-        return _validated_results(rows, scope, limit=self.settings.dense_candidates)
+        with observe_stage(self.observer, "dense_search"):
+            rows = await asyncio.wait_for(
+                self.dense_store.search(tuple(float(value) for value in vector), scope, self.settings.dense_candidates),
+                timeout=self.settings.timeout_seconds,
+            )
+            return _validated_results(rows, scope, limit=self.settings.dense_candidates)
 
     async def _bm25(self, query: str, scope: RetrievalScope) -> list[Evidence]:
         """

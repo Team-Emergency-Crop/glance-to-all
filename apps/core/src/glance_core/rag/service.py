@@ -19,7 +19,7 @@ from .config import RagConfigurationError, RagSettings, RetrievalPolicy, Rewrite
 from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever
 from .llm import close_stream
 from .schemas import Decision, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalStatus, SourcesFound, TextDelta
-from .trace import TraceObserver, evidence_data, observe
+from .trace import TraceObserver, evidence_data, observe, observe_stage
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +70,10 @@ class RagService:
 
         assert self.decision_model is not None  # 시작 시 conditional 의존성을 검증했습니다.
         try:
-            decision = await asyncio.wait_for(self.decision_model.decide(request), settings.timeout_seconds)
-            if not isinstance(decision, Decision):
-                raise RagAdapterError("판단 모델은 Decision을 반환해야 합니다")
+            with observe_stage(self.observer, "routing"):
+                decision = await asyncio.wait_for(self.decision_model.decide(request), settings.timeout_seconds)
+                if not isinstance(decision, Decision):
+                    raise RagAdapterError("판단 모델은 Decision을 반환해야 합니다")
         except asyncio.CancelledError:
             # 취소를 fallback으로 바꾸면 종료된 턴이 다시 검색을 시작할 수 있습니다.
             raise
@@ -114,20 +115,21 @@ class RagService:
             """
             정상 종료에만 표식을 넣고 오류는 task 결과를 통해 소비자에게 전달합니다.
             """
-            stream = self.generator.stream(request, retrieval)
-            try:
-                while True:
-                    try:
-                        async with asyncio.timeout(self.settings.timeout_seconds):
-                            delta = await anext(stream)
-                    except StopAsyncIteration:
-                        break
-                    if not isinstance(delta, str):
-                        raise RagAdapterError("생성기는 문자열 delta를 반환해야 합니다")
-                    if delta:
-                        await queue.put(delta)
-            finally:
-                await close_stream(stream)
+            with observe_stage(self.observer, "generation"):
+                stream = self.generator.stream(request, retrieval)
+                try:
+                    while True:
+                        try:
+                            async with asyncio.timeout(self.settings.timeout_seconds):
+                                delta = await anext(stream)
+                        except StopAsyncIteration:
+                            break
+                        if not isinstance(delta, str):
+                            raise RagAdapterError("생성기는 문자열 delta를 반환해야 합니다")
+                        if delta:
+                            await queue.put(delta)
+                finally:
+                    await close_stream(stream)
             await queue.put(None)
 
         producer = asyncio.create_task(produce())
@@ -177,21 +179,23 @@ class RagService:
         query = request.question
         rewritten = None
         if rewrite:
-            rewritten = await asyncio.wait_for(self.rewriter.rewrite(request), self.settings.timeout_seconds)
-            if not isinstance(rewritten, str):
-                raise RagAdapterError("재작성 결과는 문자열이어야 합니다")
-            # 빈 결과는 원래 질문을 유지한다. 모델/네트워크 오류는 숨기지 않는다.
-            query = rewritten.strip() or query
+            with observe_stage(self.observer, "rewriting"):
+                rewritten = await asyncio.wait_for(self.rewriter.rewrite(request), self.settings.timeout_seconds)
+                if not isinstance(rewritten, str):
+                    raise RagAdapterError("재작성 결과는 문자열이어야 합니다")
+                # 빈 결과는 원래 질문을 유지한다. 모델/네트워크 오류는 숨기지 않는다.
+                query = rewritten.strip() or query
 
         observe(self.observer, "rewrite", status="applied" if rewrite else "skipped",
                 original_query=request.question, rewritten_query=rewritten, query=query,
                 reason=("empty_rewrite" if rewrite and not rewritten.strip() else None) if rewrite else "policy")
 
-        evidence = tuple(await asyncio.wait_for(self.retriever.retrieve(query, scope), self.settings.timeout_seconds))
-        result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence)
-        # 사용자 정의 Retriever도 동일한 작품 범위를 지켜야 합니다.
-        if any(not set(item.record_ids).intersection(scope.record_ids) for item in result.evidence):
-            raise RagAdapterError("작품 범위 밖의 검색 근거가 반환되었습니다")
+        with observe_stage(self.observer, "retrieval"):
+            evidence = tuple(await asyncio.wait_for(self.retriever.retrieve(query, scope), self.settings.timeout_seconds))
+            result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence)
+            # 사용자 정의 Retriever도 동일한 작품 범위를 지켜야 합니다.
+            if any(not set(item.record_ids).intersection(scope.record_ids) for item in result.evidence):
+                raise RagAdapterError("작품 범위 밖의 검색 근거가 반환되었습니다")
         observe(self.observer, "retrieval", status=result.status.value, reason=result.reason,
                 query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
         return result
