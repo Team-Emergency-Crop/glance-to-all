@@ -47,7 +47,8 @@
             <div><span>Rewriting</span><strong id="rewriting-time">대기</strong></div>
             <div><span>Retrieval · 전체</span><strong id="retrieval-time">대기</strong>
               <dl class="retrieval-timings" aria-label="Retrieval 세부 시간">
-                <div><dt>Embedding API</dt><dd id="embedding-time">대기</dd></div>
+                <div><dt>Embedding 전체</dt><dd id="embedding-time">대기</dd></div>
+                <div><dt title="OpenAI 응답 헤더 openai-processing-ms">OpenAI 처리 시간</dt><dd id="openai-processing-time">대기</dd></div>
                 <div><dt>Qdrant Dense</dt><dd id="dense_search-time">대기</dd></div>
                 <div><dt>Kiwi 토큰화</dt><dd id="bm25_tokenization-time">대기</dd></div>
                 <div><dt>Qdrant BM25</dt><dd id="bm25_search-time">대기</dd></div>
@@ -58,6 +59,7 @@
           </div>
           <p id="total-time" class="note">전체 경과 — · 첫 답변까지 —</p>
           <p class="note timing-note">Routing·Rewriting은 별도로 측정합니다. Retrieval 아래 시간은 전체 검색에 포함됩니다. BM25는 임베딩 API를 호출하지 않으며, Hybrid는 두 검색 결과를 순위로 결합합니다. 요청 시간에는 네트워크 왕복과 응답 검증이 포함됩니다. 진행 중·연결 중단 시 시간은 추정값이며, 완료 값은 서버 측정값입니다.</p>
+          <p class="note timing-note">OpenAI 처리 시간은 응답 헤더 <code>openai-processing-ms</code>의 서버 보고값으로 Embedding 전체에 포함됩니다. 헤더가 없거나 유효하지 않으면 미측정입니다. 두 시간의 차이를 순수 네트워크 지연으로 해석하지 않습니다.</p>
           <div class="tabs" role="tablist" aria-label="실행 상세">
             <button id="tab-process" role="tab" aria-controls="inspect-content" aria-selected="true" data-tab="process" type="button">실행 과정</button>
             <button id="tab-evidence" role="tab" aria-controls="inspect-content" aria-selected="false" data-tab="evidence" type="button" tabindex="-1">검색 근거</button>

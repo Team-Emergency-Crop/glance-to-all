@@ -58,7 +58,7 @@ def build_rag_service(
         raise RagConfigurationError("RAG 조립에는 열린 HTTP 클라이언트가 필요합니다")
 
     retriever = ConfigurableRetriever(
-        settings, embedder=OpenAIQueryEmbedder(settings, client) if dense else None,
+        settings, embedder=OpenAIQueryEmbedder(settings, client, observer=observer) if dense else None,
         dense_store=QdrantDenseStore(settings, client) if dense else None,
         bm25_store=QdrantBM25Store(settings, client, lexical_processor=lexical_processor, observer=observer) if bm25 else None,
         observer=observer,

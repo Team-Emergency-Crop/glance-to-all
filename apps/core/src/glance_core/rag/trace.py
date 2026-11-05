@@ -13,7 +13,9 @@ TraceObserver = Callable[[str, dict], None]
 
 
 def observe(observer: TraceObserver | None, kind: str, **data) -> None:
-    """기록 소비자의 변경이 실제 검색·생성 입력에 영향을 주지 않도록 사본을 전달합니다."""
+    """
+    기록 소비자의 변경이 실제 검색·생성 입력에 영향을 주지 않도록 사본을 전달합니다.
+    """
     if observer is not None:
         observer(kind, deepcopy(data))
 

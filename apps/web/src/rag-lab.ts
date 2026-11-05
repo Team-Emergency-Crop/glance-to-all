@@ -284,6 +284,11 @@ function renderTiming(): void {
     target.textContent = formatStageTiming(timing, "milliseconds");
     target.dataset.state = timing.status;
   }
+  const processing = run ? runClock.embeddingProcessing(run) : { status: "waiting" as const };
+  const processingTarget = element("openai-processing-time");
+  processingTarget.textContent = processing.durationMs === undefined
+    ? formatStageTiming(processing, "milliseconds") : `${processing.durationMs.toFixed(1)} ms`;
+  processingTarget.dataset.state = processing.status;
   const terminal = run?.events.find(event => ["run_finished", "run_error", "run_cancelled"].includes(event.type));
   const firstText = run?.events.find(event => event.type === "text_delta");
   const firstMs = terminal?.data.first_text_ms ?? firstText?.elapsed_ms;

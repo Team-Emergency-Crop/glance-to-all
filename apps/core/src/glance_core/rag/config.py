@@ -74,7 +74,7 @@ class RagSettings:
     timeout_seconds: float = 30.0
     min_decision_confidence: float = 0.7
     qdrant_url: str = "http://localhost:6333"
-    qdrant_collection: str = "glance_text_v1"
+    qdrant_collection: str = "glance_text_hybrid_v1"
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     llm_model: str = "gpt-6-luna"

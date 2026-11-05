@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
 from urllib.parse import quote, urlsplit
 
@@ -88,6 +88,7 @@ async def _check_status(response: httpx.Response, service: str) -> None:
 async def _request_json(
     client: httpx.AsyncClient, service: str, url: str, *, timeout: float,
     headers: dict[str, str], body: dict | None = None,
+    on_response: Callable[[httpx.Response], None] | None = None,
 ) -> dict:
     try:
         async with client.stream(
@@ -95,6 +96,8 @@ async def _request_json(
             headers={"Content-Type": "application/json", **headers},
             timeout=timeout, follow_redirects=False,
         ) as response:
+            if on_response is not None:
+                on_response(response)
             await _check_status(response, service)
             return _json_object(await _read_limited(response, service, MAX_JSON_BYTES), service)
     except httpx.HTTPError as error:
@@ -104,8 +107,29 @@ async def _request_json(
 class OpenAIQueryEmbedder:
     """색인과 같은 모델·차원의 질의 벡터를 생성합니다."""
 
-    def __init__(self, settings: RagSettings, client: httpx.AsyncClient) -> None:
+    def __init__(self, settings: RagSettings, client: httpx.AsyncClient, *,
+                 observer: TraceObserver | None = None) -> None:
         self.settings, self.client = settings, client
+        self.observer = observer
+
+    def _observe_response(self, response: httpx.Response) -> None:
+        """
+        헤더 수신 시 서버 보고 시간만 기록합니다. 누락·잘못된 값은 미측정입니다.
+        - 헤더에서 openai-processing-ms은 OpenAI 측 API 요청 처리 시간(ms)을 의미합니다.
+        """
+        processing_ms = None
+        raw = response.headers.get("openai-processing-ms")
+        if raw is not None:
+            try:
+                value = float(raw)
+            except (ValueError, OverflowError):
+                pass
+            else:
+                if math.isfinite(value) and value >= 0:
+                    processing_ms = value
+
+        # 응답 본문 읽기 중 취소되어도 이 측정은 보존하며, 원본 헤더는 내보내지 않습니다.
+        observe(self.observer, "embedding_response", openai_processing_ms=processing_ms)
 
     async def embed(self, query: str) -> Sequence[float]:
         settings = self.settings
@@ -115,6 +139,7 @@ class OpenAIQueryEmbedder:
             timeout=settings.timeout_seconds,
             body={"model": settings.embedding_model, "input": [query],
                   "dimensions": settings.embedding_dimensions, "encoding_format": "float"},
+            on_response=self._observe_response if self.observer is not None else None,
         )
         rows = result.get("data")
         if (result.get("model") != settings.embedding_model or not isinstance(rows, list)

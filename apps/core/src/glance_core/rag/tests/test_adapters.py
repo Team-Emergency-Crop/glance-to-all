@@ -28,6 +28,7 @@ ROOM_FILTER = {"must": [{"nested": {"key": "metadata.rooms", "filter": {"must": 
 
 def settings(**changes):
     return replace(RagSettings(
+        qdrant_collection="glance_text_v1",
         embedding_dimensions=2, embedding_api_key="secret-embedding",
         llm_api_key="secret-llm", decision_api_key="secret-decision",
     ), **changes)
@@ -131,6 +132,91 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 )) as client:
                     with self.assertRaises(RagAdapterError):
                         await OpenAIQueryEmbedder(settings(), client).embed("질문")
+
+    async def test_embedding_reports_only_valid_server_time_and_never_reuses_previous_header(self):
+        events = []
+        response_headers = {}
+        body = {"model": "text-embedding-3-small", "data": [{"index": 0, "embedding": [1, 0]}]}
+
+        def handle(request):
+            return httpx.Response(200, headers=response_headers, json=body)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            embedder = OpenAIQueryEmbedder(settings(), client, observer=lambda kind, data: events.append((kind, data)))
+            for raw, expected in (("123.45", 123.45), (None, None), ("0", 0.0), (" 2.5 ", 2.5),
+                                  ("", None), ("bad", None), ("-1", None), ("NaN", None),
+                                  ("Infinity", None), ("1e309", None), ("1, 2", None)):
+                with self.subTest(header=raw):
+                    response_headers.clear()
+                    response_headers["x-private-header"] = "secret-response"
+                    if raw is not None:
+                        response_headers["OpenAI-Processing-Ms"] = raw
+                    previous = len(events)
+                    self.assertEqual(await embedder.embed("질문"), (1.0, 0.0))
+                    self.assertEqual(events[previous:], [("embedding_response", {"openai_processing_ms": expected})])
+        self.assertNotIn("secret", json.dumps(events))
+
+    async def test_embedding_header_is_preserved_on_http_error_and_body_cancellation(self):
+        events = []
+        stream = ByteStream([b'{"model":"text-embedding-3-small"}'], block=True)
+
+        def handle(request):
+            if json.loads(request.content)["input"] == ["error"]:
+                return httpx.Response(429, headers={"openai-processing-ms": "12.5"},
+                                      json={"error": {"message": "secret-error"}})
+            return httpx.Response(200, headers={"openai-processing-ms": "34.5"}, stream=stream)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            embedder = OpenAIQueryEmbedder(settings(), client, observer=lambda kind, data: events.append((kind, data)))
+            with self.assertRaises(RagAdapterError):
+                await embedder.embed("error")
+            self.assertEqual(events[-1][1], {"openai_processing_ms": 12.5})
+            task = asyncio.create_task(embedder.embed("cancel"))
+            try:
+                await asyncio.wait_for(stream.waiting.wait(), 1)
+                self.assertEqual(events[-1][1], {"openai_processing_ms": 34.5})
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(stream.closed)
+                self.assertFalse(client.is_closed)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_embedding_connection_failure_does_not_invent_server_time(self):
+        events = []
+
+        def handle(request):
+            raise httpx.ConnectError("private-detail", request=request)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            embedder = OpenAIQueryEmbedder(settings(), client, observer=lambda kind, data: events.append((kind, data)))
+            with self.assertRaises(RagAdapterError):
+                await embedder.embed("질문")
+        self.assertEqual(events, [])
+
+    async def test_concurrent_embedding_runs_keep_server_times_separate(self):
+        events = {"slow": [], "fast": []}
+        slow_started, fast_done = asyncio.Event(), asyncio.Event()
+
+        async def handle(request):
+            name = json.loads(request.content)["input"][0]
+            if name == "slow":
+                slow_started.set()
+                await asyncio.wait_for(fast_done.wait(), 1)
+            else:
+                await asyncio.wait_for(slow_started.wait(), 1)
+                fast_done.set()
+            return httpx.Response(200, headers={"openai-processing-ms": "200" if name == "slow" else "10"},
+                                  json={"model": "text-embedding-3-small", "data": [{"index": 0, "embedding": [1, 0]}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            embedders = {name: OpenAIQueryEmbedder(settings(), client,
+                observer=lambda kind, data, name=name: events[name].append((kind, data))) for name in events}
+            await asyncio.gather(*(embedder.embed(name) for name, embedder in embedders.items()))
+        self.assertEqual(events["slow"], [("embedding_response", {"openai_processing_ms": 200.0})])
+        self.assertEqual(events["fast"], [("embedding_response", {"openai_processing_ms": 10.0})])
 
     async def test_http_failure_is_safe_and_redirect_is_not_followed(self):
         for status in (302, 403, 429):

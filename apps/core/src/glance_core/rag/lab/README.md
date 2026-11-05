@@ -101,8 +101,15 @@ Jev confidence와 검색 점수는 정답 확률이 아닙니다. 검색된 근�
 - Retrieval: 재작성 완료 후 전시실 조회부터 결과 검증까지. 위치 확인·질의 임베딩·벡터 검색·근거 선택을
   포함하며 Routing·Rewriting과 사전 collection 확인은 제외합니다.
   전시실 조회 시간은 Retrieval 전체에 포함되며 별도 하위 시간으로 표시하지 않습니다.
-- Retrieval 아래에는 `Embedding API`, `Qdrant Dense`, `Kiwi 토큰화`, `Qdrant BM25`, `RRF 결합`을
+- Retrieval 아래에는 `Embedding 전체`, `Qdrant Dense`, `Kiwi 토큰화`, `Qdrant BM25`, `RRF 결합`을
   밀리초(ms) 단위로 표시합니다. Dense의 두 구간은 질의 임베딩·반환 벡터 검증과 Dense 검색·반환 근거 검증입니다.
+  `OpenAI 처리 시간`은 Embedding 응답 헤더의 `openai-processing-ms`를 별도로 표시합니다.
+  전체 Embedding 시간에 포함되는 서버 보고값이며 순수 모델 추론 시간으로 단정하지 않습니다.
+  헤더 누락·빈 값·음수·비수치·무한대는 미측정, 0은 유효한 측정값입니다. 전체 시간과의 차이에는
+  네트워크·연결 대기·클라이언트 처리 등이 포함되므로 네트워크 지연으로 표시하지 않습니다.
+  값은 `embedding_response.openai_processing_ms`와 종료 이벤트의
+  `timings.embedding.openai_processing_ms`에 보존됩니다. 헤더가 없는 응답은 null이며,
+  응답 전 연결 실패나 과거 기록에는 필드가 없을 수 있습니다. 본문 수신 중 취소되어도 받은 값은 유지합니다.
   BM25의 두 구간은 질의 토큰화와 native text 검색이며, Hybrid만 RRF 결합을 실행합니다.
   BM25에서는 임베딩·Dense 검색을, Dense에서는 BM25·RRF를 생략으로 표시합니다.
   토큰화 결과가 비면 BM25 HTTP 검색도 생략합니다. Kiwi는 프로세스에서 하나를 공유하고

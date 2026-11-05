@@ -194,6 +194,98 @@ test("user cancellation after run_finished but before EOF stays cancelled", asyn
   assert.equal(log.find("run-1").answer, "서버 답변");
 });
 
+test("OpenAI processing header is separate from the unchanged total embedding duration", () => {
+  for (const value of [0, 125.25, 4000]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "retrieval" });
+    t.send("stage_started", 110, { stage: "embedding" });
+    t.send("embedding_response", 150, { openai_processing_ms: value });
+    t.tick(500);
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "completed", durationMs: value });
+    assert.equal(t.clock.stage(t.current(), "embedding").durationMs, 540);
+    t.send("stage_finished", 3110, { stage: "embedding", status: "completed", duration_ms: 3000 });
+    assert.equal(t.clock.stage(t.current(), "embedding").durationMs, 3000);
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "completed", durationMs: value });
+    assert.equal(formatStageTiming(t.clock.embeddingProcessing(t.current()), "milliseconds"), `완료 · ${value.toFixed(1)} ms`);
+  }
+});
+
+test("missing and invalid processing values are unmeasured rather than zero", () => {
+  for (const value of [undefined, null, -1, NaN, Infinity, "125", true]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "embedding" });
+    t.send("embedding_response", 200, { openai_processing_ms: value });
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "unmeasured" });
+    assert.equal(formatStageTiming(t.clock.embeddingProcessing(t.current()), "milliseconds"), "미측정");
+  }
+});
+
+test("processing waits for headers and becomes unmeasured after a response-less failure or legacy completion", () => {
+  const t = timedRun();
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "waiting" });
+  t.send("stage_started", 100, { stage: "embedding" });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "waiting" });
+  t.send("stage_finished", 200, { stage: "embedding", status: "error", duration_ms: 100 });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "unmeasured" });
+  const legacy = timedRun();
+  legacy.send("stage_finished", 900, { stage: "retrieval", status: "completed", duration_ms: 800 });
+  legacy.send("run_finished", 1000);
+  assert.deepEqual(legacy.clock.embeddingProcessing(legacy.current()), { status: "unmeasured" });
+});
+
+test("processing measurement survives cancellation in the terminal snapshot and JSONL export", () => {
+  const t = timedRun();
+  t.send("run_cancelled", 1700, { timings: {
+    embedding: { status: "cancelled", started_ms: 100, duration_ms: 1600, openai_processing_ms: 72.5 },
+  } });
+  const exported = JSON.parse(exportRuns(t.log.runs));
+  const clock = new RunClock();
+  assert.deepEqual(clock.stage(exported, "embedding"), { status: "cancelled", durationMs: 1600 });
+  assert.deepEqual(clock.embeddingProcessing(exported), { status: "completed", durationMs: 72.5 });
+  assert.equal(exported.events[0].data.timings.embedding.openai_processing_ms, 72.5);
+});
+
+test("terminal processing null overrides earlier headers and an absent snapshot field preserves the event", () => {
+  for (const saved of [{ openai_processing_ms: null }, {}, { openai_processing_ms: 12 }]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "embedding" });
+    t.send("embedding_response", 200, { openai_processing_ms: 50 });
+    t.send("run_finished", 1000, { timings: {
+      embedding: { status: "completed", duration_ms: 900, ...saved },
+    } });
+    const expected = saved.openai_processing_ms === null ? { status: "unmeasured" }
+      : { status: "completed", durationMs: saved.openai_processing_ms ?? 50 };
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), expected);
+  }
+});
+
+test("BM25-only and skipped retrieval do not claim a missing processing measurement", () => {
+  const bm25 = timedRun();
+  bm25.send("run_started", 0, { settings: { retrieval_mode: "bm25" } });
+  assert.deepEqual(bm25.clock.embeddingProcessing(bm25.current()), { status: "skipped" });
+  for (const [status, expected] of [["not_requested", "skipped"], ["unavailable", "unavailable"]]) {
+    const t = timedRun();
+    t.send("retrieval", 100, { status });
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: expected });
+  }
+  const failedBeforeEmbedding = timedRun();
+  failedBeforeEmbedding.send("stage_finished", 100, { stage: "retrieval", status: "error", duration_ms: 100 });
+  assert.deepEqual(failedBeforeEmbedding.clock.embeddingProcessing(failedBeforeEmbedding.current()), { status: "not_run" });
+});
+
+test("processing measurements stay with their run and the latest response event", () => {
+  const t = timedRun();
+  t.send("stage_started", 100, { stage: "embedding" });
+  t.send("embedding_response", 200, { openai_processing_ms: 42 });
+  const other = run("run-2");
+  other.events = [event(0, "stage_finished", { stage: "embedding", status: "completed", duration_ms: 900 }, "run-2")];
+  assert.deepEqual(t.clock.embeddingProcessing(other), { status: "unmeasured" });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "completed", durationMs: 42 });
+  t.send("embedding_response", 300, { openai_processing_ms: null });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "unmeasured" });
+  assert.equal(JSON.parse(exportRuns(t.log.runs)).events[1].data.openai_processing_ms, 42);
+});
+
 function timedRun(maxBytes = 5 * 1024 * 1024) {
   let now = 10000;
   const log = new RunLog(20, maxBytes), clock = new RunClock(() => now);

@@ -59,7 +59,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             if request.method == "GET":
                 return httpx.Response(200, json=collection_info())
             if request.url.path == "/v1/embeddings":
-                return httpx.Response(200, json={"model": "text-embedding-3-small",
+                return httpx.Response(200, headers={"openai-processing-ms": "42.5"}, json={"model": "text-embedding-3-small",
                     "data": [{"index": 0, "embedding": [1, 0]}]})
             if request.url.path.endswith("/points/query"):
                 return httpx.Response(200, json={"result": {"points": [
@@ -98,6 +98,9 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 if index:
                     expected_stages.add("routing")
                 self.assertEqual(set(timings), expected_stages)
+                self.assertEqual(timings["embedding"]["openai_processing_ms"], 42.5)
+                self.assertEqual(next(e["data"] for e in events if e["type"] == "embedding_response"),
+                                 {"openai_processing_ms": 42.5})
                 for timing in timings.values():
                     self.assertEqual(timing["status"], "completed")
                     self.assertGreaterEqual(timing["duration_ms"], 0)
@@ -478,6 +481,20 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LabTimingTest(unittest.TestCase):
+    def test_server_processing_time_survives_cancellation_without_changing_embedding_total(self):
+        for processing_ms in (125.5, 0.0, None):
+            with self.subTest(processing_ms=processing_ms):
+                run = LabRun("run", asyncio.Queue(), started=10)
+                with patch("glance_core.rag.lab.runtime.time.monotonic", side_effect=[10.1, 10.2, 10.5, 10.6, 10.7]):
+                    run.event("stage_started", {"stage": "embedding"})
+                    run.event("embedding_response", {"openai_processing_ms": processing_ms})
+                    run.event("stage_finished", {"stage": "embedding", "status": "completed", "duration_ms": 400})
+                    terminal = run.event("run_cancelled", {"status": "cancelled"})
+                    run.event("embedding_response", {"openai_processing_ms": 999})
+                saved = json.loads(json.dumps(terminal))["data"]["timings"]["embedding"]
+                self.assertEqual(saved, {"status": "completed", "started_ms": 100,
+                                        "duration_ms": 400, "openai_processing_ms": processing_ms})
+
     def test_terminal_retains_routing_and_rewriting_timings(self):
         run = LabRun("run", asyncio.Queue(), started=10)
         with patch("glance_core.rag.lab.runtime.time.monotonic", side_effect=[10.1, 10.3, 10.31, 11]):

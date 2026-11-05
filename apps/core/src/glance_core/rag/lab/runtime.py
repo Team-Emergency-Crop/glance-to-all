@@ -67,6 +67,11 @@ class LabRun:
             self.timings[stage] = {"status": "running", "started_ms": elapsed_ms}
         elif kind == "stage_finished" and stage in self.timings:
             self.timings[stage].update(status=data["status"], duration_ms=data["duration_ms"])
+        elif kind == "embedding_response" and "embedding" in self.timings:
+            # 서버 처리 시간은 전체 Embedding 구간에 포함되는 보고값이며 별도 실행 단계가 아닙니다.
+            # 취소로 이벤트 큐를 비워도 종료 snapshot과 JSONL에 이 값(null 포함)을 남깁니다.
+            self.timings["embedding"]["openai_processing_ms"] = data.get("openai_processing_ms")
+
         if kind in ("run_finished", "run_error", "run_cancelled"):
             # 취소는 대기 큐를 비울 수 있으므로 최종 단계 시간은 종료 이벤트에도 보존합니다.
             timings = {name: dict(timing) for name, timing in self.timings.items()}
@@ -75,8 +80,10 @@ class LabRun:
                     timing.update(status="cancelled" if kind == "run_cancelled" else "error",
                                   duration_ms=round(max(0, elapsed_ms - timing["started_ms"]), 1))
             data = {**data, "elapsed_ms": elapsed_ms, "timings": timings}
+
         value = {"run_id": self.run_id, "seq": self.seq, "type": kind, "elapsed_ms": elapsed_ms, "data": data}
         self.seq += 1
+        
         return value
 
 
