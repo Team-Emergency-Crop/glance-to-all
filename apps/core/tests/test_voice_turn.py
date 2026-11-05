@@ -4,12 +4,13 @@ import asyncio
 import json
 import struct
 import unittest
+from unittest.mock import patch
 
 from fake_rag import FakeRag
 from glance_core.orchestration.rag_port import TextDelta
 from glance_core.orchestration.sessions import SessionStore
-from glance_core.orchestration.voice_turn import INSUFFICIENT_EVIDENCE_MESSAGE, run_voice_turn
-from glance_core.voice import AudioFileResult, AudioPayload, TranscriptResult, VoiceError
+from glance_core.orchestration.voice_turn import INSUFFICIENT_EVIDENCE_MESSAGE, run_auto_turn, run_voice_turn
+from glance_core.voice import AudioFileResult, AudioPayload, PhraseSettings, TranscriptResult, VoiceError
 
 PCM = b"\x00\x00" * 160
 
@@ -69,14 +70,17 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(kind == "binary" for kind in kinds[1:-1]))
         transcript, end = self.out[0][1], self.out[-1][1]
         self.assertEqual(transcript["type"], "transcript")
+        self.assertIn("stt_ms", transcript["payload"].pop("timings"))
         self.assertEqual(transcript["payload"], {"turn_id": turn_id, "text": voice.text})
         frames = [data for kind, data in self.out if kind == "binary"]
         self.assertGreater(len(frames), 1)
         self.assertEqual(end["type"], "turn_end")
+        self.assertIn("tts_ms", end["payload"].pop("timings"))
         self.assertEqual(end["payload"], {"turn_id": turn_id, "total_chunks": len(frames)})
         self.assertEqual([e["seq"] for k, e in self.out if k == "event"], [0, 1])
         for expected_seq, frame in enumerate(frames):
             header, wav = unpack(frame)
+            self.assertIn("server_first_audio_ms", header.pop("timings"))
             self.assertEqual(
                 header,
                 {
@@ -107,6 +111,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.out), 1)
         event = self.out[0][1]
         self.assertEqual(event["type"], "error")
+        self.assertIn("stt_ms", event["payload"].pop("timings"))
         self.assertEqual(
             event["payload"],
             {
@@ -117,6 +122,62 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
                 "retryable": True,
             },
         )
+
+    async def test_timings_measure_stt_first_text_and_tts_with_independent_auto_turn(self):
+        clock = [100.0]
+
+        class TimedVoice(FakeVoice):
+            async def transcribe(self, audio):
+                clock[0] += 0.12
+                return await super().transcribe(audio)
+
+            async def synthesize(self, text):
+                clock[0] += 0.4
+                return await super().synthesize(text)
+
+        class TimedRag:
+            async def stream_answer(self, context, question):
+                clock[0] += 0.25
+                yield TextDelta("첫 ")
+                clock[0] += 0.08
+                yield TextDelta("설명입니다.\n")
+
+        with patch("glance_core.orchestration.voice_turn.monotonic", side_effect=lambda: clock[0]):
+            turn_id = self.session.start_turn("U1")
+            await run_voice_turn(
+                self.session, turn_id, PCM, TimedVoice(), TimedRag(), self.send_event, self.send_binary,
+                phrase_settings=PhraseSettings(min_chars=1),
+            )
+            expected = {
+                "stt_ms": 120, "rag_first_text_ms": 250, "first_phrase_ms": 80,
+                "tts_first_ms": 400, "tts_ms": 400,
+                "server_first_audio_ms": 850, "server_elapsed_ms": 850,
+            }
+            header, _ = unpack(next(data for kind, data in self.out if kind == "binary"))
+            self.assertEqual(header["timings"], expected)
+            self.assertEqual(self.out[-1][1]["payload"]["timings"], expected)
+
+            self.out.clear()
+            auto_id = self.session.start_turn()
+            await run_auto_turn(
+                self.session, auto_id, TimedVoice(), TimedRag(), self.send_event, self.send_binary,
+                phrase_settings=PhraseSettings(min_chars=1),
+            )
+            auto_timings = self.out[-1][1]["payload"]["timings"]
+            self.assertNotIn("stt_ms", auto_timings)
+            self.assertEqual(auto_timings["server_first_audio_ms"], 730)
+
+    async def test_tts_error_reports_partial_timings_without_claiming_audio_ready(self):
+        class BrokenVoice(FakeVoice):
+            async def synthesize(self, text):
+                raise VoiceError("RATE_LIMIT", "tts", "quota", retryable=True)
+
+        turn_id = self.session.start_turn("U1")
+        await self.run_turn(BrokenVoice(), turn_id)
+        self.assertEqual([e["type"] for _, e in self.out], ["transcript", "error"])
+        timings = self.out[-1][1]["payload"]["timings"]
+        self.assertTrue({"stt_ms", "rag_first_text_ms", "tts_first_ms", "tts_ms"} <= timings.keys())
+        self.assertNotIn("server_first_audio_ms", timings)
 
     async def test_speaks_rag_answer_and_records_history(self):
         turn_id = self.session.start_turn("U1")
