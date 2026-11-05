@@ -54,6 +54,7 @@ async function scenario(run) {
   const states = [];
   const errors = [];
   const transcripts = [];
+  const timings = [];
   let plays = 0;
   const receiver = new AudioReceiver({
     enqueue(entries) { items.push(...entries); }, play() { plays++; }, stop() { items.length = 0; },
@@ -63,13 +64,14 @@ async function scenario(run) {
   const core = new CoreAudioSocket(receiver, {
     onState: state => states.push(state), onError: message => errors.push(message),
     onTranscript: text => transcripts.push(text),
+    onTimings: snapshot => timings.push(snapshot),
   });
   core.connect("ws://local/ws/session");
   const ws = sockets[0];
   ws.message({ type: "session.created", session_id: "s1" });
   let seq = 0;
   const emit = (type, payload, session_id = "s1") => ws.message({ type, payload, session_id, seq: seq++ });
-  try { await run({ core, ws, sockets, receiver, items, states, errors, transcripts, emit, plays: () => plays }); }
+  try { await run({ core, ws, sockets, receiver, items, states, errors, transcripts, timings, emit, plays: () => plays }); }
   finally {
     core.dispose();
     if (original) Object.defineProperty(globalThis, "WebSocket", original);
@@ -77,6 +79,99 @@ async function scenario(run) {
   }
 }
 const segment = (audio = new Float32Array([0.5, -0.5, 0])) => ({ audio, sampleRate: 16000, durationMs: audio.length / 16 });
+
+test("turn latency starts at question submission, merges server stages and ends at actual playback completion", t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  return scenario(({ core, ws, emit, receiver, items, timings }) => {
+    const id = core.speechStart();
+    emit("turn_start", { turn_id: "t1", client_utterance_id: id });
+    now = 100;
+    core.speechEnd(segment());
+    now = 300;
+    emit("transcript", { turn_id: "t1", text: "question", timings: { stt_ms: 150 } });
+    now = 700;
+    ws.message(audioFrame({ timings: { rag_first_text_ms: 200, tts_first_ms: 250 } }));
+    now = 750;
+    receiver.observePlaybackEvent("started", items[0]);
+    assert.equal(timings.at(-1).firstAudioMs, 600);
+    assert.equal(timings.at(-1).firstPlaybackMs, 650);
+    assert.equal(timings.at(-1).receiveToPlayMs, 50);
+    assert.deepEqual(timings.at(-1).server, { stt_ms: 150, rag_first_text_ms: 200, tts_first_ms: 250 });
+    emit("turn_end", { turn_id: "t1", total_chunks: 1, timings: { tts_ms: 250, server_elapsed_ms: 600 } });
+    assert.equal(timings.at(-1).status, "running");
+    receiver.observePlaybackEvent("ended", items[0]);
+    assert.equal(timings.at(-1).status, "completed");
+    assert.equal(timings.at(-1).server.server_elapsed_ms, 600);
+    assert.deepEqual(timings[0].server, {});
+  });
+});
+
+test("automatic and legacy server latency uses turn receipt and resets previous measurements", t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  return scenario(({ ws, emit, receiver, items, timings }) => {
+    emit("turn_start", { turn_id: "t1" });
+    now = 400;
+    ws.message(audioFrame());
+    receiver.observePlaybackEvent("started", items[0]);
+    emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+    receiver.observePlaybackEvent("ended", items[0]);
+    assert.equal(timings.at(-1).trigger, "auto_commentary");
+    assert.equal(timings.at(-1).firstPlaybackMs, 300);
+    assert.deepEqual(timings.at(-1).server, {});
+    emit("turn_start", { turn_id: "t2" });
+    emit("transcript", { turn_id: "t1", text: "stale", timings: { stt_ms: 999 } });
+    assert.equal(timings.at(-1).turnId, "t2");
+    assert.equal(timings.at(-1).firstPlaybackMs, undefined);
+    assert.deepEqual(timings.at(-1).server, {});
+  });
+});
+
+test("a turn acknowledged after question submission keeps the submission timestamp", t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  return scenario(({ core, emit, ws, timings }) => {
+    const id = core.speechStart();
+    now = 100;
+    core.speechEnd(segment());
+    now = 300;
+    emit("turn_start", { turn_id: "t1", client_utterance_id: id });
+    now = 700;
+    ws.message(audioFrame());
+    assert.equal(timings.at(-1).firstAudioMs, 600);
+  });
+});
+
+test("error, cancellation and disconnect preserve partial latency without late updates", async () => {
+  for (const status of ["error", "cancelled", "disconnected"]) await scenario(({ core, emit, ws, timings }) => {
+    emit("turn_start", { turn_id: "t1" });
+    emit("transcript", { turn_id: "t1", text: "q", timings: { stt_ms: 20 } });
+    if (status === "error") emit("error", { turn_id: "t1", code: "RATE_LIMIT", message: "quota", timings: { tts_ms: 100 } });
+    else if (status === "cancelled") core.cancel();
+    else core.disconnect();
+    const count = timings.length;
+    assert.equal(timings.at(-1).status, status);
+    assert.equal(timings.at(-1).server.stt_ms, 20);
+    if (status === "error") assert.equal(timings.at(-1).server.tts_ms, 100);
+    ws.message(audioFrame({ timings: { tts_ms: 999 } }));
+    emit("turn_end", { turn_id: "t1", total_chunks: 1, timings: { tts_ms: 999 } });
+    assert.equal(timings.length, count);
+  });
+});
+
+test("optional server timings reject invalid durations and ignore future keys", async () => {
+  assert.deepEqual(decodeCoreAudioFrame(audioFrame({ timings: { tts_ms: 12.3, future_ms: "ignored" } })).timings, { tts_ms: 12.3 });
+  for (const timings of [[], 12, { tts_ms: -1 }, { tts_ms: "1" }, { tts_ms: null }]) {
+    assert.throws(() => decodeCoreAudioFrame(audioFrame({ timings })));
+  }
+  await scenario(({ core, emit, errors }) => {
+    emit("turn_start", { turn_id: "t1" });
+    emit("turn_end", { turn_id: "t1", total_chunks: 0, timings: { tts_ms: -1 } });
+    assert.equal(core.ready, false);
+    assert.equal(errors.length, 1);
+  });
+});
 
 test("camera consumers can read only the current connected session across close, failure and reconnect", () => scenario(({ core, ws, sockets }) => {
   assert.equal(core.sessionId, "s1");

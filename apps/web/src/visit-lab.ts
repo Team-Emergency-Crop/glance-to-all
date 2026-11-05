@@ -11,6 +11,7 @@ import { CoreAudioSocket } from "./playback/core-socket";
 import { MicrophoneSession } from "./vad/microphone";
 import { VadSession } from "./vad/vad";
 import { VisitSession } from "./visit-session";
+import { setupTimingPanel } from "./playback/timing-panel";
 
 // 정지 캡처 설정입니다. s1-lab.ts와 같은 값입니다.
 const ROI_FRACTION = 0.5;
@@ -32,6 +33,7 @@ const retryButton = element<HTMLButtonElement>("input-retry");
 const startButton = element<HTMLButtonElement>("start");
 const stopButton = element<HTMLButtonElement>("stop");
 const manualButton = element<HTMLButtonElement>("manual-send");
+const renderTimings = setupTimingPanel(element("events-heading").parentElement!);
 
 const setText = (id: string, text: string) => {
   element(id).textContent = text;
@@ -66,6 +68,7 @@ const uploader = new FrameUploader({ log });
 
 const coreLabels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
 const core = new CoreAudioSocket(receiver, {
+  onTimings: renderTimings,
   onState(state, message) {
     setText("core-state", coreLabels[state]);
     setText("core-message", message);

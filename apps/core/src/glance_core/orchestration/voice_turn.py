@@ -5,7 +5,9 @@ import logging
 import struct
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
+from dataclasses import dataclass, field
 from enum import Enum
+from time import monotonic
 
 from pydantic import BaseModel
 
@@ -36,7 +38,24 @@ UNKNOWN_ARTWORK_MESSAGE = "식별할 수 없습니다."
 logger = logging.getLogger(__name__)
 
 
-def pack_audio_frame(session_id: str, turn_id: str, chunk_seq: int, phrase: SynthesizedPhrase) -> bytes:
+@dataclass
+class _Timings:
+    started: float = field(default_factory=lambda: monotonic())
+    values: dict[str, float] = field(default_factory=dict)
+    rag_started: float | None = None
+    first_text_at: float | None = None
+
+    def elapsed(self, started: float | None = None) -> float:
+        return round((monotonic() - (self.started if started is None else started)) * 1000, 1)
+
+    def snapshot(self) -> dict[str, float]:
+        return {**self.values, "server_elapsed_ms": self.elapsed()}
+
+
+def pack_audio_frame(
+    session_id: str, turn_id: str, chunk_seq: int, phrase: SynthesizedPhrase,
+    timings: dict[str, float] | None = None,
+) -> bytes:
     """[4바이트 헤더 길이(빅엔디안)][UTF-8 JSON 헤더][WAV 바이트]. 헤더에는 공통 필드를 쓰지 않는다."""
     audio = phrase.audio
     header = json.dumps(
@@ -48,6 +67,7 @@ def pack_audio_frame(session_id: str, turn_id: str, chunk_seq: int, phrase: Synt
             "sample_rate_hz": audio.sample_rate_hz,
             "sample_count": audio.sample_count,
             "duration_ms": audio.duration_ms,
+            **({"timings": timings} if timings is not None else {}),
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -66,6 +86,7 @@ async def _guarded_turn(
     turn_id: str,
     send_event: Callable[[dict], Awaitable[None]],
     work: Callable[[Callable[[BaseModel], Awaitable[bool]]], Awaitable[bool]],
+    timings: _Timings,
 ) -> TurnOutcome:
     """work(emit)을 실행하고 예외를 error 이벤트로 바꾼다. work는 turn_end를 보냈으면 True를 돌려준다.
 
@@ -86,6 +107,7 @@ async def _guarded_turn(
                 code=code,
                 message=message,
                 retryable=retryable,
+                timings=timings.snapshot(),
             )
         )
         return TurnOutcome.ERROR if sent else TurnOutcome.CANCELLED
@@ -108,6 +130,7 @@ async def _deliver(
     send_binary: Callable[[bytes], Awaitable[None]],
     emit: Callable[[BaseModel], Awaitable[bool]],
     phrase_settings: PhraseSettings | None,
+    timings: _Timings,
 ) -> str | None:
     """텍스트 조각을 구절별 TTS로 보내고 turn_end를 낸다. 끝까지 보냈으면 전체 텍스트, 아니면 None."""
     answer: list[str] = []
@@ -115,20 +138,39 @@ async def _deliver(
     async def collected() -> AsyncIterator[str]:
         async with aclosing(deltas) as stream:
             async for delta in stream:
+                if delta.strip() and timings.first_text_at is None:
+                    timings.first_text_at = monotonic()
+                    if timings.rag_started is not None:
+                        timings.values["rag_first_text_ms"] = timings.elapsed(timings.rag_started)
                 answer.append(delta)
                 yield delta
 
+    async def synthesize(text: str):
+        first = "tts_ms" not in timings.values
+        if first and timings.first_text_at is not None:
+            timings.values["first_phrase_ms"] = timings.elapsed(timings.first_text_at)
+        started = monotonic()
+        try:
+            return await voice.synthesize(text)
+        finally:
+            duration = timings.elapsed(started)
+            timings.values["tts_ms"] = round(timings.values.get("tts_ms", 0) + duration, 1)
+            if first:
+                timings.values["tts_first_ms"] = duration
+
     chunks = 0
-    speech = iter_speech(collected(), voice.synthesize, phrase_settings)
+    speech = iter_speech(collected(), synthesize, phrase_settings)
     async with aclosing(speech) as phrases:
         async for phrase in phrases:
             if not session.is_current(turn_id):
                 return None
             # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
-            await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase))
+            if chunks == 0:
+                timings.values["server_first_audio_ms"] = timings.elapsed()
+            await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
             chunks += 1
     # turn_end는 서버 전송이 끝났다는 뜻이며 Web 재생 완료가 아니다.
-    if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks)):
+    if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks, timings=timings.snapshot())):
         return "".join(answer).strip()
     return None
 
@@ -152,16 +194,22 @@ async def run_voice_turn(
     turn_end까지 정상 완료했을 때만 session.history에 남긴다.
     """
 
+    timings = _Timings()
+
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
-        transcript = await voice.transcribe(AudioPayload(data=pcm, sample_rate_hz=INPUT_SAMPLE_RATE_HZ))
+        started = monotonic()
+        try:
+            transcript = await voice.transcribe(AudioPayload(data=pcm, sample_rate_hz=INPUT_SAMPLE_RATE_HZ))
+        finally:
+            timings.values["stt_ms"] = timings.elapsed(started)
         text = transcript.text.strip()
-        if not await emit(TranscriptPayload(turn_id=turn_id, text=text)):
+        if not await emit(TranscriptPayload(turn_id=turn_id, text=text, timings=timings.snapshot())):
             return False
         if not text:
-            return await emit(TurnEndPayload(turn_id=turn_id, total_chunks=0))
-        return await _answer(session, turn_id, text, voice, rag, send_binary, emit, phrase_settings)
+            return await emit(TurnEndPayload(turn_id=turn_id, total_chunks=0, timings=timings.snapshot()))
+        return await _answer(session, turn_id, text, voice, rag, send_binary, emit, phrase_settings, timings)
 
-    return await _guarded_turn(session, turn_id, send_event, work)
+    return await _guarded_turn(session, turn_id, send_event, work, timings)
 
 
 async def _answer(
@@ -173,6 +221,7 @@ async def _answer(
     send_binary: Callable[[bytes], Awaitable[None]],
     emit: Callable[[BaseModel], Awaitable[bool]],
     phrase_settings: PhraseSettings | None,
+    timings: _Timings,
 ) -> bool:
     if rag is None:
         # RAG 시작에 실패한 상태. history를 건드리기 전에 기존 오류 경로(error 이벤트)로 끝낸다.
@@ -186,8 +235,9 @@ async def _answer(
         session.history,
     )
     session.history.add_user(question)
+    timings.rag_started = monotonic()
     deltas = text_deltas(rag.stream_answer(context, question), lambda: INSUFFICIENT_EVIDENCE_MESSAGE)
-    answer = await _deliver(session, turn_id, deltas, voice, send_binary, emit, phrase_settings)
+    answer = await _deliver(session, turn_id, deltas, voice, send_binary, emit, phrase_settings, timings)
     if answer is None:
         return False
     session.history.add_assistant(answer)
@@ -206,12 +256,14 @@ async def run_auto_turn(
 ) -> TurnOutcome:
     """사용자 발화 없이 고정 질문으로 현재 작품 해설을 만든다(STT·transcript 없음)."""
 
+    timings = _Timings()
+
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
         return await _answer(
-            session, turn_id, AUTO_COMMENTARY_QUESTION, voice, rag, send_binary, emit, phrase_settings
+            session, turn_id, AUTO_COMMENTARY_QUESTION, voice, rag, send_binary, emit, phrase_settings, timings
         )
 
-    return await _guarded_turn(session, turn_id, send_event, work)
+    return await _guarded_turn(session, turn_id, send_event, work, timings)
 
 
 async def run_fixed_speech_turn(
@@ -226,11 +278,13 @@ async def run_fixed_speech_turn(
 ) -> TurnOutcome:
     """RAG 없이 고정 문장을 TTS로 읽어 준다. 대화 기록에는 남기지 않는다."""
 
+    timings = _Timings()
+
     async def one_text() -> AsyncIterator[str]:
         yield text
 
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
-        spoken = await _deliver(session, turn_id, one_text(), voice, send_binary, emit, phrase_settings)
+        spoken = await _deliver(session, turn_id, one_text(), voice, send_binary, emit, phrase_settings, timings)
         return spoken is not None
 
-    return await _guarded_turn(session, turn_id, send_event, work)
+    return await _guarded_turn(session, turn_id, send_event, work, timings)
