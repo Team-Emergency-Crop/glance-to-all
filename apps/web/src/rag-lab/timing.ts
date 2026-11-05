@@ -1,7 +1,9 @@
 /** 서버 단계 시간과 화면의 진행 중 추정 시간을 분리합니다. 시계는 실행 ID별로 보관합니다. */
 import type { LabEvent, LabRun } from "./client";
+import { runRetrievalMode } from "./client.ts";
 
-export type StageName = "routing" | "rewriting" | "retrieval" | "embedding" | "dense_search" | "generation";
+export type StageName = "routing" | "rewriting" | "retrieval" | "embedding" | "dense_search"
+  | "bm25_tokenization" | "bm25_search" | "fusion" | "generation";
 export type StageTiming = {
   status: "waiting" | "running" | "completed" | "cancelled" | "error" | "skipped" | "unavailable" | "not_run" | "unmeasured";
   durationMs?: number;
@@ -90,7 +92,14 @@ export class RunClock {
       if (retrieval?.data.status === "not_requested") return { status: "skipped" };
       if (retrieval?.data.status === "unavailable") return { status: "unavailable" };
     }
-    if (stage === "embedding" || stage === "dense_search") {
+    if (["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"].includes(stage)) {
+      const mode = runRetrievalMode(run);
+      if ((mode === "bm25" && (stage === "embedding" || stage === "dense_search"))
+        || (mode === "dense" && (stage === "bm25_tokenization" || stage === "bm25_search"))
+        || (stage === "fusion" && mode !== "hybrid")) return { status: "skipped" };
+      if (stage === "bm25_search" && run.events.some(event => event.type === "bm25_query" && event.data.status === "empty")) {
+        return { status: "skipped" };
+      }
       const parent = this.stage(run, "retrieval");
       if (parent.status === "skipped" || parent.status === "unavailable") return { status: parent.status };
       // 세부 계측 도입 전의 완료 기록에는 하위 단계 시간이 없습니다.

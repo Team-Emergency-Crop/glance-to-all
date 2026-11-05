@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["qdrant-client==1.19.1", "tqdm==4.67.3"]
+# dependencies = ["qdrant-client==1.20.0", "kiwipiepy==0.24.1", "tqdm==4.67.3"]
 # ///
 """완료된 청크·임베딩을 검증하고 Qdrant Collection에 적재한 뒤 전체 결과를 대조합니다.
 
@@ -35,7 +35,27 @@ ARTIFACTS = ROOT / "data/artifacts/knowledge-index"
 INDEXING_VERSION = "rag-indexing-v1"
 # 다른 프로젝트의 point와 충돌하지 않도록 이름 공간과 ID 생성 규칙을 고정합니다.
 POINT_NAMESPACE = uuid5(NAMESPACE_URL, "urn:glance-to-all:rag:chunk:v1")
-PAYLOAD_INDEXES = ("chunk_id", "parent_doc_id", "doc_type", "metadata.record_ids")
+PAYLOAD_INDEXES = (
+    "chunk_id", "parent_doc_id", "doc_type", "metadata.record_ids",
+    "metadata.rooms[].gallery", "metadata.rooms[].room",
+)
+BM25_CORPUS_KEY = "glance_bm25_corpus"
+_LEXICAL_MODULE = None
+
+
+def load_lexical():
+    """Core 전체 패키지 대신 독립적인 공통 토큰화 모듈만 읽습니다."""
+    global _LEXICAL_MODULE
+    if _LEXICAL_MODULE is None:
+        path = ROOT / "apps/core/src/glance_core/rag/lexical.py"
+        spec = importlib.util.spec_from_file_location("gta_rag_lexical", path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("공통 BM25 토큰화 모듈을 찾을 수 없습니다.")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _LEXICAL_MODULE = module
+    return _LEXICAL_MODULE
 
 
 def load_helpers():
@@ -97,7 +117,8 @@ def vector_values(value: object, dimensions: int) -> list[float]:
 # 2. 입력 결합: API 연결 전에 완료 보고서·파일 해시·ID 집합을 모두 확인합니다.
 # ---------------------------------------------------------------------------
 def prepare_points(
-    chunks_raw: bytes, embeddings_raw: bytes, report_raw: bytes, *, progress: bool
+    chunks_raw: bytes, embeddings_raw: bytes, report_raw: bytes, *, progress: bool,
+    with_bm25: bool = False, lexical_processor=None,
 ):
     """순서에 의존하지 않고 chunk_id로 결합하며 원래 청크의 모든 필드를 payload에 보존합니다."""
     report = common.strict_json(report_raw.decode("utf-8"))
@@ -161,6 +182,8 @@ def prepare_points(
             "임베딩 행과 모델 설정이 다릅니다.",
         )
         by_id[row["chunk_id"]] = row
+    if with_bm25 and lexical_processor is None:
+        lexical_processor = load_lexical().KiwiTextProcessor()
     points, seen = [], set()
     for row in tqdm(chunks, desc="색인 입력 검증", unit="청크", disable=not progress):
         require(row.get("schema_version") == "gta-chunk-v1", "청크 스키마 오류")
@@ -199,6 +222,8 @@ def prepare_points(
             "dimensions": dimensions,
         }
         payload["indexing_version"] = INDEXING_VERSION
+        if with_bm25:
+            payload = lexical_processor.enrich_payload(payload)
         points.append(
             {
                 "id": point_id(cid),
@@ -245,15 +270,19 @@ class QdrantStore:
             return None
         return self.client.get_collection(collection).model_dump(mode="json")
 
-    def create(self, collection: str, contract: dict) -> None:
+    def create(self, collection: str, contract: dict, *, bm25_contract=None, bm25_corpus=None) -> None:
         """모델 계약을 Collection metadata에 넣어 다른 모델의 벡터 혼합을 방지합니다."""
+        metadata = {"glance_index": contract}
+        if bm25_contract is not None:
+            metadata[load_lexical().BM25_CONTRACT_KEY] = bm25_contract
+            metadata[BM25_CORPUS_KEY] = bm25_corpus
         require(
             self.client.create_collection(
                 collection_name=collection,
                 vectors_config=self.models.VectorParams(
                     size=contract["dimensions"], distance=self.models.Distance.COSINE
                 ),
-                metadata={"glance_index": contract},
+                metadata=metadata,
             ),
             "Collection 생성이 완료되지 않았습니다.",
         )
@@ -294,6 +323,21 @@ class QdrantStore:
             "upsert 완료를 확인하지 못했습니다.",
         )
 
+    def set_bm25_metadata(self, collection: str, metadata: dict) -> None:
+        require(self.client.update_collection(collection_name=collection, metadata=metadata),
+                "BM25 Collection metadata 갱신이 완료되지 않았습니다.")
+
+    def create_bm25_index(self, collection: str) -> None:
+        lexical = load_lexical()
+        result = self.client.create_payload_index(
+            collection_name=collection,
+            field_name=lexical.BM25_FIELD,
+            field_schema=self.models.TextIndexParams(**lexical.BM25_INDEX_SCHEMA),
+            wait=True,
+        )
+        require(result.status == self.models.UpdateStatus.COMPLETED,
+                "BM25 full-text 인덱스 생성 미완료")
+
     def retrieve(self, collection: str, ids: list[str]) -> list[dict]:
         """적재된 payload와 벡터를 가져와 원본 입력과 대조합니다."""
         return [
@@ -318,12 +362,15 @@ class QdrantStore:
 # ---------------------------------------------------------------------------
 # 4. Collection 보호·검증: 기존 데이터를 삭제하지 않고 호환성·ID·내용을 검사합니다.
 # ---------------------------------------------------------------------------
-def ensure_collection(store, name: str, contract: dict, points: list[dict]) -> dict:
+def ensure_collection(store, name: str, contract: dict, points: list[dict], *, bm25_contract=None, bm25_corpus=None) -> dict:
     """동일 모델의 빈/부분 Collection만 재사용하며 오래된 point가 있으면 쓰기 전에 중단합니다."""
     info = store.info(name)
     created = info is None
     if created:
-        store.create(name, contract)
+        if bm25_contract is None:
+            store.create(name, contract)
+        else:
+            store.create(name, contract, bm25_contract=bm25_contract, bm25_corpus=bm25_corpus)
         info = store.info(name)
     require(isinstance(info, dict), "Collection 정보를 읽지 못했습니다.")
     config = info.get("config", {})
@@ -341,6 +388,27 @@ def ensure_collection(store, name: str, contract: dict, points: list[dict]) -> d
         (config.get("metadata") or {}).get("glance_index") == contract,
         "Collection 모델/ID 계약이 다릅니다. 새 --collection을 사용하세요.",
     )
+    lexical = load_lexical()
+    metadata = config.get("metadata") or {}
+    schema = info.get("payload_schema") or {}
+    if bm25_contract is None:
+        require(lexical.BM25_CONTRACT_KEY not in metadata and lexical.BM25_FIELD not in schema,
+                "BM25 Collection에 Dense-only upsert를 할 수 없습니다. --with-bm25를 사용하세요.")
+    else:
+        require(isinstance(bm25_corpus, dict), "BM25 입력 fingerprint가 없습니다.")
+        if lexical.BM25_CONTRACT_KEY in metadata:
+            require(metadata[lexical.BM25_CONTRACT_KEY] == bm25_contract,
+                    "BM25 토크나이저·검색 규칙이 다릅니다. 새 --collection을 사용하세요.")
+        if BM25_CORPUS_KEY in metadata:
+            existing_corpus = metadata[BM25_CORPUS_KEY]
+            require(isinstance(existing_corpus, dict)
+                    and existing_corpus.get("status") in (None, "building", "ready")
+                    and all(existing_corpus.get(key) == bm25_corpus.get(key)
+                            for key in ("chunks_sha256", "embeddings_sha256", "point_count")),
+                    "BM25 입력 fingerprint가 다릅니다. 새 --collection을 사용하세요.")
+        if lexical.BM25_FIELD in schema:
+            require(lexical.bm25_index_matches(schema[lexical.BM25_FIELD]),
+                    "BM25 full-text 인덱스 설정이 다릅니다. 새 --collection을 사용하세요.")
     expected = {p["id"] for p in points}
     existing, offsets, offset = set(), set(), None
     while True:
@@ -358,7 +426,6 @@ def ensure_collection(store, name: str, contract: dict, points: list[dict]) -> d
         )
         offsets.add(str(next_offset))
         offset = next_offset
-    schema = info.get("payload_schema") or {}
     for field in PAYLOAD_INDEXES:
         require(
             field not in schema or schema[field].get("data_type") == "keyword",
@@ -367,6 +434,18 @@ def ensure_collection(store, name: str, contract: dict, points: list[dict]) -> d
     for field in PAYLOAD_INDEXES:
         if field not in schema:
             store.create_index(name, field)
+    if bm25_contract is not None:
+        # 재실행도 쓰기 전에 준비 상태를 내립니다. 부분 적재를 검색 가능한 전체 색인으로 보이지 않게 합니다.
+        store.set_bm25_metadata(name, {
+            **metadata,
+            lexical.BM25_CONTRACT_KEY: bm25_contract,
+            BM25_CORPUS_KEY: {**bm25_corpus, "status": "building"},
+        })
+        if lexical.BM25_FIELD not in schema:
+            store.create_bm25_index(name)
+        refreshed = store.info(name)
+        require(lexical.bm25_index_matches((refreshed.get("payload_schema") or {}).get(lexical.BM25_FIELD)),
+                "BM25 full-text 인덱스 생성 결과가 계약과 다릅니다.")
     return {"created": created, "existing_points": len(existing)}
 
 
@@ -440,7 +519,7 @@ def validate_paths(args) -> None:
     )
 
 
-def run(args, *, store=None) -> int:
+def run(args, *, store=None, lexical_processor=None) -> int:
     """입력 전체 검증 뒤에만 서버에 연결합니다. store 주입은 외부 API 없는 테스트용입니다."""
     if args.embedding_report is None:
         args.embedding_report = args.embeddings.with_name("embedding-report.json")
@@ -472,11 +551,26 @@ def run(args, *, store=None) -> int:
                 strict=True,
             )
         }
-        points, contract = prepare_points(*raw, progress=not args.no_progress)
+        points, contract = prepare_points(*raw, progress=not args.no_progress,
+                                         with_bm25=args.with_bm25, lexical_processor=lexical_processor)
+        bm25_contract, bm25_corpus = None, None
+        if args.with_bm25:
+            bm25_contract = load_lexical().get_bm25_contract()
+            bm25_corpus = {"chunks_sha256": sha256(raw[0]), "embeddings_sha256": sha256(raw[1]),
+                           "point_count": len(points), "status": "building"}
+            report["bm25"] = {
+                "contract": bm25_contract,
+                "corpus": bm25_corpus,
+                "overrides_applied": [{"chunk_id": p["payload"]["chunk_id"],
+                                       "override_id": p["payload"]["bm25"]["override_id"]}
+                                      for p in points if p["payload"]["bm25"]["override_id"]],
+                "untranslated_hanja_only": sorted({p["payload"]["parent_doc_id"] for p in points
+                                                   if p["payload"]["bm25"]["untranslated_hanja_only"]}),
+            }
         report.update(
             settings=contract,
             input_points=len(points),
-            payload_indexes=list(PAYLOAD_INDEXES),
+            payload_indexes=[*PAYLOAD_INDEXES, *([load_lexical().BM25_FIELD] if args.with_bm25 else [])],
         )
         if args.dry_run:
             report["status"] = "dry_run"
@@ -492,7 +586,7 @@ def run(args, *, store=None) -> int:
                 owned = QdrantStore(args.url, args.timeout)
                 store = owned
             report["collection"] = ensure_collection(
-                store, args.collection, contract, points
+                store, args.collection, contract, points, bm25_contract=bm25_contract, bm25_corpus=bm25_corpus
             )
             with tqdm(
                 total=len(points),
@@ -528,6 +622,16 @@ def run(args, *, store=None) -> int:
             phase = "final_count"
             count = store.count(args.collection)
             require(count == len(points), "Collection 전체 point 수가 입력과 다릅니다.")
+            if bm25_contract is not None:
+                phase = "bm25_publication"
+                metadata = store.info(args.collection)["config"]["metadata"]
+                require(metadata.get(load_lexical().BM25_CONTRACT_KEY) == bm25_contract,
+                        "적재 중 BM25 검색 규칙이 변경되었습니다.")
+                require(metadata.get(BM25_CORPUS_KEY) == bm25_corpus,
+                        "적재 중 BM25 입력 fingerprint가 변경되었습니다.")
+                ready_corpus = {**bm25_corpus, "status": "ready"}
+                store.set_bm25_metadata(args.collection, {**metadata, BM25_CORPUS_KEY: ready_corpus})
+                report["bm25"]["corpus"] = ready_corpus
             report.update(status="completed", collection_points=count)
         code = 0
     except KeyboardInterrupt:
@@ -598,6 +702,8 @@ def main(argv: list[str] | None = None) -> int:
         "--url", default=os.environ.get("QDRANT_URL", "http://localhost:6333")
     )
     parser.add_argument("--collection", default="glance_text_v1")
+    parser.add_argument("--with-bm25", action="store_true",
+                        help="공통 Kiwi 규칙으로 검색용 payload와 Qdrant 1.20 BM25 인덱스를 함께 준비합니다.")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument(

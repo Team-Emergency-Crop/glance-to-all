@@ -16,7 +16,7 @@ from dataclasses import asdict
 from glance.v1 import common_pb2
 
 from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode
-from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever
+from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever, RoomScopeResolver
 from .llm import close_stream
 from .schemas import Decision, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalStatus, SourcesFound, TextDelta
 from .trace import TraceObserver, evidence_data, observe, observe_stage
@@ -34,6 +34,7 @@ class RagService:
         generator: AnswerGenerator, decision_model: DecisionModel | None = None,
         rewriter: QueryRewriter | None = None,
         observer: TraceObserver | None = None,
+        room_resolver: RoomScopeResolver | None = None,
     ) -> None:
         """
         선택한 기능에 필요한 어댑터를 시작 시 확인합니다.
@@ -46,6 +47,7 @@ class RagService:
         self.decision_model = decision_model
         self.rewriter = rewriter
         self.observer = observer
+        self.room_resolver = room_resolver
         if settings.requires_decision and decision_model is None:
             raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
         if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
@@ -191,11 +193,18 @@ class RagService:
                 reason=("empty_rewrite" if rewrite and not rewritten.strip() else None) if rewrite else "policy")
 
         with observe_stage(self.observer, "retrieval"):
-            evidence = tuple(await asyncio.wait_for(self.retriever.retrieve(query, scope), self.settings.timeout_seconds))
-            result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence)
-            # 사용자 정의 Retriever도 동일한 작품 범위를 지켜야 합니다.
-            if any(not set(item.record_ids).intersection(scope.record_ids) for item in result.evidence):
-                raise RagAdapterError("작품 범위 밖의 검색 근거가 반환되었습니다")
+            async with asyncio.timeout(self.settings.timeout_seconds):
+                if self.room_resolver is not None:
+                    resolved = await self.room_resolver.resolve(scope)
+                    if (not isinstance(resolved, type(scope)) or resolved.room is None
+                            or resolved.artwork_id != scope.artwork_id or resolved.record_ids != scope.record_ids):
+                        raise RagAdapterError("전시실 조회가 현재 작품의 연결을 변경했거나 위치를 확정하지 못했습니다")
+                    scope = resolved
+                evidence = tuple(await self.retriever.retrieve(query, scope))
+            result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence, scope=scope)
+            # 사용자 정의 Retriever도 동일한 전시실 또는 명시된 작품 범위를 지켜야 합니다.
+            if any(not scope.accepts(item) for item in result.evidence):
+                raise RagAdapterError("검색 범위 밖의 근거가 반환되었습니다")
         observe(self.observer, "retrieval", status=result.status.value, reason=result.reason,
                 query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
         return result

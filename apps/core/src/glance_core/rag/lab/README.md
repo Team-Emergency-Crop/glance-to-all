@@ -30,15 +30,25 @@ docker compose down
 개발용 실행은 `Ctrl+C`를 누른 뒤 `docker compose -f compose.yaml -f compose.dev.yaml down`으로
 정리합니다. bind mount로 연결한 `data/qdrant/`의 데이터는 유지되며 `-v`는 필요하지 않습니다.
 
-서버의 `apps/core/.env`에 `RAG_EMBEDDING_API_KEY`, `RAG_LLM_API_KEY`를 설정하고,
-조건부 실행에는 `RAG_DECISION_API_KEY`도 설정합니다. Core 컨테이너에서는
+서버의 `apps/core/.env`에 답변 생성용 `RAG_LLM_API_KEY`를 설정합니다.
+Dense·Hybrid에는 `RAG_EMBEDDING_API_KEY`, 조건부 실행에는 `RAG_DECISION_API_KEY`도 필요합니다.
+BM25 기준 실행은 임베딩·Jev 키 없이 사용할 수 있습니다. Core 컨테이너에서는
 `RAG_QDRANT_URL=http://qdrant:6333`, 호스트에서 Core를 직접 실행하면
 `http://localhost:6333`을 사용합니다. 키는 브라우저나 실행 기록으로 보내지 않습니다.
 
 기존 `glance_text_v1` collection이 필요합니다. 시작할 때 모델을 호출하거나 색인을
-만들지 않습니다. 상태 조회는 설정 유무와 Qdrant의 모델·차원·거리 계약을 확인하며,
+만들지 않습니다. BM25·Hybrid에는 Qdrant 1.20 이상과 Kiwi 규칙에 맞춘 native BM25 text 색인이 필요합니다.
+색인 준비는 [knowledge-index](../../../../../../pipelines/knowledge-index/README.md)를 따릅니다.
+상태 조회는 Dense의 모델·차원·거리 계약과 BM25의 text 색인·토큰화 계약을 따로 확인하며,
 실제 공급자 권한·답변 생성 성공은 실행 결과에서 확인합니다. 설정이 잘못되어도
 기존 Core 서버는 기동하고 실험실에서 준비 오류를 표시합니다.
+`/status`의 `modes`에는 `dense`, `bm25`, `hybrid`별 `ready`와 `error`를 담습니다.
+기존 최상위 `ready`는 서버 기본 검색 모드의 상태이며, 화면은 선택한 모드의 준비 상태를 사용합니다.
+BM25는 `glance_bm25_corpus.status=ready`인 적재 완료 컬렉션만 사용합니다. 배치 적재·검증이
+중단되어 `building`으로 남으면 BM25·Hybrid는 준비 오류를 표시합니다. 이 표식은 Qdrant의
+`green/yellow/grey` 최적화 상태와 별개이며, `grey` 허용 정책은 유지합니다.
+Dense 임베딩 키·색인이 없어도 BM25를, BM25 색인이 없어도 Dense를 사용할 수 있습니다.
+Hybrid는 두 검색 모두 준비되어야 하며, 실패한 검색을 조용히 다른 검색으로 대체하지 않습니다.
 
 컬렉션 상태는 `green`, `yellow`, 최적화 대기 상태인 `grey`까지 허용합니다. `grey`에서는
 미색인 데이터를 전체 스캔할 수 있어 검색 지연이 증가할 수 있습니다. 모델·차원·거리 검증은
@@ -47,12 +57,20 @@ docker compose down
 ## 사용 흐름
 
 1. 작품을 선택하면 `metadata.record_ids`로 연결된 문서와 청크를 조회합니다.
-   이는 전체 연결 자료이며, 질문으로 검색한 근거와 구분합니다.
-2. **자동 해설 생성**은 “이 전시품을 짧게 소개해 주세요.”로 실행합니다.
-   항상 검색·재작성 끔·Dense 검색을 사용하고, 생성한 해설을 assistant 이력에 남깁니다.
+   이는 전체 연결 자료이며, 질문으로 검색한 근거와 구분합니다. 이 조회에는 임베딩 API 키가 필요하지 않습니다.
+   `bm25_source_text`, `bm25_text`, `bm25`가 있으면 검색 원문·토큰화 결과·색인 메타데이터도 확인할 수 있습니다.
+2. **자동 해설 생성**은 “{선택한 작품명}에 대해 짧게 소개해 주세요.”로 실행합니다.
+   BM25가 작품명 토큰으로 근거를 찾을 수 있도록 제목을 포함하며, Dense·BM25·Hybrid에 같은 요청을 사용합니다.
+   항상 검색·재작성 끔과 화면에서 선택한 검색 방식을 사용하고, 생성한 해설을 assistant 이력에 남깁니다.
 3. **질의응답**은 조건부 검색·재작성을 기본으로 사용합니다. 비교할 때는
-   항상 검색·재작성 끔의 기준 방식을 선택합니다. 검색 후보 수와 최종 근거 수는
-   서버 설정을 사용하며 기본값은 20개·5개입니다. BM25·Hybrid·reranking은 랩에서 사용하지 않습니다.
+   항상 검색·재작성 끔의 기준 방식을 선택합니다. 이 정책과 별도로 Dense·BM25·Hybrid를 고릅니다.
+   Dense는 의미 검색, BM25는 Kiwi 토큰을 이용한 Qdrant native 검색이며, Hybrid는 두 결과를 RRF로 결합합니다.
+   자동 해설과 질의응답 모두 현재 작품의 전시관·전시실에서 검색합니다. 같은 방의 다른 작품과
+   배경 지식도 후보에 포함되며, 연결 자료 목록은 현재 작품 자료만 보여줍니다.
+   위치가 없거나 문서 간에 다르면 검색 오류를 표시합니다. 실제 전시실은 Retrieval의 `scope.room`,
+   근거의 위치는 `rooms`, 현재 작품 연결 여부는 생성 프롬프트의 `linked_to_current_artwork`에서 확인합니다.
+   검색 후보 수와 최종 근거 수는 서버 설정을 사용하며 기본값은 분기당 20개·최종 5개입니다.
+   최종 개수는 선택한 검색 방식의 후보 예산을 넘지 않으며 reranking은 랩에서 사용하지 않습니다.
 4. 대화의 턴을 선택해 실제 Routing 판단·fallback·검색 질의·후보·최종 근거를 봅니다.
    Augmented Prompt에는 모델에 전달한 `instructions`와 `input_text`를 그대로 표시합니다.
    검색을 생략한 경우에도 상태와 이유를 표시합니다.
@@ -61,6 +79,10 @@ docker compose down
 Jev confidence와 검색 점수는 정답 확률이 아닙니다. 검색된 근거가 있어도 질문의 세부사항을
 뒷받침하지 못할 수 있습니다. 시나리오 질문과 기대 답변은 [평가 문서](../../../../../../docs/rag-scenario-test.md)를
 참고하되, 패키지의 `scenarios.py`에는 작품·질문만 넣고 기대 답변은 생성 입력에 넣지 않습니다.
+검색 근거 표는 Dense 코사인 원점수·BM25 원점수·각 분기의 순위·RRF 결합 점수를 구분합니다.
+원점수는 서로 직접 비교하거나 더할 수 없습니다. 화면의 순위는 1부터 표시하며 RRF 계산의
+순위 기준과 `rrf_k`는 `retrieval_fusion` 기록에 남습니다. 검색 방식 변경은 이력을 초기화하지 않으므로,
+같은 조건으로 비교하려면 각 방식에서 새 대화를 시작합니다.
 
 ## 세션과 기록
 
@@ -76,14 +98,20 @@ Jev confidence와 검색 점수는 정답 확률이 아닙니다. 검색된 근�
 - Rewriting: 재작성 호출부터 문자열 검증·검색 질의 확정까지. 재작성 프롬프트 준비·텍스트 스트림
   수신과 정리를 포함합니다. 정책·검색 생략·작품 미확정 등으로 호출하지 않으면 생략으로 표시합니다.
   빈 재작성 결과로 원질문을 유지하더라도 실제 호출 시간은 완료로 남깁니다.
-- Retrieval: 재작성 완료 후 검색기 호출부터 결과 검증까지. 질의 임베딩·벡터 검색·근거 선택을
+- Retrieval: 재작성 완료 후 전시실 조회부터 결과 검증까지. 위치 확인·질의 임베딩·벡터 검색·근거 선택을
   포함하며 Routing·Rewriting과 사전 collection 확인은 제외합니다.
-- Retrieval 아래에는 두 구간을 밀리초(ms) 단위로 나누어 표시합니다. `Embedding API`는
-  질의 임베딩 호출과 반환 벡터 검증, `Qdrant Search`는 Dense 검색 요청과 반환 근거 검증입니다.
-  두 값은 네트워크 왕복·응답 처리까지 포함한 Core 측 경과 시간이며, 공급자의 순수 추론 시간이나
+  전시실 조회 시간은 Retrieval 전체에 포함되며 별도 하위 시간으로 표시하지 않습니다.
+- Retrieval 아래에는 `Embedding API`, `Qdrant Dense`, `Kiwi 토큰화`, `Qdrant BM25`, `RRF 결합`을
+  밀리초(ms) 단위로 표시합니다. Dense의 두 구간은 질의 임베딩·반환 벡터 검증과 Dense 검색·반환 근거 검증입니다.
+  BM25의 두 구간은 질의 토큰화와 native text 검색이며, Hybrid만 RRF 결합을 실행합니다.
+  BM25에서는 임베딩·Dense 검색을, Dense에서는 BM25·RRF를 생략으로 표시합니다.
+  토큰화 결과가 비면 BM25 HTTP 검색도 생략합니다. Kiwi는 프로세스에서 하나를 공유하고
+  첫 토큰화 시 모델을 준비하므로 첫 실행의 토큰화 시간이 길 수 있습니다.
+  네트워크 요청 시간은 왕복·응답 처리까지 포함한 Core 측 경과 시간이며, 공급자의 순수 추론 시간이나
   Qdrant 서버 내부 검색 시간은 아닙니다. 계측은 기존 호출을 감싸므로 API나 검색을 추가로 호출하지 않습니다.
-  두 구간은 Retrieval 전체에 포함되며, 나머지 근거 선택·관찰 처리 등의 시간으로 합계에 차이가 날 수 있습니다.
-  검색 생략·불가에서는 두 구간도 생략·불가로 표시하고, 임베딩 실패로 검색을 시작하지 못하면
+  하위 구간은 Retrieval 전체에 포함되며, 나머지 근거 선택·관찰 처리 등의 시간으로 합계에 차이가 날 수 있습니다.
+  Hybrid의 Dense·BM25 분기는 병렬 실행하므로 하위 시간을 단순히 더하면 전체 검색 시간보다 클 수 있습니다.
+  검색 생략·불가에서는 해당 방식의 하위 구간도 생략·불가로 표시하고, 임베딩 실패로 검색을 시작하지 못하면
   Qdrant는 미실행으로 표시합니다. 세부 계측 전의 완료 기록은 미측정으로 표시합니다.
 - Generation: 답변 생성기를 열어 텍스트를 읽고 스트림을 정리할 때까지. 프롬프트 준비·응답 대기·
   텍스트 수신과 내부 큐 대기가 포함되므로 공급자의 순수 추론 시간은 아닙니다.
@@ -130,26 +158,34 @@ Core 프로세스의 랩 전용 메모리 세션은 기존 `DialogueHistory`를 
 - `api.py`: 전용 HTTP 계약과 NDJSON 스트리밍. 기존 `api/events.py`를 변경하지 않습니다.
 - `runtime.py`: 세션·턴·history·취소·공유 HTTP 클라이언트 수명. 서비스는 상위 `rag/runtime.py`의
   `build_rag_service()`로 조립하고 프리셋과 관찰자는 실행마다 따로 주입합니다.
+  `KiwiTextProcessor`는 한 번 생성해 공유하며 모델은 첫 BM25 토큰화 때 준비합니다.
 - 상위 `rag/`: 실제 어댑터와 검색·판단·생성 로직을 재사용합니다. 공통 모듈에서 `lab/`을 import하지 않습니다.
-- `main.py`: 라우터·수명 연결만 담당하며 RAG 실험실 주석으로 구분합니다. 기존 음성 경로는 계속 `FakeRag`입니다.
+- `main.py`: 실험실 라우터·수명을 연결합니다. 정식 음성 경로는 별도의 `open_rag()` 인스턴스를 사용합니다.
 
 Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_rag()`는 기준선 설정 검증과
 클라이언트 생성·collection 검사·종료를 담당하고, 실험실은 기존 클라이언트를 공유하며
 상태 조회·실행 전에 collection을 확인합니다. Core 연동은 [인수 문서](../../../../../../docs/rag-core-handoff.md)를 참고합니다.
 
-실행 POST는 `run_started`, 단계별 관찰 이벤트, `text_delta`, 종료 이벤트를 한 스트림으로
+실행 POST의 `retrieval_mode`는 `dense`(기본값), `bm25`, `hybrid` 중 하나이며
+`preset=baseline|conditional`과 독립적입니다. 실행 POST는 `run_started`, 단계별 관찰 이벤트, `text_delta`, 종료 이벤트를 한 스트림으로
 보냅니다. 모든 이벤트에는 `run_id`, 실행 내 순번 `seq`, `type`, `data`와 서버의 실행 시작부터
 이벤트 생성까지의 `elapsed_ms`가 있습니다. `stage_started`와 `stage_finished`는
-`data.stage`(`routing`, `rewriting`, `retrieval`, `embedding`, `dense_search`, `generation`)를 식별하며, 종료 이벤트에는 단계 상태와
+`data.stage`(`routing`, `rewriting`, `retrieval`, `embedding`, `dense_search`, `bm25_tokenization`,
+`bm25_search`, `fusion`, `generation`)를 식별하며, 종료 이벤트에는 단계 상태와
 `duration_ms`가 있습니다. 실행 종료 이벤트의 `data.timings`에도 단계 시간을 보존하므로
 취소 시 대기 이벤트를 버려도 측정값을 확인할 수 있습니다. 질의 재작성 프롬프트는 Generation 시작이 아닙니다.
 `run_finished`, `run_error`, `run_cancelled`를 구분하고 정상 종료 후 HTTP EOF까지 읽습니다.
+`retrieval_branch`는 각 분기의 후보·원점수, `retrieval_fusion`은 RRF 결과,
+`bm25_query`는 실제 토큰화 질의를 기록합니다. JSONL은 검색 방식과 이 이벤트를 보존하며
+검색 방식 필드가 없는 과거 기록은 Dense로 표시합니다.
 
 ## 검증과 배포
 
 대역 기반 검사와 실제 연결 검사는 [RAG 테스트 안내](../tests/README.md)를 따릅니다.
 Web은 `node apps/web/tests/rag-lab.test.mjs`와 `npm --prefix apps/web run build`로 확인합니다.
 시나리오 실행 성공은 답변 품질에 대한 자동 합격 판정이 아닙니다.
+실제 랩 검사는 `RAG_RUN_LAB_LIVE_TESTS=1`로 선택하며 `RAG_LAB_RETRIEVAL_MODE=bm25|hybrid|dense`로
+검사 방식을 지정합니다(기본 Dense). Jev 키가 없으면 기준 프리셋으로 실행합니다.
 
 Qdrant가 기본 서비스에 포함되어 기존 CD의 `docker compose build --provenance=false`와
 `docker compose up -d --wait` 명령으로 함께 실행됩니다. 배포 서버에는 RAG API 설정과

@@ -5,7 +5,8 @@
 검색 여부와 관계없이 하나의 공통 LLM 생성기로 답변합니다. 설정별 실행 흐름은 구현되어 있으며,
 Qdrant·Embedding·Jev·Luna는 `adapters.py`의 비동기 HTTP 어댑터로 연결합니다.
 Core 기준선 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공통 조립 함수를 재사용합니다.
-BM25·reranker는 후속 어댑터이며, 기존 음성 경로의 `FakeRag` 교체도 별도 통합입니다.
+BM25는 Kiwi 토큰화와 Qdrant 1.20의 영속 full-text 색인으로 연결합니다. Hybrid는 기존 RRF로
+Dense·BM25 결과를 결합합니다. 실제 reranker 어댑터는 후속 작업입니다.
 [RAG 실험실](lab/README.md)은 같은 서비스를 기존 Web·Core에서 호출하고 단계별 실제 입력·결과를 표시합니다.
 
 ## Core와의 계약
@@ -120,6 +121,8 @@ OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자�
 | `RAG_DENSE_CANDIDATES`, `RAG_BM25_CANDIDATES` | 각 `20` | 검색기별 최대 후보 수 |
 | `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `5` | 재정렬 후보 수와 최종 근거 수 |
 | `RAG_RRF_K` | `2` | 0부터 시작하는 순위에 적용하는 RRF 상수 |
+| `RAG_BM25_FIELD` | `bm25_text` | Kiwi 토큰 문자열을 저장한 BM25 payload 필드 |
+| `RAG_BM25_K1`, `RAG_BM25_B` | `1.2`, `0.75` | Qdrant TextQuery의 단어 빈도 포화·문서 길이 정규화 설정 |
 | `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | Jev 판단을 사용할 최소값. 평가로 조정할 시작값 |
 | `RAG_TIMEOUT_SECONDS` | `30` | 외부 단계 호출·다음 delta 대기 제한 |
 
@@ -181,7 +184,18 @@ RAG_REWRITE_MODE=conditional
   새 출처를 주장하지 않고, 지칭 대상이나 이전 답변이 없으면 LLM이 확인 질문을 하도록 합니다.
 - 재작성 결과는 검색에만 사용합니다. 생성기는 원래 질문과 원래 문맥을 받습니다.
   빈 재작성은 원질의로 돌아가고, 호출 실패나 잘못된 출력은 예외로 전달합니다.
-- 각 검색은 같은 작품 필터를 사용합니다. 필터 밖의 근거·같은 청크 ID의 내용 충돌은 어댑터 오류입니다.
+- 실제 검색은 현재 작품이 속한 전시관·전시실을 공통 범위로 사용합니다. 현재 작품의
+  `record_ids`로 `doc_type=exhibit` 자료만 조회하여 `metadata.rooms`의 위치 한 쌍을 확정하고,
+  Dense·BM25에 동일한 nested 필터를 전달합니다. 같은 방의 다른 작품과 배경 지식도 후보가 됩니다.
+  위치 누락·복수 위치·문서 간 불일치는 오류이며, 전체 검색으로 대체하지 않습니다.
+  전시실 밖의 근거·같은 청크 ID의 내용 충돌도 어댑터 오류입니다.
+- 생성 입력에는 검색 범위와 근거의 `record_ids`, `rooms`, `linked_to_current_artwork`를 전달합니다.
+  다른 작품의 제작 시기·재질·출토지를 현재 작품의 사실로 적용하지 않도록 구분합니다.
+  실험실의 연결 자료 목록은 현재 작품의 `record_ids` 필터를 유지합니다.
+- BM25는 문서 적재와 같은 Kiwi 규칙으로 질의를 토큰화하고 `bm25_text`를 검색합니다.
+  문서 빈도·길이 통계와 BM25 scoring은 Qdrant가 관리하며 Core 기동 시 문서 색인을 다시 만들지 않습니다.
+  한글·한자 혼용 원문을 보존하고, 승인된 벼루의 한국어 표현은 검색용 파생 필드에만 적용합니다.
+  반환되는 Evidence의 본문·출처는 Dense와 동일한 원문입니다.
 - Hybrid는 Dense와 BM25를 병렬 실행한 뒤 `sum(1 / (RRF_K + zero_based_rank))`로 결합합니다.
   중복 청크는 한 번만 반환하고 동점은 chunk_id 순으로 결정합니다. 원점수 척도를 섞지 않습니다.
 - Reranker는 넓은 후보 목록을 받아 순서·점수만 바꿀 수 있습니다. 새 근거나 본문·출처 변경은 거절합니다.
@@ -196,8 +210,8 @@ RAG_REWRITE_MODE=conditional
 ## 인스턴스 생성·종료와 어댑터 연결
 
 Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 `RagSettings.from_env()`로 읽고,
-검색 `always`·재작성 `off`·`dense`·재정렬 끔 기준선을 검증합니다. 다른 정책은 자동으로
-덮어쓰지 않고 설정 오류를 반환합니다. 기준선에는 Jev 키가 필요하지 않습니다.
+검색 `always`·재작성 `off`·재정렬 끔 정책에서 Dense/BM25/Hybrid를 선택합니다.
+다른 정책은 자동으로 덮어쓰지 않고 설정 오류를 반환합니다. 기본 검색 방식은 Dense이며 Jev 키가 필요하지 않습니다.
 
 ```python
 from glance_core.rag import open_rag
@@ -207,8 +221,8 @@ async with open_rag(artwork_to_record_ids) as rag:
     ...
 ```
 
-시작 시 필수 임베딩·생성 키와 매핑을 검증하고 기존 collection의 모델·차원·거리 계약을
-조회합니다. 모델 호출·색인 생성은 하지 않습니다. 초기화 실패·본문 예외·취소 시에도
+시작 시 선택 모드의 필수 키와 매핑을 검증하고 기존 collection의 Dense 또는 BM25 계약을
+조회합니다. BM25 단독 검색에는 임베딩 키가 필요하지 않습니다. 모델 호출·색인 생성은 하지 않습니다. 초기화 실패·본문 예외·취소 시에도
 소유한 HTTP 클라이언트를 닫습니다. 진행 중인 턴과 반환 스트림은 Core가 블록 종료 전에 정리합니다.
 설정을 직접 준비하면 `open_rag(mapping, settings=settings)`로 전달할 수 있습니다.
 Core lifespan 적용과 환경변수는 [인수 문서](../../../../../docs/rag-core-handoff.md)를 참고합니다.
@@ -245,7 +259,9 @@ service = RagService(
 ```
 
 실제 클라이언트 생성·종료는 조립한 쪽이 소유합니다. 한 턴 종료로 공유 클라이언트를 닫지 않습니다.
-현재 `glance_text_v1`은 Dense 전용이므로 BM25 도입 시 색인 계약·적재·검증을 별도로 확장해야 합니다.
+기존 `glance_text_v1`은 Dense 전용으로 사용할 수 있습니다. BM25·Hybrid에는
+`--with-bm25`로 구축한 컬렉션(예: `glance_text_hybrid_v1`)과 `metadata.glance_bm25` 계약이 필요합니다.
+같은 컬렉션에서 세 검색 방식을 비교할 수 있으며, 원래 Dense 벡터를 재임베딩하지 않습니다.
 공급자 의존성은 Core의 선언과 lock을 함께 갱신합니다. 현재 실제 HTTP 어댑터는 `httpx`,
 실험 응답의 취소 정리는 `anyio`를 직접 의존성으로 사용합니다.
 
@@ -258,7 +274,7 @@ uv run --project apps/core --locked python -m unittest discover -s apps/core/src
 ```
 
 RAG 테스트는 정책 2×3 조합의 Jev 호출 수·두 판단값 적용·판단 실패 복구·폐기 설정 거절과,
-검색 모드별 호출·RRF·동일 작품 필터·재정렬·입력 snapshot·Core 이벤트 타입 및
+검색 모드별 호출·RRF·동일 전시실 필터·재정렬·입력 snapshot·Core 이벤트 타입 및
 인사·요약·근거 부족·작품 미확정 모두가 공통 LLM 경로를 거치는지 검사합니다.
 Core의 고정 안내 콜백이 호출되지 않는 것과 오류·취소·소비자 조기 종료도 검사합니다.
 기존 CI의 `apps/core/tests` 검색에는 이 디렉터리가

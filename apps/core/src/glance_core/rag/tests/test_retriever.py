@@ -138,18 +138,27 @@ class RetrieverTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_hybrid_rrf_uses_same_scope_and_deduplicates(self):
         """두 검색기의 원점수 크기와 무관하게 순위를 합쳐 B를 최상위로 둔다."""
+        observations = []
         self.bm25.search.return_value = [
             evidence("b", score=100), evidence("c", score=80), evidence("a", score=30),
         ]
         retriever = ConfigurableRetriever(
             settings(retrieval_mode="hybrid", final_k=3),
             embedder=self.embedder, dense_store=self.dense, bm25_store=self.bm25,
+            observer=lambda kind, data: observations.append((kind, data)),
         )
         rows = await retriever.retrieve("질문", self.scope)
         self.assertEqual([row.chunk_id for row in rows], ["b", "a", "c"])
         self.assertAlmostEqual(rows[0].score, 1 / 3 + 1 / 2)
         self.assertIs(self.dense.search.await_args.args[1], self.scope)
         self.assertIs(self.bm25.search.await_args.args[1], self.scope)
+        branches = {data["branch"]: data["candidates"] for kind, data in observations if kind == "retrieval_branch"}
+        self.assertEqual(branches["dense"][0]["score"], 0.8)
+        self.assertEqual(branches["bm25"][0]["score"], 100)
+        fusion = next(data for kind, data in observations if kind == "retrieval_fusion")
+        self.assertEqual((fusion["rrf_k"], fusion["rank_base"]), (2, 0))
+        self.assertEqual([row["chunk_id"] for row in fusion["candidates"]], ["b", "a", "c"])
+        self.assertEqual([data["stage"] for kind, data in observations if kind == "stage_started"].count("fusion"), 1)
 
     async def test_reranks_wider_shortlist_before_final_limit(self):
         """최종 두 개로 자르기 전에 세 후보를 재정렬하여 C를 살릴 수 있다."""

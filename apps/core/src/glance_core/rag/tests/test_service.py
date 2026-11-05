@@ -219,7 +219,12 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(texts, ["모델이 생성한 ", "응답입니다."])
                 self.assertEqual(len(model.calls), 1)
                 data = json.loads(model.calls[0][1])
-                self.assertEqual(data["retrieval"], {"status": status.value, "reason": reason})
+                self.assertEqual(data["retrieval"]["status"], status.value)
+                self.assertEqual(data["retrieval"]["reason"], reason)
+                if status in (RetrievalStatus.FOUND, RetrievalStatus.EMPTY):
+                    self.assertEqual(data["retrieval"]["scope"]["record_ids"], ["759_9256"])
+                else:
+                    self.assertNotIn("scope", data["retrieval"])
                 self.assertEqual(data["question"], question)
 
     async def test_followup_new_fact_still_requires_retrieval(self):

@@ -16,6 +16,7 @@
 
       <section class="controls" aria-label="실험 설정">
         <div class="field artwork-field"><label for="artwork" id="artwork-label">전시품 · 시나리오</label><select id="artwork" disabled><option value="">작품 목록을 불러오는 중…</option></select></div>
+        <div class="field"><label for="retrieval-mode">검색 방식</label><select id="retrieval-mode"><option value="dense">Dense · 의미 검색</option><option value="bm25">BM25 · 단어 검색</option><option value="hybrid">Hybrid · Dense + BM25</option></select></div>
         <div class="field"><label for="preset">질문 실행 방식</label><select id="preset"><option value="conditional">조건부 · Jev 판단 + 질의 재작성</option><option value="baseline">기준 · 항상 검색 + 재작성 끔</option></select></div>
         <button id="new-session" class="quiet" type="button" disabled>새 대화</button>
         <p id="model-summary" class="note settings-summary">서버 설정을 확인하는 중입니다.</p>
@@ -47,13 +48,16 @@
             <div><span>Retrieval · 전체</span><strong id="retrieval-time">대기</strong>
               <dl class="retrieval-timings" aria-label="Retrieval 세부 시간">
                 <div><dt>Embedding API</dt><dd id="embedding-time">대기</dd></div>
-                <div><dt>Qdrant Search</dt><dd id="dense_search-time">대기</dd></div>
+                <div><dt>Qdrant Dense</dt><dd id="dense_search-time">대기</dd></div>
+                <div><dt>Kiwi 토큰화</dt><dd id="bm25_tokenization-time">대기</dd></div>
+                <div><dt>Qdrant BM25</dt><dd id="bm25_search-time">대기</dd></div>
+                <div><dt>RRF 결합</dt><dd id="fusion-time">대기</dd></div>
               </dl>
             </div>
             <div><span>Generation</span><strong id="generation-time">대기</strong></div>
           </div>
           <p id="total-time" class="note">전체 경과 — · 첫 답변까지 —</p>
-          <p class="note timing-note">Routing·Rewriting은 각각 별도로 측정합니다. Embedding API와 Qdrant Search는 Retrieval 전체에 포함됩니다. 요청 시간은 네트워크 왕복과 응답 검증을 포함합니다. 진행 중·연결 중단 시 시간은 추정값이며, 완료 값은 서버 측정값입니다.</p>
+          <p class="note timing-note">Routing·Rewriting은 별도로 측정합니다. Retrieval 아래 시간은 전체 검색에 포함됩니다. BM25는 임베딩 API를 호출하지 않으며, Hybrid는 두 검색 결과를 순위로 결합합니다. 요청 시간에는 네트워크 왕복과 응답 검증이 포함됩니다. 진행 중·연결 중단 시 시간은 추정값이며, 완료 값은 서버 측정값입니다.</p>
           <div class="tabs" role="tablist" aria-label="실행 상세">
             <button id="tab-process" role="tab" aria-controls="inspect-content" aria-selected="true" data-tab="process" type="button">실행 과정</button>
             <button id="tab-evidence" role="tab" aria-controls="inspect-content" aria-selected="false" data-tab="evidence" type="button" tabindex="-1">검색 근거</button>

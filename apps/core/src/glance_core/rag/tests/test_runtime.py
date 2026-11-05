@@ -4,7 +4,8 @@ import asyncio
 import json
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -14,7 +15,7 @@ from glance_core.rag.runtime import build_rag_service
 from glance_core.rag.schemas import RagAdapterError
 from glance_core.rag.tests.fakes import make_context
 from glance_core.rag.tests.test_adapters import (
-    ByteStream, collection_info, decision_response, event_bytes, payload, settings,
+    ByteStream, ROOM_FILTER, bm25_collection_info, collection_info, decision_response, event_bytes, payload, settings,
 )
 
 
@@ -28,11 +29,16 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.block_path = None
         self.waiting = asyncio.Event()
         self.response_stream = None
+        self.bm25_ready = True
+        self.lexical_processor = SimpleNamespace(query_text_async=AsyncMock(side_effect=lambda query: query))
+        self.processor_patch = patch("glance_core.rag.runtime.KiwiTextProcessor", return_value=self.lexical_processor)
+        self.processor_factory = self.processor_patch.start()
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
         self.client_patch = patch("glance_core.rag.runtime.httpx.AsyncClient", return_value=self.client)
         self.client_factory = self.client_patch.start()
 
     async def asyncTearDown(self):
+        self.processor_patch.stop()
         self.client_patch.stop()
         await self.client.aclose()
 
@@ -45,13 +51,15 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         if path == self.fail_path:
             return httpx.Response(503, json={"error": {"message": "private-provider-detail"}})
         if request.method == "GET":
-            return httpx.Response(200, json=collection_info())
+            return httpx.Response(200, json=bm25_collection_info() if self.bm25_ready else collection_info())
         if path == "/v1/embeddings":
             return httpx.Response(200, json={"model": self.settings.embedding_model,
                 "data": [{"index": 0, "embedding": [1, 0]}]})
         if path.endswith("/points/query"):
             points = [] if self.empty else [{"payload": payload(), "score": 0.8}]
             return httpx.Response(200, json={"result": {"points": points}})
+        if path.endswith("/points/scroll"):
+            return httpx.Response(200, json={"result": {"points": [{"payload": payload()}], "next_page_offset": None}})
         if path == "/v1/systemone":
             return httpx.Response(200, json=decision_response())
         if path == "/v1/responses":
@@ -69,7 +77,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     def build(self, **changes):
         return build_rag_service(replace(self.settings, **changes), client=self.client,
-                                 artwork_to_record_ids=self.mapping)
+                                 artwork_to_record_ids=self.mapping, lexical_processor=self.lexical_processor)
 
     async def collect(self, service, artwork_id="art-1"):
         return [event async for event in service.stream_answer(make_context(artwork_id), "어떤 작품인가요?")]
@@ -89,7 +97,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.client.is_closed)
         self.client_factory.assert_called_once()
         searches = [json.loads(r.content) for r in self.requests if r.url.path.endswith("/points/query")]
-        self.assertTrue(all(r["filter"]["must"][0]["match"]["any"] == ["record-1"] for r in searches))
+        self.assertTrue(all(r["filter"] == ROOM_FILTER for r in searches))
         self.assertFalse(any(r.url.host == "api.typesafe.ai" for r in self.requests))
 
     async def test_public_runtime_reads_environment_when_settings_omitted(self):
@@ -103,7 +111,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_runtime_rejects_nonbaseline_before_client_creation(self):
         for changes in ({"retrieval_policy": "conditional"}, {"rewrite_mode": "always"},
-                        {"rewrite_mode": "conditional"}, {"retrieval_mode": "hybrid"},
+                        {"rewrite_mode": "conditional"},
                         {"rerank_enabled": True, "reranker_model": "unused"}):
             with self.subTest(changes=changes), self.assertRaisesRegex(RagConfigurationError, "기준선"):
                 async with self.open(**changes):
@@ -117,7 +125,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             (replace(self.settings, embedding_api_key=""), self.mapping),
             (replace(self.settings, llm_api_key="  "), self.mapping),
             (replace(self.settings, retrieval_policy="conditional"), self.mapping),
-            (replace(self.settings, retrieval_mode="bm25"), self.mapping),
+            (replace(self.settings, retrieval_mode="hybrid", embedding_api_key=""), self.mapping),
             (replace(self.settings, rerank_enabled=True, reranker_model="unused"), self.mapping),
         ]
         for config, mapping in cases:
@@ -128,6 +136,48 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         with self.assertRaisesRegex(RagConfigurationError, "열린 HTTP"):
             self.build()
+
+    async def test_bm25_without_embedding_key_returns_core_events_and_reuses_processor(self):
+        async with self.open(retrieval_mode="bm25", embedding_api_key="", embedding_dimensions=999) as service:
+            for _ in range(2):
+                events = await self.collect(service)
+                self.assertIsInstance(events[0], SourcesFound)
+                self.assertEqual("".join(event.text for event in events[1:]), "테스트 답변입니다.")
+            self.assertFalse(self.client.is_closed)
+        self.assertTrue(self.client.is_closed)
+        self.processor_factory.assert_called_once()
+        self.assertEqual(self.lexical_processor.query_text_async.await_count, 2)
+        self.assertFalse(any(request.url.path == "/v1/embeddings" for request in self.requests))
+        queries = [json.loads(request.content) for request in self.requests if request.url.path.endswith("/points/query")]
+        self.assertTrue(all(query["using"] == "bm25_text" for query in queries))
+
+    async def test_hybrid_checks_both_indexes_and_calls_dense_and_bm25(self):
+        async with self.open(retrieval_mode="hybrid") as service:
+            self.assertEqual([request.method for request in self.requests], ["GET", "GET"])
+            events = await self.collect(service)
+            self.assertIsInstance(events[0], SourcesFound)
+            self.assertEqual(len(events[0].sources), 1)  # 같은 청크의 두 검색 결과는 한 근거로 합친다.
+        queries = [json.loads(request.content) for request in self.requests if request.url.path.endswith("/points/query")]
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(sum("using" in query for query in queries), 1)
+        self.assertEqual(sum(request.url.path == "/v1/embeddings" for request in self.requests), 1)
+        self.assertTrue(all(query["filter"] == ROOM_FILTER for query in queries))
+
+    async def test_bm25_missing_index_fails_before_query_or_generation(self):
+        self.bm25_ready = False
+        with self.assertRaisesRegex(RagAdapterError, "BM25"):
+            async with self.open(retrieval_mode="bm25", embedding_api_key=""):
+                self.fail("준비되지 않은 BM25 인덱스를 사용하면 안 됩니다")
+        self.assertEqual([request.method for request in self.requests], ["GET"])
+        self.lexical_processor.query_text_async.assert_not_awaited()
+        self.assertTrue(self.client.is_closed)
+
+    async def test_dense_does_not_require_bm25_contract_or_initialize_kiwi(self):
+        self.bm25_ready = False
+        with patch("glance_core.rag.adapters.get_bm25_contract", side_effect=AssertionError("must not read BM25 contract")):
+            async with self.open() as service:
+                await self.collect(service)
+        self.processor_factory.assert_not_called()
 
     async def test_configuration_failure_closes_owned_client_without_network(self):
         with self.assertRaisesRegex(RagConfigurationError, "RAG_LLM_API_KEY"):
@@ -202,7 +252,13 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(all(isinstance(e, TextDelta) for e in events))
                     sent = json.loads(self.requests[-1].content)
                     data = json.loads(sent["input"])
-                    self.assertEqual(data["retrieval"], {"status": status, "reason": reason})
+                    self.assertEqual(data["retrieval"]["status"], status)
+                    self.assertEqual(data["retrieval"]["reason"], reason)
+                    if status == "empty":
+                        self.assertEqual(data["retrieval"]["scope"]["record_ids"], ["record-1"])
+                        self.assertEqual(data["retrieval"]["scope"]["room"], {"gallery": "중·근세관", "room": "고려1"})
+                    else:
+                        self.assertNotIn("scope", data["retrieval"])
                     self.assertEqual(data["evidence"], [])
                     if artwork != "art-1":
                         self.assertEqual([r.url.path for r in self.requests[start:]], ["/v1/responses"])

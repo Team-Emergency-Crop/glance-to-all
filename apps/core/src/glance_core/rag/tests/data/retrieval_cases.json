@@ -1,0 +1,20 @@
+{
+  "schema_version": "gta-retrieval-cases-v1",
+  "notes": "고정된 작품 범위의 검색 평가 자료입니다. 근거 부족 질문의 생성 평가는 docs/rag-scenario-test.md를 별도로 따릅니다. 관련 근거는 parent_doc_id 기준이며 실제 답변을 생성 입력에 넣지 않습니다.",
+  "cases": [
+    {"id":"S01","artwork_id":"760_27001","query":"왜 가야에서 만들었다고 보나요?","relevant_parent_doc_ids":["exhibit:760_27001:description"]},
+    {"id":"S02","artwork_id":"760_27002","query":"이런 접시는 어떤 용도로 썼나요?","relevant_parent_doc_ids":["background:4012adcd2dccc714293e54cafec8aea91dbf34dcebe4829dc7dcbcc2e81f08b6"]},
+    {"id":"S03","artwork_id":"760_27003","query":"녹색 부분은 유약을 바른 건가요?","relevant_parent_doc_ids":["exhibit:760_27003:description","exhibit:760_27003:collection_description"]},
+    {"id":"S04","artwork_id":"759_29428","query":"매화틀은 어떻게 쓰던 건가요?","relevant_parent_doc_ids":["exhibit:759_29428:description"]},
+    {"id":"S05","artwork_id":"759_29677","query":"칠보무늬는 어떤 뜻인가요?","relevant_parent_doc_ids":["exhibit:759_29677:description"]},
+    {"id":"S06","artwork_id":"759_27635","query":"기린은 어떤 의미의 동물이었나요?","relevant_parent_doc_ids":["exhibit:759_27635:description"]},
+    {"id":"S07","artwork_id":"759_17011","query":"청녕 4년은 무슨 뜻이에요?","relevant_parent_doc_ids":["exhibit:759_17011:description","exhibit:759_17011:collection_description"]},
+    {"id":"S08","artwork_id":"759_29429","query":"금빛은 어떻게 낸 건가요?","relevant_parent_doc_ids":["exhibit:759_29429:collection_description"]},
+    {"id":"S09","artwork_id":"759_29229","query":"무학대사와는 어떤 관계인가요?","relevant_parent_doc_ids":["exhibit:759_29229:description"]},
+    {"id":"S10","artwork_id":"756_27555","query":"가슴에 있는 장식은 뭔가요?","relevant_parent_doc_ids":["exhibit:756_27555:description","background:f42fc8323b6a27152812a7238aa8ef616e8316de3c21c82352b69a76eb700dae"]},
+    {"id":"S11","artwork_id":"756_27554","query":"왜 옷을 거의 안 입고 있나요?","relevant_parent_doc_ids":["exhibit:756_27554:description"]},
+    {"id":"S12","artwork_id":"760_50000","query":"표면에는 어떤 장식이 그려져 있나요?","relevant_parent_doc_ids":["exhibit:760_50000:description"]},
+    {"id":"S13","artwork_id":"760_50001","query":"몸통의 반점 무늬는 어떻게 만들었나요?","relevant_parent_doc_ids":["exhibit:760_50001:description","background:c586a2c5f3b799863782184f7b26ed130fcfe4f2f04c21b9ee25ca89bf5aa09d"]},
+    {"id":"inkstone-ko","artwork_id":"760_26990","query":"벼루 다리 중 몇 개가 결손되었나요?","relevant_parent_doc_ids":["exhibit:760_26990:collection_description"]}
+  ]
+}
