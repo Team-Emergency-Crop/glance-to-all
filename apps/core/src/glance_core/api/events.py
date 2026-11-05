@@ -4,6 +4,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+TimingValues = dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)]]
+
 # 16kHz mono PCM16LE, 여유 구간 포함 최대 15초 (voice.audio.MAX_UTTERANCE_SECONDS와 같다)
 MAX_SPEECH_BYTES = 16000 * 2 * 15
 
@@ -61,11 +63,13 @@ class TurnStartPayload(BaseModel):
 class TranscriptPayload(BaseModel):
     turn_id: str
     text: str
+    timings: TimingValues | None = None
 
 
 class TurnEndPayload(BaseModel):
     turn_id: str
     total_chunks: int = Field(ge=0)
+    timings: TimingValues | None = None
 
 
 class TurnCancelPayload(BaseModel):
@@ -79,6 +83,7 @@ class ErrorPayload(BaseModel):
     code: str
     message: str
     retryable: bool = False
+    timings: TimingValues | None = None
 
 
 class ServerEvent(BaseModel):
@@ -116,5 +121,5 @@ def build_server_event(session_id: str, seq: int, payload: BaseModel) -> dict:
         session_id=session_id,
         type=event_type,
         ts=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-        payload=payload.model_dump(),
+        payload=payload.model_dump(exclude={"timings"} if getattr(payload, "timings", None) is None else set()),
     ).model_dump()

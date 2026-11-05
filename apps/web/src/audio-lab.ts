@@ -14,8 +14,10 @@ import type { MockClip, MockScenario } from "./playback/mock";
 import { setupFileVadLab } from "./file-vad-lab";
 import { CoreAudioSocket } from "./playback/core-socket";
 import { VisitSession } from "./visit-session";
+import { setupTimingPanel } from "./playback/timing-panel";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const renderTimings = setupTimingPanel(element("events-heading").parentElement!);
 const startButton = element<HTMLButtonElement>("mic-start");
 const stopButton = element<HTMLButtonElement>("mic-stop");
 const levelMeter = element<HTMLMeterElement>("mic-level");
@@ -142,6 +144,7 @@ function renderStartControls() {
 }
 
 const core = new CoreAudioSocket(receiver, {
+  onTimings: renderTimings,
   onState(state, message, sessionId) {
     const labels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
     element("core-state").textContent = labels[state];

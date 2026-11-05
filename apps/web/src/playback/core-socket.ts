@@ -16,6 +16,35 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+const timingKeys = ["stt_ms", "rag_first_text_ms", "first_phrase_ms", "tts_first_ms", "tts_ms", "server_first_audio_ms", "server_elapsed_ms"] as const;
+export type ServerTimings = Partial<Record<typeof timingKeys[number], number>>;
+
+function readTimings(value: unknown): ServerTimings {
+  if (value == null) return {};
+  const record = object(value);
+  const result: ServerTimings = {};
+  for (const key of timingKeys) {
+    const duration = record[key];
+    if (duration === undefined) continue;
+    if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) {
+      throw new Error("Core 시간 측정값이 올바르지 않습니다.");
+    }
+    result[key] = duration;
+  }
+  return result;
+}
+
+export interface TurnTimingSnapshot {
+  sessionId: string;
+  turnId: string;
+  trigger: "user_speech" | "auto_commentary";
+  status: "running" | "completed" | "cancelled" | "error" | "disconnected";
+  server: ServerTimings;
+  firstAudioMs?: number;
+  firstPlaybackMs?: number;
+  receiveToPlayMs?: number;
+}
+
 /** Core PR #6: [uint32 big-endian JSON 길이][UTF-8 JSON][완성 WAV]. */
 export function decodeCoreAudioFrame(frame: ArrayBuffer) {
   if (frame.byteLength < 4 || frame.byteLength > 4 + MAX_HEADER_BYTES + RECEIVER_LIMITS.maxPhraseBytes) {
@@ -59,6 +88,7 @@ export function decodeCoreAudioFrame(frame: ArrayBuffer) {
   return {
     sessionId: header.session_id, turnId: header.turn_id, index: header.chunk_seq,
     audio: new Blob([wav], { type: "audio/wav" }),
+    timings: readTimings(header.timings),
   };
 }
 
@@ -67,19 +97,22 @@ interface CoreSocketCallbacks {
   onState(state: CoreSocketState, message: string, sessionId: string | null): void;
   onTranscript(text: string): void;
   onError(message: string): void;
+  onTimings?(snapshot: TurnTimingSnapshot): void;
 }
 
 /** 실제 WS와 기존 수신부를 연결한다. 세션·턴은 Core가 발급한다. */
 export class CoreAudioSocket {
   private socket: WebSocket | null = null;
   private currentSessionId: string | null = null;
-  private utterance: { id: string; state: "recording" | "submitted" | "discarded" } | null = null;
+  private utterance: { id: string; state: "recording" | "submitted" | "discarded"; submittedAt?: number } | null = null;
   private ref: AudioTurnRef | null = null;
   private lastSeq = -1;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   private receiver: AudioReceiver;
   private callbacks: CoreSocketCallbacks;
+  private timings: TurnTimingSnapshot | null = null;
+  private timingStartedAt = 0;
 
   constructor(receiver: AudioReceiver, callbacks: CoreSocketCallbacks) {
     this.receiver = receiver;
@@ -108,6 +141,7 @@ export class CoreAudioSocket {
 
   speechStart(): string | null {
     if (!this.ready) return null;
+    this.finishTimings("cancelled");
     const utteranceId = crypto.randomUUID();
     this.utterance = { id: utteranceId, state: "recording" };
     this.ref = null;
@@ -125,6 +159,10 @@ export class CoreAudioSocket {
       if (this.socket!.bufferedAmount > MAX_INPUT_BYTES) throw new Error("Core 음성 전송이 밀렸습니다. 다시 연결하세요.");
       this.socket!.send(pcm);
       this.utterance.state = "submitted";
+      this.utterance.submittedAt = performance.now();
+      if (this.timings?.trigger === "user_speech" && this.ref?.turnId === this.timings.turnId) {
+        this.timingStartedAt = this.utterance.submittedAt;
+      }
       this.send({ type: "speech_end", byte_length: pcm.byteLength, client_utterance_id: this.utterance.id });
     } catch (error) {
       this.discardSpeech();
@@ -137,6 +175,7 @@ export class CoreAudioSocket {
   }
 
   cancel(): void {
+    this.finishTimings("cancelled");
     this.ref = null;
     if (this.ready && this.utterance && this.utterance.state !== "discarded") {
       this.utterance.state = "discarded";
@@ -148,8 +187,20 @@ export class CoreAudioSocket {
   /** AudioReceiver.onChange에서 전달한다. 정상 재생 완료를 현재 턴에 한 번만 통지한다. */
   observeReceiverState(snapshot: ReceiverSnapshot): void {
     const ref = snapshot.ref;
-    if (snapshot.state !== "completed" || !ref || ref.sessionId !== this.sessionId
+    if (!ref || ref.sessionId !== this.sessionId
       || !this.currentTurn(ref.turnId) || ref.artworkContextVersion !== this.ref!.artworkContextVersion) return;
+    if (this.timings?.turnId === ref.turnId && this.timings.status === "running") {
+      const first = snapshot.timings.find(timing => timing.index === 0);
+      if (first?.startedAt != null && this.timings.firstPlaybackMs === undefined) {
+        this.timings.firstPlaybackMs = Math.max(0, first.startedAt - this.timingStartedAt);
+        this.timings.receiveToPlayMs = first.receivedToStartMs ?? undefined;
+        this.notifyTimings();
+      }
+      if (snapshot.state === "error") this.finishTimings("error");
+      else if (snapshot.state === "cancelled") this.finishTimings("cancelled");
+    }
+    if (snapshot.state !== "completed") return;
+    this.finishTimings("completed");
     this.ref = null;
     this.send({ type: "playback_end", turn_id: ref.turnId });
   }
@@ -157,6 +208,7 @@ export class CoreAudioSocket {
   disconnect(): void {
     const socket = this.socket;
     if (!socket) return;
+    this.finishTimings("disconnected");
     this.socket = null;
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
@@ -181,6 +233,7 @@ export class CoreAudioSocket {
   }
 
   private fail(message: string): void {
+    this.finishTimings("error");
     this.disconnect();
     if (!this.disposed) {
       this.callbacks.onState("error", message, null);
@@ -192,13 +245,37 @@ export class CoreAudioSocket {
     return !!this.ref && this.ref.turnId === turnId;
   }
 
+  private notifyTimings(): void {
+    if (this.timings) this.callbacks.onTimings?.({ ...this.timings, server: { ...this.timings.server } });
+  }
+
+  private finishTimings(status: TurnTimingSnapshot["status"]): void {
+    if (this.timings?.status !== "running") return;
+    this.timings.status = status;
+    this.notifyTimings();
+  }
+
+  private observeTimings(value: unknown): void {
+    if (!this.timings || this.timings.status !== "running") return;
+    Object.assign(this.timings.server, readTimings(value));
+    this.notifyTimings();
+  }
+
   private receive(data: unknown): void {
     if (data instanceof ArrayBuffer) {
+      const receivedAt = performance.now();
       const phrase = decodeCoreAudioFrame(data);
       if (phrase.sessionId !== this.sessionId || !this.currentTurn(phrase.turnId)) return;
       const result = this.receiver.receive({ ...phrase, ref: this.ref!, label: `응답 구절 ${phrase.index + 1}` });
-      if (result.accepted) this.receiver.play();
+      if (result.accepted) {
+        if (this.timings && this.timings.firstAudioMs === undefined) {
+          this.timings.firstAudioMs = Math.max(0, receivedAt - this.timingStartedAt);
+        }
+        this.observeTimings(phrase.timings);
+        this.receiver.play();
+      }
       else if (["capacity", "invalid_audio", "out_of_order"].includes(result.reason)) {
+        this.finishTimings("error");
         this.cancel();
         this.callbacks.onError(`Core 음성을 받을 수 없습니다: ${result.reason}`);
       }
@@ -240,16 +317,25 @@ export class CoreAudioSocket {
       // shortcut: Core가 문맥 버전을 보내지 않아 0을 쓴다. 작품 문맥 이벤트 연동 때 실제 버전을 받는다.
       const ref = { sessionId: this.sessionId, turnId: payload.turn_id, artworkContextVersion: 0 };
       if (!this.receiver.activate(ref)) return;
+      this.finishTimings("cancelled");
       this.ref = ref;
+      this.timingStartedAt = utteranceId == null ? performance.now() : this.utterance?.submittedAt ?? performance.now();
+      this.timings = {
+        sessionId: ref.sessionId, turnId: ref.turnId,
+        trigger: utteranceId == null ? "auto_commentary" : "user_speech", status: "running", server: {},
+      };
+      this.notifyTimings();
       if (utteranceId == null) this.utterance = null;
     } else if (event.type === "transcript") {
       if (this.currentTurn(payload.turn_id)) {
         if (typeof payload.text !== "string") throw new Error("Core 전사 결과가 올바르지 않습니다.");
+        this.observeTimings(payload.timings);
         this.callbacks.onTranscript(payload.text);
       }
     } else if (event.type === "turn_end") {
       if (this.currentTurn(payload.turn_id)) {
         if (!integer(payload.total_chunks)) throw new Error("Core 출력 개수가 올바르지 않습니다.");
+        this.observeTimings(payload.timings);
         // 질문 전송이 끝나면 다음 Core 턴을 허용한다. 실제 재생 완료는 수신부가 판단한다.
         this.utterance = null;
         if (!this.receiver.finish(this.ref!, payload.total_chunks)) {
@@ -259,6 +345,7 @@ export class CoreAudioSocket {
       }
     } else if (event.type === "turn_cancel") {
       if (this.currentTurn(payload.turn_id)) {
+        this.finishTimings("cancelled");
         this.receiver.cancel(this.ref!);
         this.ref = null;
         if (this.utterance) this.utterance.state = "discarded";
@@ -267,6 +354,8 @@ export class CoreAudioSocket {
       if (payload.turn_id && !this.currentTurn(payload.turn_id)) return;
       if (payload.client_utterance_id && (payload.client_utterance_id !== this.utterance?.id || this.utterance.state === "discarded")) return;
       if (typeof payload.code !== "string" || typeof payload.message !== "string") throw new Error("Core 오류 형식이 올바르지 않습니다.");
+      this.observeTimings(payload.timings);
+      this.finishTimings("error");
       if (payload.turn_id || payload.client_utterance_id) {
         this.ref = null;
         this.receiver.stop();

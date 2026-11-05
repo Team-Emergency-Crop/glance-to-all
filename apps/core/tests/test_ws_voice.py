@@ -79,14 +79,17 @@ class VoiceSocketTest(unittest.TestCase):
         self.assertTrue(all(kind == "binary" for kind, _ in received[2:-1]))
         turn_id = events[0]["payload"]["turn_id"]
         self.assertEqual(events[0]["payload"]["client_utterance_id"], "U1")
+        self.assertIn("stt_ms", events[1]["payload"].pop("timings"))
         self.assertEqual(events[1]["payload"], {"turn_id": turn_id, "text": "이 유물은 무엇인가요?"})
         self.assertGreater(len(frames), 0)
+        self.assertIn("tts_ms", events[2]["payload"].pop("timings"))
         self.assertEqual(events[2]["payload"], {"turn_id": turn_id, "total_chunks": len(frames)})
         for chunk_seq, frame in enumerate(frames):
             (length,) = struct.unpack(">I", frame[:4])
             header = json.loads(frame[4 : 4 + length])
             self.assertEqual(header["turn_id"], turn_id)
             self.assertEqual(header["chunk_seq"], chunk_seq)
+            self.assertGreaterEqual(header["timings"]["server_first_audio_ms"], 0)
             self.assertEqual(frame[4 + length : 8 + length], b"RIFF")
 
     def test_new_speech_start_during_turn_sends_barge_in(self):
