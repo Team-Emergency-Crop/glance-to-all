@@ -16,14 +16,14 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-const timingKeys = ["stt_ms", "rag_first_text_ms", "first_phrase_ms", "tts_first_ms", "tts_ms", "server_first_audio_ms", "server_elapsed_ms"] as const;
-export type ServerTimings = Partial<Record<typeof timingKeys[number], number>>;
+export const SERVER_TIMING_KEYS = ["stt_ms", "rag_first_text_ms", "first_phrase_ms", "tts_first_ms", "tts_ms", "server_first_audio_ms", "server_elapsed_ms"] as const;
+export type ServerTimings = Partial<Record<typeof SERVER_TIMING_KEYS[number], number>>;
 
 function readTimings(value: unknown): ServerTimings {
   if (value == null) return {};
   const record = object(value);
   const result: ServerTimings = {};
-  for (const key of timingKeys) {
+  for (const key of SERVER_TIMING_KEYS) {
     const duration = record[key];
     if (duration === undefined) continue;
     if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) {
@@ -37,6 +37,7 @@ function readTimings(value: unknown): ServerTimings {
 export interface TurnTimingSnapshot {
   sessionId: string;
   turnId: string;
+  artworkId: string | null;
   trigger: "user_speech" | "auto_commentary";
   status: "running" | "completed" | "cancelled" | "error" | "disconnected";
   server: ServerTimings;
@@ -322,6 +323,7 @@ export class CoreAudioSocket {
       this.timingStartedAt = utteranceId == null ? performance.now() : this.utterance?.submittedAt ?? performance.now();
       this.timings = {
         sessionId: ref.sessionId, turnId: ref.turnId,
+        artworkId: id(payload.artwork_id) ? payload.artwork_id : null,
         trigger: utteranceId == null ? "auto_commentary" : "user_speech", status: "running", server: {},
       };
       this.notifyTimings();
