@@ -1,16 +1,16 @@
 # RAG–Core 연동
 
-2026-11-03 기준, Core가 실제 검색·생성 인스턴스를 생성하고 종료하기 위한 안내입니다.
-현재 공개된 생성 함수와 환경변수를 기준으로 설명합니다. 정식 음성 경로의
-`FakeRag` 교체는 Core에서 진행할 후속 연결 작업입니다.
+Core가 실제 검색·생성 인스턴스를 생성하고 종료하기 위한 안내입니다.
+현재 Core는 공개 `open_rag()`를 lifespan에서 열어 사용합니다. 검색 방식은 Dense/BM25/Hybrid를
+선택하며 실제 BM25에는 Qdrant 1.20 색인과 Kiwi 계약이 필요합니다.
 
 ## 현재 연결 상태
 
 | 경로 | 현재 사용하는 구현 |
 | --- | --- |
-| `/ws/session` → 음성 턴 | `app.state.rag = FakeRag()` |
+| `/ws/session` → 음성 턴 | `open_rag()`의 실제 RAG. 초기화 실패 시 `app.state.rag=None` |
 | `/api/rag-lab/*` → 실험실 | `app.state.rag_lab`이 실제 어댑터와 `RagService`를 조립 |
-| 공통 RAG | `open_rag()`로 기준선 인스턴스 생성·종료. `adapters.py`와 `RagService`를 조립 |
+| 공통 RAG | `open_rag()`로 설정에 따른 인스턴스 생성·종료. `adapters.py`와 `RagService`를 조립 |
 
 실험실의 `LabRuntime`에는 13개 시나리오 매핑, 실험 프리셋, 별도 메모리 세션과 화면용
 관찰 정보가 있습니다. 정식 Core의 `app.state.rag`에 `LabRuntime`을 넣거나
@@ -39,9 +39,9 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 | `RAG_EMBEDDING_API_KEY` | 빈 문자열 | 질의 임베딩에 사용할 OpenAI 키입니다. `open_rag()`에서 필수입니다. |
 | `RAG_LLM_MODEL` | `gpt-6-luna` | 답변 생성 모델입니다. |
 | `RAG_LLM_API_KEY` | 빈 문자열 | 답변 생성·질의 재작성용 OpenAI 키입니다. |
-| `RAG_REWRITE_MODEL` | `gpt-6-luna` | 실험실·직접 조립에서 재작성을 켰을 때 사용할 모델입니다. 키는 `RAG_LLM_API_KEY`를 공유합니다. |
-| `RAG_DECISION_MODEL` | `jev-1.14.0` | 실험실·직접 조립의 조건부 검색·재작성 판단 모델입니다. |
-| `RAG_DECISION_API_KEY` | 빈 문자열 | 조건부 실행에 필요한 TypeSafe 키입니다. Core 기준선에서는 필요하지 않습니다. |
+| `RAG_REWRITE_MODEL` | `gpt-6-luna` | Core·실험실에서 재작성을 켰을 때 사용할 모델입니다. 키는 `RAG_LLM_API_KEY`를 공유합니다. |
+| `RAG_DECISION_MODEL` | `jev-1.14.0` | Core·실험실의 조건부 검색·재작성 판단 모델입니다. |
+| `RAG_DECISION_API_KEY` | 빈 문자열 | 검색 정책 또는 재작성 정책 중 하나라도 `conditional`이면 필요한 TypeSafe 키입니다. |
 | `RAG_TIMEOUT_SECONDS` | `30` | 외부 단계 호출·다음 생성 delta 대기의 제한 시간입니다. 턴 전체 제한 시간은 아닙니다. |
 
 `OPENAI_API_KEY`, `TYPESAFE_API_KEY`, `GEMINI_API_KEY`를 RAG 키의 대체값으로 자동 사용하지 않습니다.
@@ -53,32 +53,59 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 
 | 이름 | 기본값 | 의미 |
 | --- | --- | --- |
-| `RAG_RETRIEVAL_POLICY` | `always` | Core 기준선은 `always`입니다. |
-| `RAG_REWRITE_MODE` | `off` | Core 기준선은 `off`입니다. |
-| `RAG_RETRIEVAL_MODE` | `dense` | 검색 방식입니다. 현재 실제 어댑터 조합은 Dense를 지원합니다. |
+| `RAG_RETRIEVAL_POLICY` | `conditional` | `always` 항상 검색 / `conditional` Jev가 필요하다고 판단할 때 검색 |
+| `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 항상 재작성 / `conditional` Jev가 필요하다고 판단할 때 재작성 |
+| `RAG_RETRIEVAL_MODE` | `dense` | `dense` / `bm25` / `hybrid`. BM25에는 1.20 full-text 색인과 Kiwi 계약이 필요합니다. |
 | `RAG_DENSE_CANDIDATES` | `20` | Dense 검색 후보 수입니다. |
 | `RAG_FINAL_K` | `5` | 생성기에 전달할 최종 근거 수입니다. |
-| `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | Jev 판단을 적용할 기준입니다. 정답 확률이 아닙니다. |
+| `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | 조건부 작업의 생략을 허용할 최소 confidence입니다. 검색·재작성에 각각 적용하며 정답 확률은 아닙니다. |
 | `RAG_RERANK_ENABLED` | `false` | 현재 실제 조립 함수에서는 비활성으로 사용합니다. |
 
-Core용 `open_rag()`는 다음 기준선을 검증합니다. 다른 값이면 자동으로 덮어쓰지 않고
-`RagConfigurationError`를 발생시킵니다. Jev 키·BM25·reranker는 기준선의 선행 조건이 아닙니다.
+Core용 `open_rag()`는 실험실과 같은 공통 workflow를 사용하며, 환경변수로 검색·재작성 정책을 선택합니다.
+검색 방식은 Dense/BM25/Hybrid를 지원합니다. 아래는 기본 설정이며 BM25·Hybrid를 사용하려면
+준비한 컬렉션과 `RAG_RETRIEVAL_MODE`를 함께 선택합니다. Dense 기본값은 BM25 준비를 요구하지 않습니다.
 
 ```dotenv
-RAG_RETRIEVAL_POLICY=always
-RAG_REWRITE_MODE=off
+RAG_RETRIEVAL_POLICY=conditional
+RAG_REWRITE_MODE=conditional
 RAG_RETRIEVAL_MODE=dense
 RAG_RERANK_ENABLED=false
 ```
 
-실험실은 화면의 프리셋에 따라 검색·재작성 정책을 덮어쓰고 Dense·재정렬 끔을 사용합니다.
+기본 정책에는 `RAG_DECISION_API_KEY`가 필요합니다. 개인 `.env` 또는 배포 환경변수에
+`always`/`off` 등이 명시되어 있으면 코드 기본값보다 그 설정이 우선합니다.
+
+Core에서도 실험실의 조건부 질의응답 workflow를 사용하려면 다음과 같이 설정하고
+`RAG_DECISION_API_KEY`를 제공합니다. Hybrid에는 준비된 컬렉션과 임베딩·생성 키도 필요합니다.
+
+```dotenv
+RAG_RETRIEVAL_POLICY=conditional
+RAG_REWRITE_MODE=conditional
+RAG_RETRIEVAL_MODE=hybrid
+RAG_QDRANT_COLLECTION=glance_text_hybrid_v1
+```
+
+Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략하면 전시실 조회·임베딩·검색·재작성도
+생략하고 원래 질문·문맥·이력으로 답변합니다. 항상 검색·항상 재작성 조합은 Jev 없이
+`RAG_REWRITE_MODEL`을 호출하며, 재작성은 `RAG_LLM_API_KEY`를 공유합니다. Core 호출부 변경은 필요 없습니다.
+이 설정은 자동 해설과 후속 질의응답에 공통 적용되며, 재작성된 질문은 검색에만 사용하고
+생성기는 원래 질문·이력을 받습니다. 같은 설정·질문·작품 문맥에서 RAG 실행 경로는 실험실과 같습니다.
+실험실의 자동 해설은 작품명을 넣은 질문과 `always/off` 프리셋을 사용하므로, Core 자동 해설의
+입력 문구·정책까지 자동으로 같아지는 것은 아닙니다. 세션·턴·자동 해설 시작과 이력 저장은 Core가 소유합니다.
+기동 시에는 키·컬렉션만 검사하고 판단·재작성 모델은 실제 턴에서 호출합니다.
+
+실험실은 검색 방식과 판단·재작성 프리셋을 독립적으로 선택하며 재정렬은 끔을 사용합니다.
 조건부 프리셋에는 `RAG_DECISION_API_KEY`가 필요하며, 두 판단에 Jev 한 번의 결과를 공유합니다.
-낮은 confidence 또는 복구 가능한 판단 오류는 원질의 검색·재작성 생략으로 돌아갑니다.
+조건부 작업은 Jev가 불필요(`false`)하다고 판단하고 해당 confidence가 기준값 이상일 때만 생략합니다.
+필요(`true`) 판단 또는 낮은 confidence의 false는 실행하며, 두 confidence는 합치지 않고 각각 적용합니다.
+확신 있게 검색을 생략하면 재작성도 생략합니다. 고정 `always`/`off` 설정은 우선합니다.
+복구 가능한 Jev 판단 오류에서는 검색하고 재작성 모드가 `off`가 아니면 재작성도 시도합니다.
 검색·재작성·생성 자체의 실패와 취소를 정상적인 근거 부족으로 바꾸지는 않습니다.
 
-`RAG_BM25_CANDIDATES`(20), `RAG_RRF_K`(2), `RAG_RERANK_CANDIDATES`(20),
-`RAG_RERANKER_MODEL`, `RAG_RERANKER_API_KEY`도 설정 클래스에 있지만,
-실제 BM25 색인·reranker 어댑터는 아직 없습니다. 설정만 바꿔 활성화하지 않습니다.
+`RAG_BM25_CANDIDATES`(20), `RAG_RRF_K`(2), `RAG_BM25_FIELD`(`bm25_text`),
+`RAG_BM25_K1`(1.2), `RAG_BM25_B`(0.75)로 검색·결합을 설정합니다.
+BM25 검색 자체에는 임베딩 API 키가 필요하지 않으며, 답변 생성에는 LLM 키가 필요합니다.
+실제 reranker 어댑터는 아직 없으며 관련 설정만 바꿔 활성화하지 않습니다.
 폐기된 `RAG_ROUTING_MODE`, `RAG_REWRITE_DECIDER`가 환경에 있으면 빈 값이어도 설정 오류가 납니다.
 
 ## 실제 RAG 인스턴스 생성·종료
@@ -115,11 +142,16 @@ OpenAI 생성 어댑터의 현재 요청 옵션은 `reasoning.effort=none`, `max
 두 식별자가 같은 문자열이어도 매핑을 명시해야 합니다. 운영에서는 실험실 시나리오 목록으로 제한하지 않고
 팀에서 확정한 대상 카탈로그를 전달합니다. 이 매핑은 collection을 만들거나 데이터를 적재하지 않습니다.
 
+검색할 때 RAG가 해당 ID의 `doc_type=exhibit` 자료에서 전시관·전시실을 조회하고,
+같은 위치의 청크를 Dense·BM25·Hybrid 공통 후보로 사용합니다. 매핑 값은 계속 현재 작품의
+KB ID이며 같은 방의 다른 작품 ID를 추가할 필요는 없습니다. 위치 누락·불일치는 검색 오류로
+전파합니다. Core의 입력·출력 계약과 세션·취소 정책은 유지됩니다. 생성기에는 다른 작품의
+자료임을 구분할 수 있도록 근거 소속과 위치를 함께 전달합니다.
+
 ## Core lifespan에 반영할 위치
 
-[main.py](../apps/core/src/glance_core/main.py)의 `app.state.rag = FakeRag()`를
-조립한 실제 인스턴스의 할당으로 교체합니다. `open_rag()`는 이미 구현되어 있으므로
-lifespan 안에서 다음 형태로 사용할 수 있습니다. `artwork_to_record_ids`는 확정한 카탈로그의 매핑입니다.
+[main.py](../apps/core/src/glance_core/main.py)는 `AsyncExitStack`으로 `open_rag()`의 앱 수명을 관리합니다.
+아래는 같은 수명 원칙을 보여 주는 코드 조각입니다. `artwork_to_record_ids`는 확정한 카탈로그의 매핑입니다.
 
 ```python
 # 기존 lifespan 내부에 합치는 코드 조각입니다. lifespan 전체를 교체하는 예제가 아닙니다.
@@ -181,10 +213,11 @@ RAG 이벤트를 받아 신규 텍스트 조각을 TTS에 전달합니다. 인�
 이 함수는 네트워크 호출·collection 검사·클라이언트 종료를 하지 않습니다. 직접 사용하는 쪽이
 실행 전 collection 검사를 수행하고 클라이언트 수명을 관리해야 합니다.
 
-공통 조립 함수는 Dense·재정렬 끔 범위에서 기존 조건부 정책과 재작성을 지원합니다.
-조건부 정책에만 Jev 키가 필요하며, `always` 재작성은 Jev 없이 생성 모델을 사용합니다.
+공통 조립 함수는 Dense/BM25/Hybrid·재정렬 끔 범위에서 기존 조건부 정책과 재작성을 지원합니다.
+검색·재작성 중 조건부 정책이 하나라도 있으면 Jev 키가 필요합니다.
+항상 검색·항상 재작성 조합은 Jev 없이 생성 모델을 사용합니다.
 실험실은 관찰자를 실행마다 새로 전달하고 세션·history·제한·취소를 `lab/`에서 관리합니다.
-Core 기준선에서는 공통 함수를 직접 조합할 필요 없이 `open_rag()`를 사용하면 됩니다.
+Core에서는 공통 함수를 직접 조합할 필요 없이 `open_rag()`를 사용하면 됩니다.
 
 ## 실험실 연결 유지와 검증 범위
 
@@ -197,6 +230,6 @@ Core 기준선에서는 공통 함수를 직접 조합할 필요 없이 `open_ra
 `SourcesFound`·`TextDelta`의 정상 반환을 확인했습니다. 기존 collection의 임시 복사본을 사용했고,
 테스트용 Qdrant는 종료했습니다. 기존 실험실 구현에서는 11개 작품·33턴의 랩 API 실행도 확인했습니다.
 실행 방법과 범위는 [RAG 테스트 안내](../apps/core/src/glance_core/rag/tests/README.md)를 따릅니다.
-정식 `FakeRag` 교체 후에는 유효한 작품 문맥에서 STT → 실제 RAG → TTS, 후속 질문의 history,
+정식 음성 경로에서는 유효한 작품 문맥에서 STT → 실제 RAG → TTS, 후속 질문의 history,
 사용자 끼어들기·작품 전환·오류 처리를 Core와 함께 확인해야 합니다.
 실험실의 연결 성공을 정식 음성·카메라 E2E 완료로 해석하지 않습니다.

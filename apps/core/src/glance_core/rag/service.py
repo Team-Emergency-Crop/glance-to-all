@@ -16,7 +16,7 @@ from dataclasses import asdict
 from glance.v1 import common_pb2
 
 from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode
-from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever
+from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever, RoomScopeResolver
 from .llm import close_stream
 from .schemas import Decision, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalStatus, SourcesFound, TextDelta
 from .trace import TraceObserver, evidence_data, observe, observe_stage
@@ -34,6 +34,7 @@ class RagService:
         generator: AnswerGenerator, decision_model: DecisionModel | None = None,
         rewriter: QueryRewriter | None = None,
         observer: TraceObserver | None = None,
+        room_resolver: RoomScopeResolver | None = None,
     ) -> None:
         """
         선택한 기능에 필요한 어댑터를 시작 시 확인합니다.
@@ -46,6 +47,7 @@ class RagService:
         self.decision_model = decision_model
         self.rewriter = rewriter
         self.observer = observer
+        self.room_resolver = room_resolver
         if settings.requires_decision and decision_model is None:
             raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
         if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
@@ -54,19 +56,30 @@ class RagService:
     async def _decisions(self, request: RagRequest) -> tuple[bool, bool]:
         """
         조건부 검색·재작성은 Jev 한 번의 판단을 공유합니다.
-        반환값은 옵션 적용 후의 (검색 필요, 재작성 필요)이며 검색 생략 시 재작성도 생략합니다.
-        판단 실패·낮은 confidence에서는 원질의 검색과 재작성 생략으로 돌아갑니다.
+        각 작업은 불필요하다는 판단의 confidence가 기준값 이상일 때만 생략합니다.
+        검색 생략 시 재작성도 생략하며, 고정 always/off 설정은 우선합니다.
+        판단 오류에서는 검색하고 off가 아닌 재작성을 시도합니다. 취소는 그대로 전파합니다.
         """
         settings = self.settings
-        def applied(search: bool, rewrite: bool, *, status: str, raw=None, reason=None):
+
+        def applied(search: bool, rewrite: bool, *, status: str, raw=None, reason=None,
+                    retrieval_reason: str, rewrite_reason: str):
             observe(self.observer, "decision", status=status, raw_decision=raw,
-                    needs_retrieval=search, needs_rewrite=rewrite, reason=reason)
+                    needs_retrieval=search, needs_rewrite=rewrite, reason=reason,
+                    retrieval_reason=retrieval_reason, rewrite_reason=rewrite_reason)
             return search, rewrite
 
+        def conditional_action(required: bool, confidence: float) -> tuple[bool, str]:
+            if required:
+                return True, "decision_required"
+            if confidence >= settings.min_decision_confidence:
+                return False, "confident_skip"
+            return True, "low_confidence"
+
         if not settings.requires_decision:
-            # always 검색 + off/always 재작성은 의미 판단이 필요 없는 고정 실행 정책입니다.
             return applied(True, settings.rewrite_mode == RewriteMode.ALWAYS,
-                           status="skipped", reason="fixed_policy")
+                           status="skipped", reason="fixed_policy", retrieval_reason="policy_always",
+                           rewrite_reason="policy_always" if settings.rewrite_mode == RewriteMode.ALWAYS else "policy_off")
 
         assert self.decision_model is not None  # 시작 시 conditional 의존성을 검증했습니다.
         try:
@@ -80,26 +93,37 @@ class RagService:
         except (TimeoutError, OSError, RagAdapterError) as error:
             # 이 복구 정책은 판단 호출에만 적용합니다. 검색/재작성/생성 오류는 그대로 전파합니다.
             # 공급자 예외 본문에는 키/입력이 포함될 수 있으므로 종류만 기록합니다.
-            logger.warning("RAG decision fallback: retrieve_original; error_type=%s; turn_id=%s",
+            logger.warning("RAG decision fallback: execute_enabled; error_type=%s; turn_id=%s",
                            type(error).__name__, request.turn_id)
-            return applied(True, False, status="fallback", reason=f"decision_error:{type(error).__name__}")
+            return applied(
+                True, settings.rewrite_mode != RewriteMode.OFF,
+                status="fallback", reason=f"decision_error:{type(error).__name__}",
+                retrieval_reason="decision_error" if settings.retrieval_policy == RetrievalPolicy.CONDITIONAL else "policy_always",
+                rewrite_reason=("decision_error" if settings.rewrite_mode == RewriteMode.CONDITIONAL
+                                else "policy_always" if settings.rewrite_mode == RewriteMode.ALWAYS else "policy_off"),
+            )
 
-        if decision.confidence < settings.min_decision_confidence:
-            logger.info("RAG decision fallback: retrieve_original; low confidence; turn_id=%s", request.turn_id)
-            return applied(True, False, status="fallback", raw=asdict(decision), reason="low_confidence")
+        if settings.retrieval_policy == RetrievalPolicy.ALWAYS:
+            search, retrieval_reason = True, "policy_always"
+        else:
+            search, retrieval_reason = conditional_action(decision.needs_retrieval, decision.retrieval_confidence)
 
-        needs_retrieval = (
-            decision.needs_retrieval if settings.retrieval_policy == RetrievalPolicy.CONDITIONAL else True
-        )
+        if not search:
+            rewrite, rewrite_reason = False, "retrieval_not_requested"
+        elif settings.rewrite_mode == RewriteMode.OFF:
+            rewrite, rewrite_reason = False, "policy_off"
+        elif settings.rewrite_mode == RewriteMode.ALWAYS:
+            rewrite, rewrite_reason = True, "policy_always"
+        else:
+            rewrite, rewrite_reason = conditional_action(decision.needs_rewrite, decision.rewrite_confidence)
 
-        if not needs_retrieval:
-            return applied(False, False, status="applied", raw=asdict(decision))
-
-        rewrite = settings.rewrite_mode == RewriteMode.ALWAYS or (
-            settings.rewrite_mode == RewriteMode.CONDITIONAL and decision.needs_rewrite
-        )
-
-        return applied(needs_retrieval, rewrite, status="applied", raw=asdict(decision))
+        fallback = "low_confidence" in (retrieval_reason, rewrite_reason)
+        if fallback:
+            logger.info("RAG decision fallback: execute_uncertain; retrieval_reason=%s; rewrite_reason=%s; turn_id=%s",
+                        retrieval_reason, rewrite_reason, request.turn_id)
+        return applied(search, rewrite, status="fallback" if fallback else "applied", raw=asdict(decision),
+                       reason="low_confidence" if fallback else None,
+                       retrieval_reason=retrieval_reason, rewrite_reason=rewrite_reason)
 
     async def _generate(self, request: RagRequest, retrieval: RetrievalResult) -> AsyncIterator[RagEvent]:
         """
@@ -191,11 +215,18 @@ class RagService:
                 reason=("empty_rewrite" if rewrite and not rewritten.strip() else None) if rewrite else "policy")
 
         with observe_stage(self.observer, "retrieval"):
-            evidence = tuple(await asyncio.wait_for(self.retriever.retrieve(query, scope), self.settings.timeout_seconds))
-            result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence)
-            # 사용자 정의 Retriever도 동일한 작품 범위를 지켜야 합니다.
-            if any(not set(item.record_ids).intersection(scope.record_ids) for item in result.evidence):
-                raise RagAdapterError("작품 범위 밖의 검색 근거가 반환되었습니다")
+            async with asyncio.timeout(self.settings.timeout_seconds):
+                if self.room_resolver is not None:
+                    resolved = await self.room_resolver.resolve(scope)
+                    if (not isinstance(resolved, type(scope)) or resolved.room is None
+                            or resolved.artwork_id != scope.artwork_id or resolved.record_ids != scope.record_ids):
+                        raise RagAdapterError("전시실 조회가 현재 작품의 연결을 변경했거나 위치를 확정하지 못했습니다")
+                    scope = resolved
+                evidence = tuple(await self.retriever.retrieve(query, scope))
+            result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence, scope=scope)
+            # 사용자 정의 Retriever도 동일한 전시실 또는 명시된 작품 범위를 지켜야 합니다.
+            if any(not scope.accepts(item) for item in result.evidence):
+                raise RagAdapterError("검색 범위 밖의 근거가 반환되었습니다")
         observe(self.observer, "retrieval", status=result.status.value, reason=result.reason,
                 query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
         return result

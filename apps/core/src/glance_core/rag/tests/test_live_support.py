@@ -36,10 +36,26 @@ class LiveSupportTest(unittest.TestCase):
         """yes/no 어느 판단이든 올바른 응답 형식이면 통과하며 confidence 크기는 평가하지 않는다."""
         for choice in ("yes", "no"):
             response = {"answers": {name: {"type": "choice", "choice": choice, "confidence": 0.1,
-                        "probabilities": {"yes": 0.5, "no": 0.5}} for name in ("needs_retrieval", "needs_rewrite")}}
+                        "probabilities": {"yes": 0.55 if choice == "yes" else 0.45,
+                                          "no": 0.45 if choice == "yes" else 0.55}}
+                        for name in ("needs_retrieval", "needs_rewrite")}}
             decision = parse_decision(response)
             self.assertEqual(decision.needs_retrieval, choice == "yes")
             self.assertEqual(decision.needs_rewrite, choice == "yes")
+            self.assertEqual(decision.retrieval_confidence, 0.1)
+            self.assertEqual(decision.rewrite_confidence, 0.1)
+
+    def test_native_decisions_preserve_separate_confidences(self):
+        for retrieval_confidence, rewrite_confidence in ((0.95, 0.16), (0.16, 0.95), (0.0, 1.0)):
+            response = {"answers": {}}
+            for name, confidence in (("needs_retrieval", retrieval_confidence), ("needs_rewrite", rewrite_confidence)):
+                top_probability = (1 + confidence) / 2
+                response["answers"][name] = {"type": "choice", "choice": "yes", "confidence": confidence,
+                                             "probabilities": {"yes": top_probability, "no": 1 - top_probability}}
+            with self.subTest(retrieval_confidence=retrieval_confidence, rewrite_confidence=rewrite_confidence):
+                decision = parse_decision(response)
+                self.assertEqual(decision.retrieval_confidence, retrieval_confidence)
+                self.assertEqual(decision.rewrite_confidence, rewrite_confidence)
 
     def test_native_decisions_reject_missing_or_malformed_values(self):
         """확률 누락·범위 오류·bool 숫자·잘못된 선택을 거절한다."""
@@ -47,11 +63,18 @@ class LiveSupportTest(unittest.TestCase):
                  "probabilities": {"yes": 0.9, "no": 0.1}} for name in ("needs_retrieval", "needs_rewrite")}}
         with self.assertRaises(LiveProbeError):
             parse_decision({"answers": {}})
-        for field, value in (("choice", "other"), ("type", "noul"), ("confidence", True),
-                             ("confidence", float("nan")), ("probabilities", {"yes": 0.8, "no": 0.8})):
+        for name in ("needs_retrieval", "needs_rewrite"):
+            for field, value in (("choice", "other"), ("type", "noul"), ("confidence", True),
+                                 ("confidence", float("nan")), ("confidence", float("inf")),
+                                 ("confidence", -0.1), ("confidence", 1.1), ("confidence", None), ("confidence", 10 ** 400),
+                                 ("probabilities", {"yes": 0.8, "no": 0.8})):
+                response = copy.deepcopy(valid)
+                response["answers"][name][field] = value
+                with self.subTest(answer=name, field=field, value=value), self.assertRaises(LiveProbeError):
+                    parse_decision(response)
             response = copy.deepcopy(valid)
-            response["answers"]["needs_rewrite"][field] = value
-            with self.subTest(field=field, value=value), self.assertRaises(LiveProbeError):
+            del response["answers"][name]["confidence"]
+            with self.subTest(answer=name, field="missing confidence"), self.assertRaises(LiveProbeError):
                 parse_decision(response)
 
     def test_sse_handles_multiline_comments_and_eof(self):

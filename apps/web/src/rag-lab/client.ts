@@ -7,6 +7,21 @@ export const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 export type LabEvent = { run_id: string; seq: number; type: string; elapsed_ms?: number; data: Record<string, unknown> };
 export type RunStatus = "running" | "completed" | "error" | "cancelled";
+export type RetrievalMode = "dense" | "bm25" | "hybrid";
+export type ModeReadiness = { ready: boolean; error: string | null };
+export type LabStatus = ModeReadiness & {
+  settings: Record<string, unknown>;
+  configured: { embedding: boolean; llm: boolean; decision: boolean };
+  modes?: Partial<Record<RetrievalMode, ModeReadiness>>;
+};
+export const RETRIEVAL_LABELS: Record<RetrievalMode, string> = { dense: "Dense", bm25: "BM25", hybrid: "Hybrid" };
+
+/** 이전 서버·기록의 Dense 기본값을 유지하며 준비되지 않은 모드를 임의로 허용하지 않습니다. */
+export function modeReadiness(status: LabStatus | null, mode: RetrievalMode): ModeReadiness {
+  if (!status) return { ready: false, error: "Core 연결 상태를 확인하세요." };
+  return status.modes?.[mode] ?? (mode === "dense" ? { ready: status.ready, error: status.error }
+    : { ready: false, error: "이 서버는 선택한 검색 방식의 준비 상태를 제공하지 않습니다." });
+}
 export type Exhibit = {
   id: string; title: string; scenario_id: string;
   questions: { kind: string; text: string }[];
@@ -18,6 +33,7 @@ export type LabRun = {
   artwork: { id: string; title: string };
   kind: "intro" | "question";
   preset: "baseline" | "conditional";
+  retrieval_mode?: RetrievalMode;
   question: string;
   started_at: string;
   status: RunStatus;
@@ -136,7 +152,7 @@ export async function readLabEvents(
 }
 
 export async function streamRun(
-  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string },
+  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string; retrieval_mode?: RetrievalMode },
   onEvent: (event: LabEvent) => void, signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${LAB_API}/sessions/${encodeURIComponent(sessionId)}/runs`, {
@@ -146,9 +162,54 @@ export async function streamRun(
   await readLabEvents(response, input.run_id, onEvent, signal);
 }
 
-export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question">): LabRun {
+export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode">): LabRun {
   return { ...input, schema_version: "gta-rag-lab-run-v1", started_at: new Date().toISOString(),
     status: "running", answer: "", events: [], truncated: false, stream_complete: false };
+}
+
+export function runRetrievalMode(run: LabRun): RetrievalMode {
+  const settings = run.events.find(event => event.type === "run_started")?.data.settings;
+  const recorded = isObject(settings) ? settings.retrieval_mode : undefined;
+  const mode = recorded ?? run.retrieval_mode;
+  return mode === "bm25" || mode === "hybrid" ? mode : "dense";
+}
+
+export type CandidateRank = { rank: number; score?: number };
+export type CandidateComparison = {
+  chunkId: string; evidence: Record<string, unknown>; selected: boolean;
+  dense?: CandidateRank; bm25?: CandidateRank; rrf?: CandidateRank;
+};
+
+/** 분기별 점수는 서로 다른 척도입니다. 청크 ID로 연결하되 합산하거나 덮어쓰지 않습니다. */
+export function compareCandidates(run: LabRun): CandidateComparison[] {
+  const rows = new Map<string, CandidateComparison>();
+  const latest = (type: string) => [...run.events].reverse().find(event => event.type === type);
+  const add = (value: unknown, source?: "dense" | "bm25" | "rrf", selected = false) => {
+    if (!Array.isArray(value)) return;
+    value.forEach((evidence, index) => {
+      if (!isObject(evidence) || typeof evidence.chunk_id !== "string") return;
+      const row = rows.get(evidence.chunk_id) ?? { chunkId: evidence.chunk_id, evidence, selected: false };
+      row.evidence = evidence;
+      row.selected ||= selected;
+      if (source) row[source] = { rank: index + 1,
+        ...(typeof evidence.score === "number" && Number.isFinite(evidence.score) ? { score: evidence.score } : {}) };
+      rows.set(row.chunkId, row);
+    });
+  };
+  const mode = runRetrievalMode(run);
+  const branches = run.events.filter(event => event.type === "retrieval_branch");
+  for (const branch of ["dense", "bm25"] as const) {
+    const event = [...branches].reverse().find(event => event.data.branch === branch);
+    add(event?.data.candidates, branch);
+  }
+  const fusion = latest("retrieval_fusion");
+  add(fusion?.data.candidates, "rrf");
+  const fallback = latest("retrieval_candidates")?.data.candidates;
+  // 예전 실행에는 분기 이벤트가 없으며 retrieval_candidates.score가 해당 방식의 점수입니다.
+  add(fallback, mode === "hybrid" ? fusion ? undefined : "rrf" : branches.length ? undefined : mode);
+  add(latest("retrieval")?.data.evidence, undefined, true);
+  const order = mode === "hybrid" ? "rrf" : mode;
+  return [...rows.values()].sort((left, right) => (left[order]?.rank ?? Infinity) - (right[order]?.rank ?? Infinity));
 }
 
 /** 각 행은 한 실행입니다. 일부 기록이 잘렸으면 truncated 상태도 내보냅니다. */

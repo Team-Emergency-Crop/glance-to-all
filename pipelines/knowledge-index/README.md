@@ -221,30 +221,29 @@ uv run --with tqdm==4.67.3 python -m unittest discover \
 
 ## Qdrant 실행과 Indexing
 
-루트 `compose.yaml`의 `qdrant` 서비스는 `rag` 프로필로 분리했습니다.
-기본 `docker compose up`은 기존 Web·Core·Vision만 실행하며, Qdrant만 실행하려면
-프로젝트 루트에서 다음 명령을 사용합니다. 서비스를 직접 지정하면 프로필이 자동 활성화됩니다.
+루트 `compose.yaml`의 `qdrant` 서비스는 기본 실행에 포함됩니다.
+Qdrant만 실행하려면 프로젝트 루트에서 다음 명령을 사용합니다.
 
 ```bash
 docker compose up -d qdrant
 curl --fail http://localhost:6333/readyz
 ```
 
-Qdrant 이미지는 `qdrant/qdrant:v1.19.1`, 스크립트 클라이언트는 `qdrant-client==1.19.1`로
-고정했습니다. 로컬 REST 포트는 `127.0.0.1:6333`에만 공개하며, 데이터는 Docker의
-`qdrant_storage` 볼륨을 컨테이너 `/qdrant/storage`에 연결해 보존합니다.
-`data/artifacts/knowledge-index/`의 JSONL은 적재 입력이고 Qdrant DB 파일 자체는 이 볼륨에 있습니다.
+Qdrant 이미지와 스크립트 클라이언트는 각각 `qdrant/qdrant:v1.20.0`, `qdrant-client==1.20.0`을
+사용합니다. 로컬 REST 포트는 `127.0.0.1:6333`에만 공개하며, `data/qdrant/`를 컨테이너의
+`/qdrant/storage`에 bind mount합니다. `data/artifacts/knowledge-index/`의 JSONL은 적재 입력이고
+Qdrant가 관리하는 DB 파일과 구분합니다. 저장 파일을 직접 수정하지 않습니다.
 대시보드는 `http://localhost:6333/dashboard`입니다.
 
-전체 서비스를 Qdrant와 함께 실행할 때는 `docker compose --profile rag up -d`를 사용합니다.
-개발용 설정은 `docker compose -f compose.yaml -f compose.dev.yaml --profile rag up -d`로 합칩니다.
-이 단계는 Qdrant 실행 구성만 추가하며 Core의 RAG 검색 기능은 별도 구현 대상입니다.
-나중에 Core 컨테이너에서는 `http://qdrant:6333`, 로컬 스크립트에서는
+전체 서비스는 `docker compose up -d`, 개발용 설정은
+`docker compose -f compose.yaml -f compose.dev.yaml up -d`로 실행합니다.
+Core 컨테이너에서는 `http://qdrant:6333`, 로컬 스크립트에서는
 `http://localhost:6333`으로 접속합니다.
 
 `rag-indexing.py`는 청크·임베딩·완료 보고서를 검증한 뒤 Collection 생성, payload 인덱스 생성,
 배치 upsert와 전체 적재 검증을 수행합니다. 기존 벡터를 사용하므로 OpenAI 키나 API 호출은
-필요하지 않습니다. 독립 의존성은 `qdrant-client==1.19.1`, `tqdm==4.67.3`입니다.
+필요하지 않습니다. 독립 의존성은 `qdrant-client==1.20.0`, `kiwipiepy==0.24.1`,
+`tqdm==4.67.3`입니다. Kiwi는 `--with-bm25`를 사용할 때만 모델을 초기화합니다.
 
 ```bash
 # 서버 연결·파일 저장 없이 전체 입력과 point 구성을 먼저 검증합니다.
@@ -269,7 +268,7 @@ uv run --script pipelines/knowledge-index/rag-indexing.py
 입력 파일은 `chunk_id`로 결합하고 `embedding_text_hash`를 대조합니다. 보고서에 기록된
 청크·벡터 파일 SHA-256과 완료 개수도 일치해야 합니다. 입력 오류가 있으면 서버에 연결하지 않습니다.
 Point ID는 고정 namespace와 `chunk_id`로 만든 UUID5입니다. 같은 벡터를 공유하는 청크도
-별도 point를 유지하므로 현재 데이터는 360 points가 됩니다.
+별도 point를 유지합니다. 실제 point 개수는 입력 청크와 실행 보고서에서 확인합니다.
 
 ### Qdrant point와 chunk payload
 
@@ -332,10 +331,65 @@ Payload에 `artwork_id`를 임의로 만들지는 않습니다. Core의 `artwork
 있는 것은 아니며, `images`의 URL·경로를 보존하는 것이 이미지 파일 자체를 저장한다는 뜻은 아닙니다.
 공통 문서의 필드 정의는 [KB 구축 안내](../../docs/knowledge_base.md)를 참고하세요.
 
-필터용 keyword 인덱스는 `chunk_id`, `parent_doc_id`, `doc_type`, `metadata.record_ids`에 생성합니다.
+필터용 keyword 인덱스는 `chunk_id`, `parent_doc_id`, `doc_type`, `metadata.record_ids`,
+`metadata.rooms[].gallery`, `metadata.rooms[].room`에 생성합니다. 전시실 검색은 `metadata.rooms`의
+같은 배열 원소에서 전시관과 전시실이 모두 일치하도록 nested 필터를 사용합니다.
+기존 payload에 위치가 있으면 재임베딩 없이 전시실 검색을 사용할 수 있으며, 위치 인덱스는
+기존 컬렉션에 추가할 수 있습니다. 현재 작품의 연결 자료 조회에는 `metadata.record_ids`를 사용합니다.
 나머지 필드도 payload에 저장되지만 모두 별도 인덱스를 만드는 것은 아닙니다.
 Collection metadata의 `glance_index`에는 모델·차원·거리·UUID 규칙을 기록하며,
 이 값은 개별 청크 payload 바깥의 Collection 단위 설정입니다.
+
+### 영속 BM25 색인
+
+`--with-bm25`는 기존 Dense 벡터와 같은 point에 검색용 payload를 추가하고, Qdrant 1.20의
+BM25 scoring이 활성화된 full-text 인덱스를 만듭니다. 서버 재시작 때 전체 문서를 다시
+토큰화하지 않습니다. 처음 비교할 때는 기존 Dense Collection을 보존하고 새 컬렉션에 적재합니다.
+
+```bash
+# 모델 API·Qdrant 호출이나 파일 저장 없이 실제 Kiwi 입력 구성을 확인합니다.
+uv run --script pipelines/knowledge-index/rag-indexing.py --with-bm25 --dry-run
+
+# 기존 chunks.jsonl·embeddings.jsonl을 재사용합니다. Dense 임베딩 API는 호출하지 않습니다.
+uv run --script pipelines/knowledge-index/rag-indexing.py \
+  --with-bm25 --collection glance_text_hybrid_v1 \
+  --report data/artifacts/knowledge-index/hybrid-indexing-report.json
+```
+
+문서 적재와 질문은 [공통 lexical 모듈](../../apps/core/src/glance_core/rag/lexical.py)의 규칙을
+사용합니다. 제목과 검색용 본문을 NFC·공백 정규화한 뒤 Kiwi 내용어·숫자·한자 토큰을 사용합니다.
+문서의 반복 단어를 제거하지 않으며 조사·어미·문장부호는 검색 토큰에서 제외합니다.
+Kiwi는 최초 사용 시 한 번 준비하고, 같은 인스턴스의 분석을 직렬화합니다. 비동기 질의는
+공유 processor의 gate를 사용합니다. 요청이 취소돼도 실제 thread가 끝날 때까지 gate를 유지하여
+취소를 반복해도 실행 풀에 분석 작업이 계속 쌓이지 않게 합니다. processor 한 개는 하나의 event loop에서 공유합니다.
+
+| 추가 payload | 의미 |
+| --- | --- |
+| `bm25_source_text` | 토큰화 전 제목·검색용 본문. 원문과 분리한 파생 문자열 |
+| `bm25_text` | Kiwi 토큰을 공백으로 연결한 문자열 |
+| `bm25` | 규칙 버전, 원문·검색 문자열·토큰 문자열 해시, 토큰 수, 적용한 번역 규칙 ID, 미승인 한자-only 후보 여부 |
+
+원래 `text`, `embedding_text`, `text_hash`, `embedding_text_hash`, 청크 ID·출처·Dense 벡터는
+유지합니다. 사용자 확인을 받은 벼루 추가 설명만 [승인 규칙](../../apps/core/src/glance_core/rag/lexical_overrides.json)의
+문서 ID와 원문 해시가 일치할 때 한국어 검색 표현을 사용합니다. 한글·한자 혼용 본문은
+일괄 번역하지 않으며, 새로 발견한 한자-only 본문은 원문을 유지하고 보고서의 검토 후보에 남깁니다.
+승인 규칙 대상의 원문이 바뀌면 과거 번역을 적용하지 않고 적재 전에 오류로 알립니다.
+
+Qdrant는 `bm25_text`에 `text/whitespace` 인덱스를 사용합니다. 소문자화는 공통 모듈에서
+수행하고 서버의 stemming·stopwords는 사용하지 않습니다. 토큰 길이는 1~512자로 맞추며,
+512자를 넘는 토큰을 조용히 버리지 않고 입력 오류로 처리합니다.
+
+Collection metadata의 `glance_bm25`는 Kiwi·모델 패키지 버전, 토큰화·입력 템플릿 버전,
+승인 규칙 해시, full-text 인덱스 설정을 담습니다. `glance_bm25_corpus`에는 입력 청크·벡터 파일
+해시와 point 수, `status`를 기록합니다. 적재 직전 `building`으로 설정하고 전체 point·벡터·payload와
+정확한 개수를 검증한 뒤에만 `ready`로 공개합니다. 실패하면 `building`으로 남아 BM25 실행을 막으며,
+같은 입력으로 재실행하면 검증을 이어갈 수 있습니다. 이 정보는 기존 Dense 계약인 `glance_index`와 독립적입니다.
+BM25 모드는 준비된 필드·인덱스·계약을 검사하고, Dense 모드는 기존 Dense-only 컬렉션도 사용할 수 있습니다.
+
+이미 BM25가 있는 컬렉션에는 `--with-bm25` 없는 Dense-only upsert를 거부합니다. payload 전체를
+덮어쓰는 재적재가 BM25 필드를 지우지 않도록 하기 위한 조건입니다. 같은 입력으로 다시 실행하면
+전체 BM25 payload를 재현하여 검증하고, 토크나이저·승인 규칙·입력 해시가 바뀌면 새 컬렉션을 요구합니다.
+완료 보고서를 확인한 뒤 실험실의 `RAG_QDRANT_COLLECTION`을 새 컬렉션으로 전환합니다.
 
 ### 적재 검증과 재실행
 
@@ -363,7 +417,7 @@ API 타임아웃은 서버에서 적용됐는지 불확실할 수 있지만 같�
 같은 Collection에 여러 색인 프로세스를 동시에 실행하지 않습니다.
 
 옵션은 `--chunks`, `--embeddings`, `--embedding-report`, `--report`, `--url`, `--collection`,
-`--batch-size`, `--timeout`, `--overwrite`, `--dry-run`, `--no-progress`입니다.
+`--with-bm25`, `--batch-size`, `--timeout`, `--overwrite`, `--dry-run`, `--no-progress`입니다.
 `--embedding-report`를 생략하면 임베딩 파일과 같은 폴더에서 찾습니다.
 서버 주소는 `QDRANT_URL` 환경변수 또는 `--url`로 지정할 수 있습니다.
 Compose의 호스트 포트를 바꿀 때는 `QDRANT_PORT`와 스크립트의 접속 주소를 함께 맞춥니다.

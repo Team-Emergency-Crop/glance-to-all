@@ -23,6 +23,14 @@ class ArtworkResolver(Protocol):
         ...
 
 
+class RoomScopeResolver(Protocol):
+    """현재 작품의 KB 연결로 전시실을 조회하며 현재 작품 ID는 유지합니다."""
+
+    async def resolve(self, scope: RetrievalScope) -> RetrievalScope:
+        """위치 누락·불일치와 조회 오류를 전파하며 검색 범위를 임의로 넓히지 않습니다."""
+        ...
+
+
 class DecisionModel(Protocol):
     """
     공통 판단자 Jev의 어댑터 계약. 질문·작품·최근 대화를 입력으로 받습니다.
@@ -69,19 +77,19 @@ class DenseStore(Protocol):
 
     async def search(self, vector: Sequence[float], scope: RetrievalScope, limit: int) -> Sequence[Evidence]:
         """
-        metadata.record_ids 필터를 검색 시 적용한 뒤 관련도 순으로 반환한다.
+        확정한 전시관·전시실 필터를 검색 시 적용한 뒤 관련도 순으로 반환합니다.
         """
         ...
 
 
 class BM25Store(Protocol):
     """
-    후속 BM25 색인 어댑터. 문서와 질의에 같은 토큰화 규칙을 적용합니다.
+    영속 BM25 색인 어댑터. 문서와 질의에 같은 토큰화 규칙을 적용합니다.
     """
 
     async def search(self, query: str, scope: RetrievalScope, limit: int) -> Sequence[Evidence]:
         """
-        Dense와 동일한 작품 범위를 검색합니다. Dense 대체 호출을 하지 않습니다.
+        Dense와 동일한 전시실 범위를 검색합니다. Dense 대체 호출을 하지 않습니다.
         """
         ...
 

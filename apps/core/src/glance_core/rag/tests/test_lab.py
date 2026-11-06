@@ -14,8 +14,8 @@ from fastapi import FastAPI
 from glance_core.rag.config import RagSettings
 from glance_core.rag.lab.api import LabStreamResponse, router
 from glance_core.rag.lab.runtime import LabError, LabLimits, LabRun, LabRuntime, history_data
-from glance_core.rag.lab.scenarios import INTRO_QUESTION, SCENARIOS
-from glance_core.rag.schemas import TextDelta
+from glance_core.rag.lab.scenarios import SCENARIOS
+from glance_core.rag.schemas import RagAdapterError, TextDelta
 from glance_core.rag.trace import observe_stage
 from glance_core.rag.tests.test_adapters import ByteStream, collection_info, decision_response, event_bytes, payload
 
@@ -59,11 +59,14 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             if request.method == "GET":
                 return httpx.Response(200, json=collection_info())
             if request.url.path == "/v1/embeddings":
-                return httpx.Response(200, json={"model": "text-embedding-3-small",
+                return httpx.Response(200, headers={"openai-processing-ms": "42.5"}, json={"model": "text-embedding-3-small",
                     "data": [{"index": 0, "embedding": [1, 0]}]})
             if request.url.path.endswith("/points/query"):
                 return httpx.Response(200, json={"result": {"points": [
                     {"payload": payload(record_id="760_27001"), "score": 0.8}]}})
+            if request.url.path.endswith("/points/scroll"):
+                return httpx.Response(200, json={"result": {"points": [
+                    {"payload": payload(record_id="760_27001")}], "next_page_offset": None}})
             if request.url.path == "/v1/systemone":
                 return httpx.Response(200, json=decision_response())
             self.assertEqual(request.url.path, "/v1/responses")
@@ -95,6 +98,9 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 if index:
                     expected_stages.add("routing")
                 self.assertEqual(set(timings), expected_stages)
+                self.assertEqual(timings["embedding"]["openai_processing_ms"], 42.5)
+                self.assertEqual(next(e["data"] for e in events if e["type"] == "embedding_response"),
+                                 {"openai_processing_ms": 42.5})
                 for timing in timings.values():
                     self.assertEqual(timing["status"], "completed")
                     self.assertGreaterEqual(timing["duration_ms"], 0)
@@ -126,8 +132,9 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         await self.lab.aclose()
 
-    def start_run(self, *, kind="question", question="질문", preset="conditional", sid=None):
-        return self.lab.start_run(sid or self.sid, run_id=str(uuid4()), kind=kind, question=question, preset=preset)
+    def start_run(self, *, kind="question", question="질문", preset="conditional", sid=None, retrieval_mode="dense"):
+        return self.lab.start_run(sid or self.sid, run_id=str(uuid4()), kind=kind, question=question, preset=preset,
+                                  retrieval_mode=retrieval_mode)
 
     async def collect(self, run):
         return [event async for event in self.lab.events(run)]
@@ -145,14 +152,124 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.lab.get_session(self.sid).active)
         self.assertNotIn("dummy-", response.text)
 
-    async def test_intro_uses_fixed_request_and_records_only_assistant(self):
-        events = await self.collect(self.start_run(kind="intro", question="입력 무시", preset="conditional"))
-        self.assertEqual(self.answerer.calls[0][1], INTRO_QUESTION)
-        self.assertEqual(self.settings_seen[0].retrieval_policy.value, "always")
-        self.assertEqual(self.settings_seen[0].rewrite_mode.value, "off")
-        history = history_data(self.lab.get_session(self.sid).history)
-        self.assertEqual([m["role"] for m in history], ["assistant"])
-        self.assertEqual(events[0]["data"]["kind"], "intro")
+    async def test_intro_uses_selected_title_in_all_modes_and_records_only_assistant(self):
+        self.lab.bm25_store = Store()
+        for artwork_id, expected_question in (
+            ("760_27001", "뿔잔에 대해 짧게 소개해 주세요."),
+            ("760_50001", "청자 새모양 주자에 대해 짧게 소개해 주세요."),
+        ):
+            for mode in ("dense", "bm25", "hybrid"):
+                with self.subTest(artwork_id=artwork_id, mode=mode):
+                    sid = self.lab.create_session(artwork_id)["session_id"]
+                    events = await self.collect(self.start_run(
+                        sid=sid, kind="intro", question="입력 무시",
+                        preset="conditional", retrieval_mode=mode,
+                    ))
+                    context, question = self.answerer.calls[-1]
+                    self.assertEqual(context.artwork.artwork_id, artwork_id)
+                    self.assertEqual(question, expected_question)
+                    self.assertEqual(events[0]["data"]["question"], question)
+                    self.assertEqual(self.settings_seen[-1].retrieval_mode.value, mode)
+                    self.assertEqual(self.settings_seen[-1].retrieval_policy.value, "always")
+                    self.assertEqual(self.settings_seen[-1].rewrite_mode.value, "off")
+                    history = history_data(self.lab.get_session(sid).history)
+                    self.assertEqual([m["role"] for m in history], ["assistant"])
+                    self.assertEqual(events[0]["data"]["kind"], "intro")
+                    self.assertEqual(events[-1]["type"], "run_finished")
+
+    async def test_bm25_runs_without_embedding_or_decision_key_and_reports_independent_readiness(self):
+        self.lab.settings = replace(self.lab.settings, embedding_api_key="", decision_api_key="", retrieval_mode="bm25")
+        self.lab.bm25_store = Store()
+        status = await self.lab.status()
+        self.assertTrue(status["ready"])
+        self.assertTrue(status["modes"]["bm25"]["ready"])
+        self.assertFalse(status["modes"]["dense"]["ready"])
+        self.assertFalse(status["modes"]["hybrid"]["ready"])
+        events = await self.collect(self.start_run(kind="intro", retrieval_mode="bm25"))
+        self.assertEqual(events[-1]["type"], "run_finished")
+        self.assertEqual(events[0]["data"]["settings"]["retrieval_mode"], "bm25")
+        with self.assertRaises(LabError) as raised:
+            self.start_run(retrieval_mode="bm25", preset="conditional")
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn("Jev", str(raised.exception))
+        for mode in ("dense", "hybrid"):
+            with self.assertRaises(LabError):
+                self.start_run(retrieval_mode=mode, preset="baseline")
+
+    async def test_missing_bm25_index_does_not_disable_dense_and_generation_key_is_always_required(self):
+        class MissingBM25(Store):
+            async def check_collection(self):
+                raise RagAdapterError("no BM25 index")
+
+        self.lab.bm25_store = MissingBM25()
+        status = await self.lab.status()
+        self.assertTrue(status["modes"]["dense"]["ready"])
+        self.assertFalse(status["modes"]["bm25"]["ready"])
+        self.assertIn("BM25", status["modes"]["bm25"]["error"])
+        self.assertFalse(status["modes"]["hybrid"]["ready"])
+        events = await self.collect(self.start_run(retrieval_mode="bm25", preset="baseline"))
+        self.assertEqual(events[-1]["type"], "run_error")
+        self.assertEqual(self.answerer.calls, [])
+        self.lab.settings = replace(self.lab.settings, llm_api_key="")
+        self.lab.bm25_store = Store()
+        status = await self.lab.status()
+        self.assertTrue(all(not entry["ready"] for entry in status["modes"].values()))
+        with self.assertRaises(LabError):
+            self.start_run(retrieval_mode="bm25", preset="baseline")
+
+    async def test_payload_listing_and_bm25_do_not_require_a_compatible_dense_index(self):
+        class IncompatibleDense(Store):
+            async def check_collection(self):
+                raise RagAdapterError("dense model mismatch")
+
+        self.lab.settings = replace(self.lab.settings, embedding_api_key="", retrieval_mode="bm25")
+        self.lab.store = IncompatibleDense()
+        self.lab.bm25_store = Store()
+        status = await self.lab.status()
+        self.assertTrue(status["modes"]["bm25"]["ready"])
+        self.assertFalse(status["modes"]["dense"]["ready"])
+        documents = await self.lab.documents("760_27001")
+        self.assertEqual(documents["artwork_id"], "760_27001")
+
+        class MissingCollection(Store):
+            async def list_documents(self, scope):
+                raise RagAdapterError("collection missing")
+
+        self.lab.store = MissingCollection()
+        with self.assertRaises(LabError) as raised:
+            await self.lab.documents("760_27001")
+        self.assertEqual(raised.exception.status_code, 503)
+
+    async def test_api_mode_and_policy_are_independent_and_final_k_uses_selected_branch_budget(self):
+        self.lab.settings = replace(self.lab.settings, bm25_candidates=2)
+        self.lab.bm25_store = Store()
+        for mode, expected_k in (("bm25", 2), ("hybrid", 5), ("dense", 5)):
+            response = await self.client.post(f"/api/rag-lab/sessions/{self.sid}/runs", json={
+                "run_id": str(uuid4()), "kind": "question", "question": "질문",
+                "preset": "conditional", "retrieval_mode": mode})
+            self.assertEqual(response.status_code, 200)
+            events = [json.loads(line) for line in response.text.splitlines()]
+            settings = events[0]["data"]["settings"]
+            self.assertEqual((settings["retrieval_mode"], settings["final_k"]), (mode, expected_k))
+            self.assertEqual(settings["retrieval_policy"], "conditional")
+            self.assertEqual(settings["rewrite_mode"], "conditional")
+            self.assertEqual(events[-1]["type"], "run_finished")
+        response = await self.client.post(f"/api/rag-lab/sessions/{self.sid}/runs", json={
+            "run_id": str(uuid4()), "kind": "intro", "retrieval_mode": "invalid"})
+        self.assertEqual(response.status_code, 422)
+
+    async def test_service_factory_reuses_lazy_lexical_processor_across_runs(self):
+        processor = object()
+        client = httpx.AsyncClient()
+        lab = LabRuntime(self.lab.settings, client=client, lexical_processor=processor)
+        try:
+            with patch("glance_core.rag.lab.runtime.build_rag_service", return_value=self.answerer) as factory:
+                lab._make_service(replace(lab.settings, retrieval_mode="bm25"), lambda *_: None)
+                lab._make_service(replace(lab.settings, retrieval_mode="hybrid"), lambda *_: None)
+            self.assertEqual(factory.call_count, 2)
+            self.assertTrue(all(call.kwargs["lexical_processor"] is processor for call in factory.call_args_list))
+        finally:
+            await lab.aclose()
 
     async def test_current_question_excluded_and_history_bounded(self):
         for index in range(6):
@@ -364,6 +481,20 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LabTimingTest(unittest.TestCase):
+    def test_server_processing_time_survives_cancellation_without_changing_embedding_total(self):
+        for processing_ms in (125.5, 0.0, None):
+            with self.subTest(processing_ms=processing_ms):
+                run = LabRun("run", asyncio.Queue(), started=10)
+                with patch("glance_core.rag.lab.runtime.time.monotonic", side_effect=[10.1, 10.2, 10.5, 10.6, 10.7]):
+                    run.event("stage_started", {"stage": "embedding"})
+                    run.event("embedding_response", {"openai_processing_ms": processing_ms})
+                    run.event("stage_finished", {"stage": "embedding", "status": "completed", "duration_ms": 400})
+                    terminal = run.event("run_cancelled", {"status": "cancelled"})
+                    run.event("embedding_response", {"openai_processing_ms": 999})
+                saved = json.loads(json.dumps(terminal))["data"]["timings"]["embedding"]
+                self.assertEqual(saved, {"status": "completed", "started_ms": 100,
+                                        "duration_ms": 400, "openai_processing_ms": processing_ms})
+
     def test_terminal_retains_routing_and_rewriting_timings(self):
         run = LabRun("run", asyncio.Queue(), started=10)
         with patch("glance_core.rag.lab.runtime.time.monotonic", side_effect=[10.1, 10.3, 10.31, 11]):

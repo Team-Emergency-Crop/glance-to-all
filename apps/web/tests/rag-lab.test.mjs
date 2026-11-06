@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LabApiError, MAX_EVENT_BYTES, RunLog, createRun, exportRuns, parseLabEvent, readLabEvents, requestJson, streamRun } from "../src/rag-lab/client.ts";
+import { LabApiError, MAX_EVENT_BYTES, RunLog, compareCandidates, createRun, exportRuns, modeReadiness,
+  parseLabEvent, readLabEvents, requestJson, runRetrievalMode, streamRun } from "../src/rag-lab/client.ts";
 import { RunClock, formatStageTiming } from "../src/rag-lab/timing.ts";
 
 const event = (seq, type, data = {}, run_id = "run-1") => ({ run_id, seq, type, data });
@@ -191,6 +192,98 @@ test("user cancellation after run_finished but before EOF stays cancelled", asyn
   assert.equal(log.find("run-1").status, "cancelled");
   assert.equal(log.find("run-1").stream_complete, false);
   assert.equal(log.find("run-1").answer, "서버 답변");
+});
+
+test("OpenAI processing header is separate from the unchanged total embedding duration", () => {
+  for (const value of [0, 125.25, 4000]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "retrieval" });
+    t.send("stage_started", 110, { stage: "embedding" });
+    t.send("embedding_response", 150, { openai_processing_ms: value });
+    t.tick(500);
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "completed", durationMs: value });
+    assert.equal(t.clock.stage(t.current(), "embedding").durationMs, 540);
+    t.send("stage_finished", 3110, { stage: "embedding", status: "completed", duration_ms: 3000 });
+    assert.equal(t.clock.stage(t.current(), "embedding").durationMs, 3000);
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "completed", durationMs: value });
+    assert.equal(formatStageTiming(t.clock.embeddingProcessing(t.current()), "milliseconds"), `완료 · ${value.toFixed(1)} ms`);
+  }
+});
+
+test("missing and invalid processing values are unmeasured rather than zero", () => {
+  for (const value of [undefined, null, -1, NaN, Infinity, "125", true]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "embedding" });
+    t.send("embedding_response", 200, { openai_processing_ms: value });
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "unmeasured" });
+    assert.equal(formatStageTiming(t.clock.embeddingProcessing(t.current()), "milliseconds"), "미측정");
+  }
+});
+
+test("processing waits for headers and becomes unmeasured after a response-less failure or legacy completion", () => {
+  const t = timedRun();
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "waiting" });
+  t.send("stage_started", 100, { stage: "embedding" });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "waiting" });
+  t.send("stage_finished", 200, { stage: "embedding", status: "error", duration_ms: 100 });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "unmeasured" });
+  const legacy = timedRun();
+  legacy.send("stage_finished", 900, { stage: "retrieval", status: "completed", duration_ms: 800 });
+  legacy.send("run_finished", 1000);
+  assert.deepEqual(legacy.clock.embeddingProcessing(legacy.current()), { status: "unmeasured" });
+});
+
+test("processing measurement survives cancellation in the terminal snapshot and JSONL export", () => {
+  const t = timedRun();
+  t.send("run_cancelled", 1700, { timings: {
+    embedding: { status: "cancelled", started_ms: 100, duration_ms: 1600, openai_processing_ms: 72.5 },
+  } });
+  const exported = JSON.parse(exportRuns(t.log.runs));
+  const clock = new RunClock();
+  assert.deepEqual(clock.stage(exported, "embedding"), { status: "cancelled", durationMs: 1600 });
+  assert.deepEqual(clock.embeddingProcessing(exported), { status: "completed", durationMs: 72.5 });
+  assert.equal(exported.events[0].data.timings.embedding.openai_processing_ms, 72.5);
+});
+
+test("terminal processing null overrides earlier headers and an absent snapshot field preserves the event", () => {
+  for (const saved of [{ openai_processing_ms: null }, {}, { openai_processing_ms: 12 }]) {
+    const t = timedRun();
+    t.send("stage_started", 100, { stage: "embedding" });
+    t.send("embedding_response", 200, { openai_processing_ms: 50 });
+    t.send("run_finished", 1000, { timings: {
+      embedding: { status: "completed", duration_ms: 900, ...saved },
+    } });
+    const expected = saved.openai_processing_ms === null ? { status: "unmeasured" }
+      : { status: "completed", durationMs: saved.openai_processing_ms ?? 50 };
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), expected);
+  }
+});
+
+test("BM25-only and skipped retrieval do not claim a missing processing measurement", () => {
+  const bm25 = timedRun();
+  bm25.send("run_started", 0, { settings: { retrieval_mode: "bm25" } });
+  assert.deepEqual(bm25.clock.embeddingProcessing(bm25.current()), { status: "skipped" });
+  for (const [status, expected] of [["not_requested", "skipped"], ["unavailable", "unavailable"]]) {
+    const t = timedRun();
+    t.send("retrieval", 100, { status });
+    assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: expected });
+  }
+  const failedBeforeEmbedding = timedRun();
+  failedBeforeEmbedding.send("stage_finished", 100, { stage: "retrieval", status: "error", duration_ms: 100 });
+  assert.deepEqual(failedBeforeEmbedding.clock.embeddingProcessing(failedBeforeEmbedding.current()), { status: "not_run" });
+});
+
+test("processing measurements stay with their run and the latest response event", () => {
+  const t = timedRun();
+  t.send("stage_started", 100, { stage: "embedding" });
+  t.send("embedding_response", 200, { openai_processing_ms: 42 });
+  const other = run("run-2");
+  other.events = [event(0, "stage_finished", { stage: "embedding", status: "completed", duration_ms: 900 }, "run-2")];
+  assert.deepEqual(t.clock.embeddingProcessing(other), { status: "unmeasured" });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "completed", durationMs: 42 });
+  t.send("embedding_response", 300, { openai_processing_ms: null });
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "unmeasured" });
+  assert.equal(JSON.parse(exportRuns(t.log.runs)).events[1].data.openai_processing_ms, 42);
 });
 
 function timedRun(maxBytes = 5 * 1024 * 1024) {
@@ -457,4 +550,104 @@ test("older decision and rewrite results without timing records show unmeasured"
   for (const stage of ["routing", "rewriting"]) {
     assert.equal(formatStageTiming(t.clock.stage(t.current(), stage)), "미측정");
   }
+});
+
+test("BM25 readiness is independent of a missing Dense embedding key and optional Jev key", () => {
+  const status = { ready: false, error: "embedding key missing", configured: { embedding: false, llm: true, decision: false },
+    settings: {}, modes: { dense: { ready: false, error: "embedding key missing" },
+      bm25: { ready: true, error: null }, hybrid: { ready: false, error: "embedding key missing" } } };
+  assert.equal(modeReadiness(status, "bm25").ready, true);
+  assert.equal(modeReadiness(status, "dense").ready, false);
+  assert.equal(modeReadiness(status, "hybrid").ready, false);
+  assert.equal(modeReadiness({ ...status, ready: true, error: null, modes: undefined }, "dense").ready, true);
+  assert.equal(modeReadiness({ ...status, ready: true, modes: undefined }, "bm25").ready, false);
+});
+
+test("retrieval mode is sent independently from the execution preset and retained in JSONL", async () => {
+  const original = globalThis.fetch, controller = new AbortController();
+  const input = { run_id: "run-1", kind: "question", question: "질문", preset: "conditional", retrieval_mode: "bm25" };
+  globalThis.fetch = async (_url, options) => {
+    assert.deepEqual(JSON.parse(options.body), input);
+    return response([JSON.stringify(event(0, "run_finished"))]);
+  };
+  try { await streamRun("s", input, () => {}, controller.signal); }
+  finally { globalThis.fetch = original; }
+  const record = { ...run(), retrieval_mode: "bm25" };
+  assert.equal(runRetrievalMode(JSON.parse(exportRuns([record]))), "bm25");
+  assert.equal(runRetrievalMode(run()), "dense");
+  record.events.push(event(0, "run_started", { settings: { retrieval_mode: "hybrid" } }));
+  assert.equal(runRetrievalMode(record), "hybrid");
+});
+
+test("hybrid comparisons preserve each branch rank, raw score and the separate RRF score", () => {
+  const record = { ...run(), retrieval_mode: "hybrid" };
+  const candidate = (chunk_id, score) => ({ chunk_id, title: chunk_id, text: "근거", score });
+  record.events = [
+    event(0, "retrieval_branch", { branch: "dense", candidates: [candidate("a", .9), candidate("b", .8)] }),
+    event(1, "retrieval_branch", { branch: "bm25", candidates: [candidate("b", 12), candidate("c", 7)] }),
+    event(2, "retrieval_fusion", { rank_base: 0, rrf_k: 2, candidates: [candidate("b", 5 / 6), candidate("a", .5), candidate("c", 1 / 3)] }),
+    event(3, "retrieval_candidates", { candidates: [candidate("b", 5 / 6), candidate("a", .5), candidate("c", 1 / 3)] }),
+    event(4, "retrieval", { evidence: [candidate("b", 5 / 6)] }),
+  ];
+  const rows = compareCandidates(record);
+  assert.deepEqual(rows.map(row => row.chunkId), ["b", "a", "c"]);
+  assert.deepEqual(rows[0].dense, { rank: 2, score: .8 });
+  assert.deepEqual(rows[0].bm25, { rank: 1, score: 12 });
+  assert.deepEqual(rows[0].rrf, { rank: 1, score: 5 / 6 });
+  assert.equal(rows[0].selected, true);
+  assert.equal(rows[1].bm25, undefined);
+  assert.equal(rows[2].dense, undefined);
+  assert.equal(compareCandidates(JSON.parse(exportRuns([record])))[0].bm25.score, 12);
+});
+
+test("legacy Dense candidates still display their scores and selected evidence", () => {
+  const record = run();
+  record.events = [event(0, "retrieval_candidates", { candidates: [{ chunk_id: "c", score: .76 }] }),
+    event(1, "retrieval", { evidence: [{ chunk_id: "c", score: .76, text: "선택된 근거" }] })];
+  const [row] = compareCandidates(record);
+  assert.deepEqual(row.dense, { rank: 1, score: .76 });
+  assert.equal(row.selected, true);
+  assert.equal(row.evidence.text, "선택된 근거");
+  assert.equal(row.bm25, undefined);
+  assert.equal(row.rrf, undefined);
+});
+
+test("inactive retrieval branches show skipped before any network request", () => {
+  for (const [mode, skipped, waiting] of [
+    ["dense", ["bm25_tokenization", "bm25_search", "fusion"], ["embedding", "dense_search"]],
+    ["bm25", ["embedding", "dense_search", "fusion"], ["bm25_tokenization", "bm25_search"]],
+    ["hybrid", [], ["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"]],
+  ]) {
+    const record = { ...run(), retrieval_mode: mode }, clock = new RunClock();
+    for (const stage of skipped) assert.deepEqual(clock.stage(record, stage), { status: "skipped" });
+    for (const stage of waiting) assert.deepEqual(clock.stage(record, stage), { status: "waiting" });
+  }
+});
+
+test("BM25 tokenization, empty query and hybrid fusion have independent timings", () => {
+  const t = timedRun();
+  t.current().retrieval_mode = "hybrid";
+  t.send("stage_started", 100, { stage: "retrieval" });
+  t.send("stage_started", 110, { stage: "bm25_tokenization" });
+  t.tick(200);
+  assert.equal(t.clock.stage(t.current(), "bm25_tokenization").durationMs, 200);
+  t.send("stage_finished", 310, { stage: "bm25_tokenization", status: "completed", duration_ms: 200 });
+  t.send("bm25_query", 311, { status: "empty", query: "" });
+  assert.deepEqual(t.clock.stage(t.current(), "bm25_search"), { status: "skipped" });
+  t.send("stage_started", 320, { stage: "fusion" });
+  t.send("stage_finished", 322, { stage: "fusion", status: "completed", duration_ms: 2 });
+  assert.equal(formatStageTiming(t.clock.stage(t.current(), "fusion"), "milliseconds"), "완료 · 2.0 ms");
+});
+
+test("BM25 and fusion terminal times survive cancellation export without branch events", () => {
+  const t = timedRun();
+  t.current().retrieval_mode = "hybrid";
+  t.send("run_cancelled", 400, { timings: {
+    bm25_tokenization: { status: "completed", started_ms: 100, duration_ms: 150 },
+    bm25_search: { status: "completed", started_ms: 251, duration_ms: 20 },
+    fusion: { status: "cancelled", started_ms: 390, duration_ms: 10 },
+  } });
+  const saved = JSON.parse(exportRuns(t.log.runs)), clock = new RunClock();
+  assert.deepEqual(clock.stage(saved, "bm25_search"), { status: "completed", durationMs: 20 });
+  assert.deepEqual(clock.stage(saved, "fusion"), { status: "cancelled", durationMs: 10 });
 });

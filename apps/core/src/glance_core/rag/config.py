@@ -53,25 +53,29 @@ class RagConfigurationError(ValueError):
 @dataclass(frozen=True)
 class RagSettings:
     """
-    외부 호출 없이 생성 가능한 설정. 기본값은 Dense 기준 실험입니다.
+    외부 호출 없이 생성 가능한 설정. 기본값은 조건부 검색·재작성과 Dense 검색입니다.
 
     후보 수는 검색/재정렬 예산이고 final_k는 LLM에 넘길 근거 수입니다.
-    min_decision_confidence는 프로젝트 평가로 조정할 시작값입니다. (정확도 X)
+    min_decision_confidence는 conditional 판단의 생략을 허용할 최소 confidence입니다.
+    검색·재작성에 각각 적용하며, 정답 확률이 아니므로 실험을 통해 조정합니다.
     """
 
-    retrieval_policy: RetrievalPolicy = RetrievalPolicy.ALWAYS
-    rewrite_mode: RewriteMode = RewriteMode.OFF
+    retrieval_policy: RetrievalPolicy = RetrievalPolicy.CONDITIONAL
+    rewrite_mode: RewriteMode = RewriteMode.CONDITIONAL
     retrieval_mode: RetrievalMode = RetrievalMode.DENSE
     rerank_enabled: bool = False
     dense_candidates: int = 20
     bm25_candidates: int = 20
+    bm25_field: str = "bm25_text"
+    bm25_k1: float = 1.2
+    bm25_b: float = 0.75
     rerank_candidates: int = 20
     final_k: int = 5
     rrf_k: int = 2  # Qdrant와 같이 0부터 시작하는 순위에 더한다.
     timeout_seconds: float = 30.0
     min_decision_confidence: float = 0.7
     qdrant_url: str = "http://localhost:6333"
-    qdrant_collection: str = "glance_text_v1"
+    qdrant_collection: str = "glance_text_hybrid_v1"
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     llm_model: str = "gpt-6-luna"
@@ -98,19 +102,31 @@ class RagSettings:
                 raise RagConfigurationError(f"{name}: 지원하지 않는 선택값") from error
         if not isinstance(self.rerank_enabled, bool):
             raise RagConfigurationError("rerank_enabled는 boolean이어야 합니다")
+        
         for name in ("dense_candidates", "bm25_candidates", "rerank_candidates", "final_k", "rrf_k", "embedding_dimensions"):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise RagConfigurationError(f"{name}는 양의 정수여야 합니다")
+            
         if not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
             raise RagConfigurationError("timeout_seconds는 유한한 양수여야 합니다")
+        
         if not math.isfinite(self.min_decision_confidence) or not 0 <= self.min_decision_confidence <= 1:
             raise RagConfigurationError("min_decision_confidence는 0~1이어야 합니다")
-        for name in ("qdrant_url", "qdrant_collection", "embedding_model", "llm_model", "rewrite_model", "decision_model"):
+        
+        for name, upper in (("bm25_k1", None), ("bm25_b", 1)):
+            value = getattr(self, name)
+            if (type(value) not in (int, float) or not math.isfinite(value)
+                    or value < 0 or (upper is not None and value > upper)):
+                raise RagConfigurationError(f"{name}는 유한한 0 이상의 값" + ("(1 이하)" if upper else "") + "이어야 합니다")
+        
+        for name in ("qdrant_url", "qdrant_collection", "embedding_model", "llm_model", "rewrite_model", "decision_model", "bm25_field"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 raise RagConfigurationError(f"{name}는 비어 있을 수 없습니다")
+        
         if self.rerank_enabled and not self.reranker_model.strip():
             raise RagConfigurationError("reranking 활성화에는 RAG_RERANKER_MODEL이 필요합니다")
+        
         active_limits = []
         if self.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID):
             active_limits.append(self.dense_candidates)
@@ -123,7 +139,9 @@ class RagSettings:
 
     @property
     def requires_decision(self) -> bool:
-        """조건부 정책이 하나라도 있을 때만 공통 Jev 판단 어댑터가 필요합니다."""
+        """
+        조건부 정책이 하나라도 있을 때만 공통 Jev 판단 어댑터가 필요합니다.
+        """
         return self.retrieval_policy == RetrievalPolicy.CONDITIONAL or self.rewrite_mode == RewriteMode.CONDITIONAL
 
     @classmethod
@@ -145,6 +163,7 @@ class RagSettings:
         string_fields = {
             "retrieval_policy": "RAG_RETRIEVAL_POLICY", "rewrite_mode": "RAG_REWRITE_MODE",
             "retrieval_mode": "RAG_RETRIEVAL_MODE",
+            "bm25_field": "RAG_BM25_FIELD",
             "qdrant_url": "RAG_QDRANT_URL", "qdrant_collection": "RAG_QDRANT_COLLECTION",
             "embedding_model": "RAG_EMBEDDING_MODEL", "llm_model": "RAG_LLM_MODEL",
             "rewrite_model": "RAG_REWRITE_MODEL", "decision_model": "RAG_DECISION_MODEL",
@@ -155,16 +174,19 @@ class RagSettings:
         for name, key in string_fields.items():
             if key in env:
                 values[name] = env[key].strip()
-        for name in ("dense_candidates", "bm25_candidates", "rerank_candidates", "final_k", "rrf_k", "embedding_dimensions", "timeout_seconds", "min_decision_confidence"):
+
+        for name in ("dense_candidates", "bm25_candidates", "rerank_candidates", "final_k", "rrf_k", "embedding_dimensions", "timeout_seconds", "min_decision_confidence", "bm25_k1", "bm25_b"):
             key = "RAG_" + name.upper()
             if key in env:
                 try:
-                    values[name] = (float if name in ("timeout_seconds", "min_decision_confidence") else int)(env[key])
+                    values[name] = (float if name in ("timeout_seconds", "min_decision_confidence", "bm25_k1", "bm25_b") else int)(env[key])
                 except ValueError as error:
                     raise RagConfigurationError(f"{key}: 숫자 형식 오류") from error
+                
         if "RAG_RERANK_ENABLED" in env:
             value = env["RAG_RERANK_ENABLED"].strip().lower()
             if value not in ("true", "false"):
                 raise RagConfigurationError("RAG_RERANK_ENABLED는 true 또는 false여야 합니다")
             values["rerank_enabled"] = value == "true"
+            
         return cls(**values)

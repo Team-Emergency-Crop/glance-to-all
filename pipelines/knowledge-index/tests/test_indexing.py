@@ -10,6 +10,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "rag-indexing.py"
@@ -37,13 +38,16 @@ class FakeStore:
             "payload_schema": deepcopy(self.schema),
         }
 
-    def create(self, name, contract):
+    def create(self, name, contract, *, bm25_contract=None, bm25_corpus=None):
         self.config = {
             "params": {
                 "vectors": {"size": contract["dimensions"], "distance": "Cosine"}
             },
             "metadata": {"glance_index": deepcopy(contract)},
         }
+        if bm25_contract is not None:
+            self.config["metadata"]["glance_bm25"] = deepcopy(bm25_contract)
+            self.config["metadata"][indexing.BM25_CORPUS_KEY] = deepcopy(bm25_corpus)
 
     def scroll_ids(self, name, offset):
         # 페이지마다 ID 하나만 반환하여 실제 pagination 처리도 검사합니다.
@@ -53,6 +57,15 @@ class FakeStore:
 
     def create_index(self, name, field):
         self.schema[field] = {"data_type": "keyword"}
+
+    def set_bm25_metadata(self, name, metadata):
+        self.config["metadata"] = deepcopy(metadata)
+
+    def create_bm25_index(self, name):
+        lexical = indexing.load_lexical()
+        params = deepcopy(lexical.BM25_INDEX_SCHEMA)
+        params["scoring"] = {"type": "bm25"}
+        self.schema[lexical.BM25_FIELD] = {"data_type": "text", "params": params}
 
     def upsert(self, name, points):
         self.calls += 1
@@ -167,8 +180,10 @@ class IndexingTests(unittest.TestCase):
         )
 
     def execute(self):
+        tokenizer = SimpleNamespace(tokenize=lambda text: [SimpleNamespace(form=word, tag="NNG") for word in text.split()])
+        processor = indexing.load_lexical().KiwiTextProcessor(tokenizer_factory=lambda: tokenizer)
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            return indexing.run(self.args, store=self.store)
+            return indexing.run(self.args, store=self.store, lexical_processor=processor)
 
     def report(self):
         return json.loads(self.args.report.read_text(encoding="utf-8"))
@@ -217,6 +232,114 @@ class IndexingTests(unittest.TestCase):
         self.assertEqual(self.execute(), 2)
         self.assertIsNone(self.store.config)
         self.assertEqual(self.store.calls, 0)
+
+    def test_bm25_enrichment_and_repeated_upsert_preserve_dense_data(self):
+        before = self.args.chunks.read_bytes(), self.args.embeddings.read_bytes()
+        dense_points, contract = self.prepare()
+        self.args.with_bm25 = True
+        self.assertEqual(self.execute(), 0)
+        self.assertEqual(self.store.config["metadata"]["glance_index"], contract)
+        self.assertEqual(self.store.config["metadata"]["glance_bm25"], indexing.load_lexical().get_bm25_contract())
+        self.assertEqual(self.store.config["metadata"][indexing.BM25_CORPUS_KEY]["status"], "ready")
+        self.assertTrue(indexing.load_lexical().bm25_index_matches(self.store.schema["bm25_text"]))
+        for dense in dense_points:
+            stored = self.store.points[dense["id"]]
+            for key, value in dense["payload"].items():
+                self.assertEqual(stored["payload"][key], value)
+            self.assertTrue(stored["payload"]["bm25_text"])
+        saved = deepcopy(self.store.points)
+        self.args.overwrite = True
+        self.assertEqual(self.execute(), 0)
+        self.assertEqual(self.store.points, saved)
+        self.assertEqual(before, (self.args.chunks.read_bytes(), self.args.embeddings.read_bytes()))
+
+    def test_dense_only_run_cannot_erase_bm25_payload(self):
+        self.args.with_bm25 = True
+        self.assertEqual(self.execute(), 0)
+        saved = deepcopy(self.store.points)
+        self.args.with_bm25 = False
+        self.args.overwrite = True
+        self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.store.points, saved)
+        self.assertIn("Dense-only", self.report()["errors"][0]["error"])
+
+    def test_bm25_contract_or_index_mismatch_fails_before_upsert(self):
+        self.args.with_bm25 = True
+        self.assertEqual(self.execute(), 0)
+        self.args.overwrite = True
+        calls = self.store.calls
+        saved = deepcopy(self.store.config)
+        self.store.config["metadata"]["glance_bm25"]["tokenizer"]["rules_version"] = "other"
+        self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.store.calls, calls)
+        self.store.config = saved
+        self.store.schema["bm25_text"]["params"]["scoring"] = False
+        self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.store.calls, calls)
+
+    def test_bm25_input_revision_mismatch_is_not_mixed(self):
+        self.args.with_bm25 = True
+        self.assertEqual(self.execute(), 0)
+        saved = deepcopy(self.store.points)
+        self.args.overwrite = True
+        self.store.config["metadata"][indexing.BM25_CORPUS_KEY]["chunks_sha256"] = "old-corpus"
+        self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.store.points, saved)
+        self.assertIn("fingerprint", self.report()["errors"][0]["error"])
+
+    def test_bm25_can_be_added_to_compatible_dense_collection(self):
+        self.assertEqual(self.execute(), 0)
+        original_ids = set(self.store.points)
+        self.args.with_bm25 = self.args.overwrite = True
+        self.assertEqual(self.execute(), 0)
+        self.assertEqual(set(self.store.points), original_ids)
+        self.assertIn("bm25_text", self.store.schema)
+        self.assertIn("glance_bm25", self.store.config["metadata"])
+
+    def test_bm25_partial_failure_resumes_without_duplicates(self):
+        self.args.with_bm25 = True
+        self.args.batch_size = 1
+        self.store.fail_at = 2
+        self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.store.config["metadata"][indexing.BM25_CORPUS_KEY]["status"], "building")
+        self.args.overwrite = True
+        self.store.fail_at = None
+        self.assertEqual(self.execute(), 0)
+        self.assertEqual(self.report()["verified_points"], len(self.chunks))
+        self.assertEqual(len(self.store.points), len(self.chunks))
+        self.assertEqual(self.store.config["metadata"][indexing.BM25_CORPUS_KEY]["status"], "ready")
+
+    def test_bm25_repeat_marks_collection_building_before_new_upserts(self):
+        self.args.with_bm25 = True
+        self.assertEqual(self.execute(), 0)
+        self.args.overwrite = True
+        self.store.fail_at = self.store.calls + 1
+        self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.store.config["metadata"][indexing.BM25_CORPUS_KEY]["status"], "building")
+
+    def test_bm25_legacy_fingerprint_without_status_can_resume(self):
+        self.args.with_bm25 = True
+        self.assertEqual(self.execute(), 0)
+        self.store.config["metadata"][indexing.BM25_CORPUS_KEY].pop("status")
+        self.args.overwrite = True
+        self.assertEqual(self.execute(), 0)
+        self.assertEqual(self.store.config["metadata"][indexing.BM25_CORPUS_KEY]["status"], "ready")
+
+    def test_bm25_wrong_final_count_never_publishes_ready(self):
+        self.args.with_bm25 = True
+        with patch.object(self.store, "count", return_value=1):
+            self.assertEqual(self.execute(), 2)
+        self.assertEqual(self.store.config["metadata"][indexing.BM25_CORPUS_KEY]["status"], "building")
+        self.assertEqual(self.report()["errors"][0]["phase"], "final_count")
+
+    def test_bm25_verification_detects_lost_lexical_fields(self):
+        self.args.with_bm25 = True
+        self.assertEqual(self.execute(), 0)
+        expected = list(deepcopy(self.store.points).values())
+        actual = deepcopy(expected)
+        actual[0]["payload"].pop("bm25_text")
+        with self.assertRaisesRegex(ValueError, "payload 불일치"):
+            indexing.verify_points(expected, actual, 3)
 
     def test_missing_duplicate_and_invalid_vectors_are_rejected(self):
         original = deepcopy(self.embeddings)

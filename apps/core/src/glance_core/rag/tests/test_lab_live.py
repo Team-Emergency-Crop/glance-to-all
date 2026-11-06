@@ -23,7 +23,11 @@ class LiveLabTest(unittest.IsolatedAsyncioTestCase):
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 status = (await client.get("/api/rag-lab/status")).json()
-                self.assertTrue(status["ready"], status["error"])
+                mode = os.environ.get("RAG_LAB_RETRIEVAL_MODE", "dense")
+                self.assertIn(mode, ("dense", "bm25", "hybrid"))
+                ready = status["modes"][mode]
+                self.assertTrue(ready["ready"], ready["error"])
+                preset = "conditional" if status["configured"]["decision"] else "baseline"
                 selected = SCENARIOS if os.environ.get("RAG_LAB_ALL_SCENARIOS") == "1" else SCENARIOS[:1]
                 for scenario in selected:
                     with self.subTest(scenario=scenario["scenario_id"]):
@@ -37,12 +41,14 @@ class LiveLabTest(unittest.IsolatedAsyncioTestCase):
                         try:
                             for kind, question in questions:
                                 response = await client.post(f"/api/rag-lab/sessions/{sid}/runs", json={
-                                    "run_id": str(uuid4()), "kind": kind, "question": question, "preset": "conditional"})
+                                    "run_id": str(uuid4()), "kind": kind, "question": question,
+                                    "preset": preset, "retrieval_mode": mode})
                                 self.assertEqual(response.status_code, 200)
                                 events = [json.loads(line) for line in response.text.splitlines()]
                                 self.assertEqual(events[-1]["type"], "run_finished", events[-1])
                                 self.assertEqual([e["seq"] for e in events], list(range(len(events))))
                                 start = events[0]["data"]
+                                self.assertEqual(start["settings"]["retrieval_mode"], mode)
                                 if previous_answer is None:
                                     self.assertEqual(start["history"], [])
                                 else:

@@ -1,7 +1,9 @@
 /** 서버 단계 시간과 화면의 진행 중 추정 시간을 분리합니다. 시계는 실행 ID별로 보관합니다. */
 import type { LabEvent, LabRun } from "./client";
+import { runRetrievalMode } from "./client.ts";
 
-export type StageName = "routing" | "rewriting" | "retrieval" | "embedding" | "dense_search" | "generation";
+export type StageName = "routing" | "rewriting" | "retrieval" | "embedding" | "dense_search"
+  | "bm25_tokenization" | "bm25_search" | "fusion" | "generation";
 export type StageTiming = {
   status: "waiting" | "running" | "completed" | "cancelled" | "error" | "skipped" | "unavailable" | "not_run" | "unmeasured";
   durationMs?: number;
@@ -65,6 +67,22 @@ export class RunClock {
     return clock ? clock.elapsedMs + (clock.stopped ? 0 : Math.max(0, this.now() - clock.receivedAt)) : 0;
   }
 
+  /** 응답 헤더의 서버 보고값입니다. 전체 Embedding 시간에서 빼거나 로컬 시계로 추정하지 않습니다. */
+  embeddingProcessing(run: LabRun): StageTiming {
+    const total = this.stage(run, "embedding");
+    if (runRetrievalMode(run) === "bm25") return { status: "skipped" };
+    if (["skipped", "unavailable", "not_run"].includes(total.status)) return { status: total.status };
+    const saved = record(record(terminal(run)?.data.timings).embedding);
+    const response = [...run.events].reverse().find(event => event.type === "embedding_response");
+    // 명시적인 null도 최종 측정 결과이므로 이전 이벤트의 숫자로 대체하지 않습니다.
+    const hasSaved = Object.hasOwn(saved, "openai_processing_ms");
+    const value = hasSaved ? saved.openai_processing_ms : response?.data.openai_processing_ms;
+    const durationMs = milliseconds(value);
+    if (durationMs !== undefined) return { status: "completed", durationMs };
+    if (hasSaved || response || !["waiting", "running"].includes(total.status)) return { status: "unmeasured" };
+    return { status: "waiting" };
+  }
+
   stage(run: LabRun, stage: StageName): StageTiming {
     const end = terminal(run);
     const policy = stage === "routing" ? run.events.find(event => event.type === "decision")
@@ -90,7 +108,14 @@ export class RunClock {
       if (retrieval?.data.status === "not_requested") return { status: "skipped" };
       if (retrieval?.data.status === "unavailable") return { status: "unavailable" };
     }
-    if (stage === "embedding" || stage === "dense_search") {
+    if (["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"].includes(stage)) {
+      const mode = runRetrievalMode(run);
+      if ((mode === "bm25" && (stage === "embedding" || stage === "dense_search"))
+        || (mode === "dense" && (stage === "bm25_tokenization" || stage === "bm25_search"))
+        || (stage === "fusion" && mode !== "hybrid")) return { status: "skipped" };
+      if (stage === "bm25_search" && run.events.some(event => event.type === "bm25_query" && event.data.status === "empty")) {
+        return { status: "skipped" };
+      }
       const parent = this.stage(run, "retrieval");
       if (parent.status === "skipped" || parent.status === "unavailable") return { status: parent.status };
       // 세부 계측 도입 전의 완료 기록에는 하위 단계 시간이 없습니다.

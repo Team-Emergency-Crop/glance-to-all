@@ -2,7 +2,7 @@
 설정에 따라 검색·RRF 결합·reranking을 수행하는 공급자 독립 검색기입니다.
 
 실제 Qdrant/BM25 SDK 호출은 주입한 Store가 담당합니다. 이 모듈은 선택한
-경로만 실행하며, 모든 경로의 작품 필터와 근거 계약을 동일하게 검사합니다.
+경로만 실행하며, 모든 경로의 검색 범위와 근거 계약을 동일하게 검사합니다.
 BM25 색인이 없을 때 Dense로 조용히 대체하지 않습니다.
 """
 
@@ -66,7 +66,7 @@ def _validated_results(
     어댑터 결과를 검증하고 같은 청크의 중복 순위를 한 건으로 정리합니다.
 
     필터 누출을 사후에 숨겨 버리면 검색기별 비교가 왜곡되므로 계약 오류로
-    처리합니다. 관련 background 문서는 record_ids 중 하나만 일치해도 유효합니다.
+    처리합니다. 전시실 검색에서는 같은 전시관·전시실에 연결된 근거만 허용합니다.
     """
     if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
         raise RagAdapterError("검색 어댑터는 Evidence 배열을 반환해야 합니다")
@@ -74,14 +74,13 @@ def _validated_results(
     if len(rows) > limit:
         raise RagAdapterError("검색 어댑터가 요청한 후보 수를 초과했습니다")
     
-    allowed = set(scope.record_ids)
     unique: dict[str, Evidence] = {}
 
     for row in rows:
         if not isinstance(row, Evidence):
             raise RagAdapterError("검색 결과에 Evidence가 아닌 값이 있습니다")
-        if not allowed.intersection(row.record_ids):
-            raise RagAdapterError("검색 결과가 요청한 작품 범위를 벗어났습니다")
+        if not scope.accepts(row):
+            raise RagAdapterError("검색 결과가 요청한 검색 범위를 벗어났습니다")
         previous = unique.get(row.chunk_id)
         if previous is not None and not _same_content(previous, row):
             raise RagAdapterError("같은 chunk_id의 검색 근거가 서로 다릅니다")
@@ -192,7 +191,9 @@ class ConfigurableRetriever:
                 self.dense_store.search(tuple(float(value) for value in vector), scope, self.settings.dense_candidates),
                 timeout=self.settings.timeout_seconds,
             )
-            return _validated_results(rows, scope, limit=self.settings.dense_candidates)
+            result = _validated_results(rows, scope, limit=self.settings.dense_candidates)
+        observe(self.observer, "retrieval_branch", branch="dense", query=query, candidates=evidence_data(result))
+        return result
 
     async def _bm25(self, query: str, scope: RetrievalScope) -> list[Evidence]:
         """
@@ -204,7 +205,9 @@ class ConfigurableRetriever:
             timeout=self.settings.timeout_seconds,
         )
 
-        return _validated_results(rows, scope, limit=self.settings.bm25_candidates)
+        result = _validated_results(rows, scope, limit=self.settings.bm25_candidates)
+        observe(self.observer, "retrieval_branch", branch="bm25", query=query, candidates=evidence_data(result))
+        return result
 
     async def _hybrid(self, query: str, scope: RetrievalScope) -> list[Evidence]:
         """
@@ -224,7 +227,11 @@ class ConfigurableRetriever:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
 
-        return reciprocal_rank_fusion(rankings, k=self.settings.rrf_k)
+        with observe_stage(self.observer, "fusion"):
+            result = reciprocal_rank_fusion(rankings, k=self.settings.rrf_k)
+        observe(self.observer, "retrieval_fusion", candidates=evidence_data(result),
+                rrf_k=self.settings.rrf_k, rank_base=0)
+        return result
 
     async def retrieve(self, query: str, scope: RetrievalScope) -> tuple[Evidence, ...]:
         """

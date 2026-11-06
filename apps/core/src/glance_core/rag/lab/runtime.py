@@ -15,15 +15,16 @@ import httpx
 from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
-from ..adapters import QdrantDenseStore
-from ..config import RagConfigurationError, RagSettings
+from ..adapters import QdrantBM25Store, QdrantDenseStore
+from ..config import RagConfigurationError, RagSettings, RetrievalMode
+from ..lexical import KiwiTextProcessor
 from ..prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
 from ..retriever import StaticArtworkResolver
 from ..runtime import build_rag_service
 from ..schemas import RagAdapterError, SourcesFound, TextDelta
 from ..service import RagService
 from ..trace import TraceObserver
-from .scenarios import BY_ID, INTRO_QUESTION
+from .scenarios import BY_ID, INTRO_QUESTION_TEMPLATE
 
 
 class LabError(Exception):
@@ -61,10 +62,16 @@ class LabRun:
     def event(self, kind: str, data: dict) -> dict:
         elapsed_ms = round((time.monotonic() - self.started) * 1000, 1)
         stage = data.get("stage")
-        if kind == "stage_started" and stage in ("routing", "rewriting", "retrieval", "embedding", "dense_search", "generation"):
+        if kind == "stage_started" and stage in ("routing", "rewriting", "retrieval", "embedding", "dense_search",
+                                                  "bm25_tokenization", "bm25_search", "fusion", "generation"):
             self.timings[stage] = {"status": "running", "started_ms": elapsed_ms}
         elif kind == "stage_finished" and stage in self.timings:
             self.timings[stage].update(status=data["status"], duration_ms=data["duration_ms"])
+        elif kind == "embedding_response" and "embedding" in self.timings:
+            # 서버 처리 시간은 전체 Embedding 구간에 포함되는 보고값이며 별도 실행 단계가 아닙니다.
+            # 취소로 이벤트 큐를 비워도 종료 snapshot과 JSONL에 이 값(null 포함)을 남깁니다.
+            self.timings["embedding"]["openai_processing_ms"] = data.get("openai_processing_ms")
+
         if kind in ("run_finished", "run_error", "run_cancelled"):
             # 취소는 대기 큐를 비울 수 있으므로 최종 단계 시간은 종료 이벤트에도 보존합니다.
             timings = {name: dict(timing) for name, timing in self.timings.items()}
@@ -73,8 +80,10 @@ class LabRun:
                     timing.update(status="cancelled" if kind == "run_cancelled" else "error",
                                   duration_ms=round(max(0, elapsed_ms - timing["started_ms"]), 1))
             data = {**data, "elapsed_ms": elapsed_ms, "timings": timings}
+
         value = {"run_id": self.run_id, "seq": self.seq, "type": kind, "elapsed_ms": elapsed_ms, "data": data}
         self.seq += 1
+        
         return value
 
 
@@ -99,12 +108,18 @@ class LabRuntime:
 
     def __init__(self, settings: RagSettings | None, *, client: httpx.AsyncClient | None = None,
                  error: str | None = None, limits: LabLimits | None = None,
-                 service_factory: Callable | None = None, store=None):
+                 service_factory: Callable | None = None, store=None, bm25_store=None, lexical_processor=None):
         self.settings, self.client, self.error = settings, client, error
         self.limits = limits or LabLimits()
         self.sessions: dict[str, LabSession] = {}
         self.store = store if store is not None else (
             QdrantDenseStore(settings, client) if settings is not None and client is not None else None
+        )
+        # 생성자는 모델을 로드하지 않습니다. 첫 BM25 질의부터 같은 Kiwi 인스턴스를 재사용합니다.
+        self.lexical_processor = lexical_processor if lexical_processor is not None else KiwiTextProcessor()
+        self.bm25_store = bm25_store if bm25_store is not None else (
+            QdrantBM25Store(settings, client, lexical_processor=self.lexical_processor)
+            if settings is not None and client is not None else None
         )
         self.service_factory = service_factory or self._make_service
         self._sweeper: asyncio.Task | None = None
@@ -201,27 +216,63 @@ class LabRuntime:
                 "llm_model": s.llm_model, "rewrite_model": s.rewrite_model,
                 "decision_model": s.decision_model, "collection": s.qdrant_collection,
                 "retrieval_policy": s.retrieval_policy.value, "rewrite_mode": s.rewrite_mode.value,
-                "retrieval_mode": "dense", "rerank_enabled": False,
-                "dense_candidates": s.dense_candidates, "final_k": min(s.final_k, s.dense_candidates),
+                "retrieval_mode": s.retrieval_mode.value, "rerank_enabled": False,
+                "dense_candidates": s.dense_candidates, "bm25_candidates": s.bm25_candidates,
+                "final_k": self._final_k(s, s.retrieval_mode), "rrf_k": s.rrf_k,
+                "bm25_field": s.bm25_field, "bm25_k1": s.bm25_k1, "bm25_b": s.bm25_b,
                 "min_decision_confidence": s.min_decision_confidence}
+
+    @staticmethod
+    def _final_k(settings: RagSettings, mode: RetrievalMode) -> int:
+        budget = settings.bm25_candidates if mode == RetrievalMode.BM25 else settings.dense_candidates
+        if mode == RetrievalMode.HYBRID:
+            budget = max(settings.dense_candidates, settings.bm25_candidates)
+        return min(settings.final_k, budget)
+
+    def _configuration_error(self, mode: RetrievalMode) -> str | None:
+        s = self.settings
+        if self.error or s is None:
+            return self.error or "RAG 실험실 설정이 없습니다."
+        if not s.llm_api_key:
+            return "답변 생성 API 키 설정이 필요합니다."
+        if mode != RetrievalMode.BM25 and not s.embedding_api_key:
+            return "Dense 검색에 필요한 임베딩 API 키 설정이 없습니다."
+        return None
+
+    async def _check_collections(self, mode: RetrievalMode) -> dict:
+        stores = {"dense": self.store} if mode == RetrievalMode.DENSE else {"bm25": self.bm25_store}
+        if mode == RetrievalMode.HYBRID:
+            stores = {"dense": self.store, "bm25": self.bm25_store}
+        results = {}
+        for branch, store in stores.items():
+            if store is None:
+                raise RagAdapterError(f"{branch} 검색 저장소 설정이 없습니다.")
+            results[branch] = await store.check_collection()
+        return results
 
     async def status(self) -> dict:
         s = self.settings
         configured = {"embedding": bool(s and s.embedding_api_key), "llm": bool(s and s.llm_api_key),
                       "decision": bool(s and s.decision_api_key)}
-        error, collection = self.error, None
-        if self.store is not None:
+        async def inspect(mode: RetrievalMode) -> tuple[dict, dict | None]:
             try:
+                if error := self._configuration_error(mode):
+                    return {"ready": False, "error": error}, None
                 async with asyncio.timeout(5):
-                    collection = await self.store.check_collection()
-            except (RagAdapterError, TimeoutError):
-                error = "Qdrant 연결·collection·모델/차원 설정을 확인하세요."
-        elif not error:
-            error = "RAG 실험실 설정이 없습니다."
-        if not error and not (configured["embedding"] and configured["llm"]):
-            error = "임베딩·생성 API 키 설정이 필요합니다."
-        return {"ready": error is None, "error": error, "configured": configured,
-                "settings": self.public_settings(), "collection": collection,
+                    result = await self._check_collections(mode)
+                return {"ready": True, "error": None}, result[mode.value]
+            except (RagAdapterError, RagConfigurationError, TimeoutError):
+                description = "Dense 모델·차원" if mode == RetrievalMode.DENSE else "BM25 색인·토큰화 계약"
+                return {"ready": False, "error": f"Qdrant 연결·collection·{description}을 확인하세요."}, None
+
+        # 한 검색 방식의 준비 실패가 다른 방식을 막지 않습니다. Hybrid는 둘 다 필요합니다.
+        dense, bm25 = await asyncio.gather(inspect(RetrievalMode.DENSE), inspect(RetrievalMode.BM25))
+        modes = {"dense": dense[0], "bm25": bm25[0]}
+        modes["hybrid"] = {"ready": dense[0]["ready"] and bm25[0]["ready"],
+                           "error": dense[0]["error"] or bm25[0]["error"]}
+        default = modes[s.retrieval_mode.value if s else "dense"]
+        return {**default, "modes": modes, "configured": configured,
+                "settings": self.public_settings(), "collection": dense[1],
                 "limits": asdict(self.limits)}
 
     async def documents(self, artwork_id: str) -> dict:
@@ -232,12 +283,14 @@ class LabRuntime:
         scope = StaticArtworkResolver({artwork_id: (artwork_id,)}).resolve(artwork_id)
         try:
             async with asyncio.timeout(15):
-                await self.store.check_collection()
+                # Payload 조회에는 임베딩 키나 특정 검색 색인 계약이 필요하지 않습니다.
+                # 존재하지 않는 collection의 scroll 오류는 아래에서 명시적으로 보고합니다.
                 return await self.store.list_documents(scope)
         except (RagAdapterError, TimeoutError) as error:
             raise LabError(503, "연결 자료를 읽지 못했습니다. Qdrant 연결과 collection을 확인하세요.") from error
 
-    def start_run(self, sid: str, *, run_id: str, kind: str, question: str, preset: str) -> LabRun:
+    def start_run(self, sid: str, *, run_id: str, kind: str, question: str, preset: str,
+                  retrieval_mode: str = "dense") -> LabRun:
         session = self.get_session(sid)
         if self._closed:
             raise LabError(503, "실험실이 종료 중입니다.")
@@ -247,18 +300,24 @@ class LabRuntime:
             raise LabError(429, "동시 실행 한도에 도달했습니다. 잠시 후 다시 시도하세요.")
         if kind not in ("intro", "question") or preset not in ("baseline", "conditional"):
             raise LabError(422, "실행 종류 또는 프리셋이 올바르지 않습니다.")
-        question = INTRO_QUESTION if kind == "intro" else question.strip()
+        try:
+            mode = RetrievalMode(retrieval_mode)
+        except ValueError as error:
+            raise LabError(422, "검색 방식은 dense, bm25, hybrid 중 하나여야 합니다.") from error
+        # 작품 ID 필터는 BM25 검색어를 보완하지 않으므로 첫 해설에는 제목을 넣습니다.
+        question = (INTRO_QUESTION_TEMPLATE.format(title=BY_ID[session.artwork_id]["title"])
+                    if kind == "intro" else question.strip())
         if not question or len(question) > self.limits.max_question_chars:
             raise LabError(422, "질문은 1~2000자여야 합니다.")
         s = self.settings
-        if s is None or not (s.embedding_api_key and s.llm_api_key):
-            raise LabError(503, self.error or "임베딩·생성 API 키 설정이 필요합니다.")
+        if error := self._configuration_error(mode):
+            raise LabError(503, error)
         conditional = kind == "question" and preset == "conditional"
         if conditional and not s.decision_api_key:
             raise LabError(503, "조건부 실행에는 Jev API 키 설정이 필요합니다.")
         settings = replace(s, retrieval_policy="conditional" if conditional else "always",
-                           rewrite_mode="conditional" if conditional else "off", retrieval_mode="dense",
-                           rerank_enabled=False, final_k=min(s.final_k, s.dense_candidates))
+                           rewrite_mode="conditional" if conditional else "off", retrieval_mode=mode,
+                           rerank_enabled=False, final_k=self._final_k(s, mode))
         run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size))
         session.active = run
         run.task = asyncio.create_task(self._produce(session, run, settings, kind, question))
@@ -267,7 +326,8 @@ class LabRuntime:
     def _make_service(self, settings: RagSettings, observer: TraceObserver) -> RagService:
         assert self.client is not None
         return build_rag_service(settings, client=self.client,
-                                 artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer)
+                                 artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer,
+                                 lexical_processor=self.lexical_processor)
 
     async def _produce(self, session: LabSession, run: LabRun, settings: RagSettings, kind: str, question: str) -> None:
         first_text_ms = None
@@ -292,9 +352,8 @@ class LabRuntime:
                                       "rewrite": hashlib.sha256(REWRITE_INSTRUCTIONS.encode()).hexdigest()}})
                 if kind == "question":
                     session.history.add_user(question)
-                if self.store is not None:
-                    collection = await self.store.check_collection()
-                    observer("collection", {"collection": settings.qdrant_collection, "info": collection})
+                collection = await self._check_collections(settings.retrieval_mode)
+                observer("collection", {"collection": settings.qdrant_collection, "info": collection})
                 service = self.service_factory(settings, observer)
                 async with aclosing(service.stream_answer(context, question)) as stream:
                     async for event in stream:

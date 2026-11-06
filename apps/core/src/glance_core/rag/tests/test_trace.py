@@ -49,17 +49,56 @@ class TraceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_low_confidence_records_raw_and_applied_decisions(self):
         events, _, rewrite, retriever, _ = await self.execute(
-            decision=Decision(needs_retrieval=False, needs_rewrite=True, confidence=0.1), conditional=True)
+            decision=Decision(needs_retrieval=False, needs_rewrite=True,
+                              retrieval_confidence=0.1, rewrite_confidence=0.95), conditional=True)
         decision = next(d for k, d in events if k == "decision")
         self.assertEqual(decision["status"], "fallback")
+        self.assertEqual(decision["reason"], "low_confidence")
         self.assertFalse(decision["raw_decision"]["needs_retrieval"])
+        self.assertEqual(decision["raw_decision"]["retrieval_confidence"], 0.1)
+        self.assertEqual(decision["raw_decision"]["rewrite_confidence"], 0.95)
+        self.assertNotIn("confidence", decision["raw_decision"])
         self.assertTrue(decision["needs_retrieval"])
-        self.assertFalse(decision["needs_rewrite"])
-        self.assertEqual(retriever.calls[0][0], "그건 뭔가요?")
-        self.assertEqual(rewrite.calls, [])
+        self.assertTrue(decision["needs_rewrite"])
+        self.assertEqual(decision["retrieval_reason"], "low_confidence")
+        self.assertEqual(decision["rewrite_reason"], "decision_required")
+        self.assertEqual(retriever.calls[0][0], "독립적인 검색 질문")
+        self.assertEqual(len(rewrite.calls), 1)
         routing = next(d for k, d in events if k == "stage_finished" and d["stage"] == "routing")
         self.assertEqual(routing["status"], "completed")
-        self.assertFalse(any(d.get("stage") == "rewriting" for _, d in events))
+        self.assertTrue(any(d.get("stage") == "rewriting" for _, d in events))
+
+    async def test_low_confidence_true_is_applied_without_fallback(self):
+        events, _, rewrite, retriever, _ = await self.execute(
+            decision=Decision(needs_retrieval=True, needs_rewrite=True,
+                              retrieval_confidence=0.1, rewrite_confidence=0.16), conditional=True)
+        decision = next(d for k, d in events if k == "decision")
+        self.assertEqual(decision["status"], "applied")
+        self.assertIsNone(decision["reason"])
+        self.assertEqual(decision["retrieval_reason"], "decision_required")
+        self.assertEqual(decision["rewrite_reason"], "decision_required")
+        self.assertTrue(decision["needs_retrieval"] and decision["needs_rewrite"])
+        self.assertEqual(len(rewrite.calls), 1)
+        self.assertEqual(retriever.calls[0][0], "독립적인 검색 질문")
+
+    async def test_confident_skip_is_independent_of_other_confidence(self):
+        cases = (
+            (Decision(needs_retrieval=False, needs_rewrite=True, retrieval_confidence=0.95, rewrite_confidence=0.1),
+             False, "confident_skip", "retrieval_not_requested"),
+            (Decision(needs_retrieval=True, needs_rewrite=False, retrieval_confidence=0.1, rewrite_confidence=0.95),
+             True, "decision_required", "confident_skip"),
+        )
+        for raw, search, retrieval_reason, rewrite_reason in cases:
+            with self.subTest(search=search):
+                events, _, rewrite, retriever, _ = await self.execute(decision=raw, conditional=True)
+                decision = next(d for k, d in events if k == "decision")
+                self.assertEqual(decision["status"], "applied")
+                self.assertEqual(decision["needs_retrieval"], search)
+                self.assertFalse(decision["needs_rewrite"])
+                self.assertEqual(decision["retrieval_reason"], retrieval_reason)
+                self.assertEqual(decision["rewrite_reason"], rewrite_reason)
+                self.assertEqual(len(retriever.calls), int(search))
+                self.assertFalse(rewrite.calls)
 
     async def test_skipped_retrieval_is_explicit(self):
         events, _, _, retriever, _ = await self.execute(decision=Decision(needs_retrieval=False), conditional=True)
@@ -76,6 +115,8 @@ class TraceTest(unittest.IsolatedAsyncioTestCase):
         decision = next(d for k, d in events if k == "decision")
         self.assertEqual(decision["status"], "skipped")
         self.assertIsNone(decision["raw_decision"])
+        self.assertEqual(decision["retrieval_reason"], "policy_always")
+        self.assertEqual(decision["rewrite_reason"], "policy_off")
         self.assertFalse(any(d.get("stage") in ("routing", "rewriting") for _, d in events))
 
     async def test_stage_boundaries_exclude_rewrite_and_include_answer_stream(self):
@@ -108,9 +149,14 @@ class TraceTest(unittest.IsolatedAsyncioTestCase):
                 routing = next(d for k, d in events if k == "stage_finished" and d["stage"] == "routing")
                 self.assertEqual(routing["status"], "error")
                 self.assertGreaterEqual(routing["duration_ms"], 0)
-                self.assertEqual(next(d for k, d in events if k == "decision")["status"], "fallback")
-                self.assertEqual(retriever.calls[0][0], "그건 뭔가요?")
-                self.assertEqual(rewrite.calls, [])
+                decision = next(d for k, d in events if k == "decision")
+                self.assertEqual(decision["status"], "fallback")
+                self.assertEqual(decision["reason"], f"decision_error:{type(error).__name__}")
+                self.assertEqual(decision["retrieval_reason"], "decision_error")
+                self.assertEqual(decision["rewrite_reason"], "decision_error")
+                self.assertTrue(decision["needs_retrieval"] and decision["needs_rewrite"])
+                self.assertEqual(retriever.calls[0][0], "독립적인 검색 질문")
+                self.assertEqual(len(rewrite.calls), 1)
                 model.decide.assert_awaited_once()
 
     async def test_empty_rewrite_keeps_completed_time_and_original_query(self):
@@ -125,7 +171,7 @@ class TraceTest(unittest.IsolatedAsyncioTestCase):
     async def test_rewrite_failure_does_not_start_retrieval_or_generation(self):
         events = []
         retriever = FakeRetriever()
-        service = RagService(RagSettings(rewrite_mode="always"),
+        service = RagService(RagSettings(retrieval_policy="always", rewrite_mode="always"),
             resolver=StaticArtworkResolver({"art-1": ["759_9256"]}), retriever=retriever,
             generator=PromptAnswerGenerator(FakeTextModel()),
             rewriter=SimpleNamespace(rewrite=AsyncMock(side_effect=RagAdapterError("재작성 실패"))),
@@ -188,7 +234,7 @@ class TraceTest(unittest.IsolatedAsyncioTestCase):
             if kind == "stage_finished" and data["stage"] == "generation":
                 closed_at_finish.append(bool(closed))
 
-        service = RagService(RagSettings(), resolver=StaticArtworkResolver({"art-1": ["759_9256"]}),
+        service = RagService(RagSettings(retrieval_policy="always", rewrite_mode="off"), resolver=StaticArtworkResolver({"art-1": ["759_9256"]}),
                              retriever=FakeRetriever(), generator=BlockingGenerator(), observer=observer)
 
         async def consume():
