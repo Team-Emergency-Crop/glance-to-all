@@ -85,7 +85,7 @@ test("turn latency starts at question submission, merges server stages and ends 
   t.mock.method(performance, "now", () => now);
   return scenario(({ core, ws, emit, receiver, items, timings }) => {
     const id = core.speechStart();
-    emit("turn_start", { turn_id: "t1", client_utterance_id: id });
+    emit("turn_start", { turn_id: "t1", client_utterance_id: id, artwork_id: "A001" });
     now = 100;
     core.speechEnd(segment());
     now = 300;
@@ -95,6 +95,7 @@ test("turn latency starts at question submission, merges server stages and ends 
     now = 750;
     receiver.observePlaybackEvent("started", items[0]);
     assert.equal(timings.at(-1).firstAudioMs, 600);
+    assert.equal(timings.at(-1).artworkId, "A001");
     assert.equal(timings.at(-1).firstPlaybackMs, 650);
     assert.equal(timings.at(-1).receiveToPlayMs, 50);
     assert.deepEqual(timings.at(-1).server, { stt_ms: 150, rag_first_text_ms: 200, tts_first_ms: 250 });
@@ -118,11 +119,13 @@ test("automatic and legacy server latency uses turn receipt and resets previous 
     emit("turn_end", { turn_id: "t1", total_chunks: 1 });
     receiver.observePlaybackEvent("ended", items[0]);
     assert.equal(timings.at(-1).trigger, "auto_commentary");
+    assert.equal(timings.at(-1).artworkId, null);
     assert.equal(timings.at(-1).firstPlaybackMs, 300);
     assert.deepEqual(timings.at(-1).server, {});
-    emit("turn_start", { turn_id: "t2" });
+    emit("turn_start", { turn_id: "t2", artwork_id: "A002" });
     emit("transcript", { turn_id: "t1", text: "stale", timings: { stt_ms: 999 } });
     assert.equal(timings.at(-1).turnId, "t2");
+    assert.equal(timings.at(-1).artworkId, "A002");
     assert.equal(timings.at(-1).firstPlaybackMs, undefined);
     assert.deepEqual(timings.at(-1).server, {});
   });

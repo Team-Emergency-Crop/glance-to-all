@@ -1,10 +1,12 @@
+import { encodeMonoWav } from "../vad/wav.ts";
+
 export interface PlaybackItem {
   id: string;
   label: string;
   audio: Blob;
 }
 
-export type PlaybackState = "idle" | "starting" | "playing" | "error";
+export type PlaybackState = "idle" | "starting" | "playing" | "blocked" | "error";
 export type PlaybackInfo = Pick<PlaybackItem, "id" | "label">;
 
 export interface PlaybackSnapshot {
@@ -35,6 +37,8 @@ const MAX_BYTES = 32 * 1024 * 1024;
 
 /** 완성된 음성을 하나씩 재생한다. 세션·턴 유효성은 호출부가 판단한다. */
 export class PlaybackQueue {
+  private player: HTMLAudioElement | null = null;
+  private preparationUrl: string | null = null;
   private pending: PlaybackItem[] = [];
   private active: ActivePlayback | null = null;
   private state: PlaybackState = "idle";
@@ -59,6 +63,17 @@ export class PlaybackQueue {
     };
   }
 
+  /** 관람 시작 클릭 안에서 호출한다. iOS의 재생 허용은 같은 media element에서 유지한다. */
+  prepare(): void {
+    if (this.disposed || this.active) return;
+    this.clearPreparation();
+    const player = this.player ??= new Audio();
+    this.preparationUrl = URL.createObjectURL(new Blob([encodeMonoWav(new ArrayBuffer(320), 16000)], { type: "audio/wav" }));
+    player.src = this.preparationUrl;
+    // 준비가 차단돼도 실제 응답은 보존하고 재생 버튼으로 다시 시도한다.
+    void player.play().catch(() => {});
+  }
+
   enqueue(items: readonly PlaybackItem[]): void {
     if (this.disposed) throw new Error("종료한 재생 큐에는 추가할 수 없습니다.");
     const held = [...this.pending, ...(this.active ? [this.active.item] : [])];
@@ -73,7 +88,7 @@ export class PlaybackQueue {
     }
     if (bytes > MAX_BYTES) throw new Error("대기·재생 중인 음성은 합계 32 MiB까지 담을 수 있습니다.");
     this.pending.push(...items.map((item) => ({ ...item })));
-    this.error = null;
+    if (this.state !== "blocked") this.error = null;
     if (this.state === "error") this.state = "idle";
     this.notify();
     this.advance();
@@ -85,6 +100,11 @@ export class PlaybackQueue {
     if (!this.enabled) this.completedCount = 0;
     this.enabled = true;
     this.advance();
+  }
+
+  /** 차단된 응답을 새 API 호출 없이 사용자 클릭에서 다시 재생한다. */
+  retry(): void {
+    if (!this.disposed && this.active && this.state === "blocked") this.requestPlay(this.active);
   }
 
   /** 현재 재생을 멈추고 대기 음성도 버린다. 이어서 재생할 항목은 남기지 않는다. */
@@ -132,6 +152,16 @@ export class PlaybackQueue {
     const active = this.active;
     this.active = null;
     if (active) this.release(active);
+    this.clearPreparation();
+  }
+
+  private clearPreparation(): void {
+    if (!this.preparationUrl) return;
+    this.player?.pause();
+    this.player?.removeAttribute("src");
+    this.player?.load();
+    URL.revokeObjectURL(this.preparationUrl);
+    this.preparationUrl = null;
   }
 
   private fail(active: ActivePlayback, message: string): void {
@@ -152,7 +182,8 @@ export class PlaybackQueue {
       this.notify();
       return;
     }
-    const player = new Audio();
+    this.clearPreparation();
+    const player = this.player ??= new Audio();
     const active: ActivePlayback = {
       item, player, url: URL.createObjectURL(item.audio),
       listeners: new AbortController(), generation: this.generation, started: false,
@@ -184,14 +215,25 @@ export class PlaybackQueue {
     }, options);
     player.preload = "auto";
     player.src = active.url;
+    this.requestPlay(active);
+  }
+
+  private requestPlay(active: ActivePlayback): void {
+    this.state = "starting";
+    this.error = null;
     this.notify();
     if (!this.isCurrent(active)) return;
     // play 결과가 늦게 도착해도 중단한 이전 세대의 상태는 반영하지 않는다.
-    void player.play().catch((error: unknown) => {
+    void active.player.play().catch((error: unknown) => {
+      if (!this.isCurrent(active)) return;
       const blocked = error instanceof DOMException && error.name === "NotAllowedError";
-      this.fail(active, blocked
-        ? "브라우저가 재생을 허용하지 않았습니다. 파일을 다시 선택하고 재생 버튼을 누르세요."
-        : `${item.label}을 재생하지 못했습니다. WAV 형식과 내용을 확인하고 다시 선택하세요.`);
+      if (blocked) {
+        this.state = "blocked";
+        this.error = "브라우저가 재생을 허용하지 않았습니다. 음성 재생 버튼을 누르세요. 받은 음성을 재사용하며 API를 다시 호출하지 않습니다.";
+        this.notify();
+      } else {
+        this.fail(active, `${active.item.label}을 재생하지 못했습니다. WAV 형식과 내용을 확인하고 다시 선택하세요.`);
+      }
     });
   }
 }

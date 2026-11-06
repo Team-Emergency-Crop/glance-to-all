@@ -22,7 +22,7 @@ async function scenario(run, options = {}) {
     src = "";
     request = Promise.withResolvers();
     constructor() { super(); players.push(this); }
-    play() { return this.request.promise; }
+    play() { this.request = Promise.withResolvers(); return this.request.promise; }
     pause() { this.paused = true; clock.time += clock.pauseCost; }
     load() {}
     removeAttribute(name) { if (name === "src") this.src = ""; }
@@ -69,11 +69,37 @@ test("output EOF waits for playback, and an empty queue before EOF is not comple
     players[0].finish();
     assert.equal(receiver.snapshot.state, "receiving");
     receiver.receive(phrase(1));
-    assert.equal(players.length, 2);
+    assert.equal(players.length, 1);
     assert.equal(receiver.finish(ref(), 2), true);
     assert.equal(receiver.snapshot.state, "draining");
-    players[1].start();
-    players[1].finish();
+    players[0].start();
+    players[0].finish();
+    assert.equal(receiver.snapshot.state, "completed");
+    assert.equal(receiver.snapshot.completedCount, 2);
+    assert.equal(receiver.snapshot.heldBytes, 0);
+  });
+});
+
+test("autoplay blocking keeps the receiving turn and timings until saved audio is retried", async () => {
+  await scenario(async ({ receiver, queue, players, clock }) => {
+    receiver.receive(phrase(0));
+    receiver.play();
+    players[0].request.reject(new DOMException("blocked", "NotAllowedError"));
+    await setImmediate();
+    assert.equal(queue.snapshot.state, "blocked");
+    receiver.receive(phrase(1));
+    receiver.finish(ref(), 2);
+    assert.equal(receiver.snapshot.state, "draining");
+    assert.equal(receiver.snapshot.receivedCount, 2);
+    assert.equal(receiver.snapshot.completedCount, 0);
+    assert.equal(receiver.snapshot.timings[0].startedAt, null);
+    clock.time = 1200;
+    queue.retry();
+    players[0].start();
+    assert.equal(receiver.snapshot.timings[0].startedAt, 1200);
+    players[0].finish();
+    players[0].start();
+    players[0].finish();
     assert.equal(receiver.snapshot.state, "completed");
     assert.equal(receiver.snapshot.completedCount, 2);
     assert.equal(receiver.snapshot.heldBytes, 0);
@@ -127,14 +153,14 @@ test("a late cancellation or WAV for an old turn cannot stop its replacement", a
     receiver.activate(next);
     receiver.receive(phrase(0, next));
     receiver.play();
-    players[1].start();
+    players[0].start();
     assert.equal(receiver.cancel(ref()), false);
     assert.deepEqual(receiver.receive(phrase(1)), { accepted: false, reason: "stale_turn" });
-    assert.equal(players[1].paused, false);
+    assert.equal(players[0].paused, false);
     assert.equal(queue.snapshot.state, "playing");
     assert.equal(receiver.snapshot.ref.turnId, "turn-2");
     receiver.finish(next, 1);
-    players[1].finish();
+    players[0].finish();
     assert.equal(receiver.snapshot.state, "completed");
   });
 });
@@ -156,7 +182,7 @@ test("context changes invalidate audio even before a new turn, including A to B 
     assert.equal(receiver.activate(ref()), false);
     assert.equal(receiver.cancel(ref()), false);
     assert.equal(receiver.receive(phrase(1)).reason, "stale_turn");
-    assert.equal(players.length, 2);
+    assert.equal(players.length, 1);
     assert.equal(receiver.snapshot.ref.artworkContextVersion, 3);
   });
 });
@@ -217,9 +243,9 @@ test("monotonic timings separate queue wait, play preparation and gaps", async (
     clock.time = 100;
     players[0].finish();
     clock.time = 125;
-    players[1].start();
+    players[0].start();
     clock.time = 200;
-    players[1].finish();
+    players[0].finish();
     const [first, second] = receiver.snapshot.timings;
     assert.equal(first.receivedToStartMs, 60);
     assert.equal(first.playRequestToStartMs, 30);
@@ -284,7 +310,7 @@ test("a playback failure closes the receiving turn and allows an explicit new tu
     receiver.activate(ref("turn-2"));
     receiver.receive(phrase(0, ref("turn-2")));
     receiver.play();
-    players[1].start();
+    players[0].start();
     assert.equal(receiver.snapshot.state, "receiving");
   });
 });
@@ -294,8 +320,8 @@ test("completed timing history is bounded without forgetting duplicate sequence 
     for (let index = 0; index < 60; index++) {
       receiver.receive(phrase(index));
       receiver.play();
-      players[index].start();
-      players[index].finish();
+      players[0].start();
+      players[0].finish();
     }
     assert.equal(receiver.snapshot.timings.length, RECEIVER_LIMITS.historySize);
     assert.equal(receiver.snapshot.timings[0].index, 10);
@@ -368,13 +394,13 @@ test("speech_start after Mock switches to B prevents the scheduled return to A",
         if (message === "mock-turn-2 · 구절 0 수신") switched.resolve();
       });
     await switched.promise;
-    players[1].start();
+    players[0].start();
     receiver.speechStart("utterance-at-B");
     await source;
     assert.equal(receiver.snapshot.state, "cancelled");
     assert.equal(receiver.snapshot.ref.turnId, "mock-turn-2");
     assert.equal(receiver.snapshot.ref.artworkContextVersion, 2);
-    assert.equal(players.length, 2);
+    assert.equal(players.length, 1);
     assert.equal(queue.snapshot.current, null);
     assert.deepEqual(queue.snapshot.pending, []);
     assert.equal(receiver.snapshot.lastDrop, "closed_turn");
