@@ -1,7 +1,7 @@
 # Web 테스트가 검증하는 동작
 
 2026-11-03 기준, `apps/web/tests`의 자동 테스트와 별도 브라우저 검증 범위를 정리한다.
-음성 관련 9개 파일에 122개, 프레임·센서 관련 3개 파일에 20개가 있으며 RAG 실험실 검사 16개를 포함한 전체 실행은 158개다.
+음성 관련 9개 파일에 122개, 프레임·센서 관련 4개 파일에 32개가 있으며 RAG 실험실 검사 16개를 포함한 전체 실행은 170개다.
 숫자는 실행 케이스 수이며 음성 검출 정확도나 코드 커버리지 비율을 뜻하지 않는다.
 반복문에서 생성하는 테스트도 실행 수에 포함한다.
 
@@ -29,7 +29,7 @@ node --test apps/web/tests/visit-session.test.mjs
 npm.cmd --prefix apps/web run build
 ```
 
-이번 자동 해설 수신·재생 완료 통지 변경은 Node.js 24.18.0으로 전체 테스트 158개와 빌드를 통과했다.
+이번 자동 해설 수신·재생 완료 통지 변경은 PR #60·#62가 포함된 main을 반영한 뒤 Node.js 24.18.0으로 전체 테스트 170개와 빌드를 통과했다.
 빌드는 VAD 자산 준비·TypeScript 검사·Vite 빌드이며, 마이크나 모델의 실제 인식 품질을 검사하지 않는다.
 
 ## 턴 응답 시간 계측
@@ -55,6 +55,7 @@ Core의 `test_voice_turn.py`·`test_ws_voice.py`는 가짜 공급자와 시계�
 | [frame-metrics.test.mjs](frame-metrics.test.mjs) | 6 | 프레임 지표와 중앙 ROI 계산 | 실제 카메라 대신 합성 픽셀 배열 |
 | [motion.test.mjs](motion.test.mjs) | 8 | 회전 크기·MotionGate·최근 구간 RMS 계산 | 실제 센서 대신 수치·시각 샘플 |
 | [still-capture.test.mjs](still-capture.test.mjs) | 6 | 정지 프레임 점수·노출·화각·ROI 변환 | 실제 카메라 대신 수치 입력 |
+| [frame-uploader.test.mjs](frame-uploader.test.mjs) | 12 | FrameUploader의 세션·프레임 업로드 수명 | fetch·HTTP 응답. 실제 카메라·Core 연결 없음 |
 
 ## 음성 입력·발화 검출
 

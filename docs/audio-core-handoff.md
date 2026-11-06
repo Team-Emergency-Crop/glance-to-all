@@ -67,11 +67,7 @@ JSON 헤더는 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_h
 현재 `chunk_seq`는 턴별 완성 WAV 번호 0, 1, 2, …이고 `turn_end.total_chunks`는 그 WAV 개수다.
 완성 Blob 한 개씩 `AudioReceiver.receive`에 넣고 재생을 요청한다. 중복은 무시하고 번호 누락·용량 초과는 턴을 취소한다.
 `turn_end`는 **서버 전송 종료**다. 개수를 대조한 뒤 마지막 `ended`까지 확인해야 Web에서 재생 완료다.
-<<<<<<< Updated upstream
-빈 전사는 오디오 없이 `total_chunks: 0`으로 끝난다. Web이 서버로 재생 완료를 알리는 `playback_end`는 [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)에 있다.
-=======
 빈 전사는 오디오 없이 `total_chunks: 0`으로 끝난다. 정상 완료는 아래 [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)의 `playback_end`로 알린다.
->>>>>>> Stashed changes
 
 Core는 아직 `artwork_context_version`을 보내지 않으므로 Web 내부 버전 0을 쓴다. 발화 없는 턴의 수신·재생은 Web에서 지원하지만 작품 문맥의 최신 여부는 검사하지 못한다.
 작품 인식과 실제 자동 해설을 통합할 때 Core의 문맥 버전과 작품 전환 이벤트를 연결해야 한다.
@@ -94,16 +90,7 @@ Web의 검사만으로 서버 WS의 수신 전 최대 메시지 크기를 보장
 ## 자동 해설 정책
 
 2026-11-02 정리하고 2026-11-03 재확인한 **합의된 동작 정책**이다.
-<<<<<<< Updated upstream
-자동 해설의 시작 조건·발화 ID 생략·재방문 규칙은 합의된 내용이다.
-
-Core는 [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)대로 작품별 자동 제공 기록과 턴 발급을 구현했고, Web의 무발화 턴 수용·`playback_end` 전송은 아직 연결되지 않았다.
-이 절은 위의 현재 송수신 계약과 검증 결과를 변경하지 않는다. 동작 정책 자체를 다시 미정으로 두지 않는다.
-
-Web은 무발화 턴 수용을 지원한다. Core의 실제 자동 해설 시작·작품별 제공 기록과 Web 재생 결과 통지는 아직 통합되지 않았다.
-=======
 자동 해설의 시작 조건·발화 ID 생략·재방문 규칙은 합의된 내용이다. Web은 무발화 턴 수용과 정상 완료의 `playback_end` 송신을 지원한다. Core의 자동 해설 시작·작품별 제공 기록은 PR #60에서 구현했으며 실제 통합 검증은 남아 있다.
->>>>>>> Stashed changes
 이 절은 위의 현재 송수신 계약과 검증 결과를 변경하지 않는다. 이벤트 이름·payload·취소 요청 형식은 Core와 Web이 구현에 맞춰 연결하며, 동작 정책 자체를 다시 미정으로 두지 않는다.
 
 Core는 세션 안에서 현재 작품·문맥 버전, 턴·취소 상태, 작품별 대화 이력과 자동 해설의 진행·제공 처리 여부를 관리한다.
@@ -148,18 +135,21 @@ RAG·TTS 생성 중이거나 전송·재생 대기 중인 이전 출력은 폐�
 
 ## 자동 해설 이벤트 계약
 
-<<<<<<< Updated upstream
-Core가 구현한 계약이다. 이벤트 봉투는 기존과 같고 `seq`를 공유한다. 이벤트 이름 정본은 Core `api/events.py`다.
+2026-11-03 [Core PR #60](https://github.com/Team-Emergency-Crop/glance-to-all/pull/60)의 `093e8f4`에서 문서와 `api/events.py`·수신 처리를 확인했다. 이 브랜치는 Web 변경을 반영하며, 배포 시 `playback_end`를 수용하는 Core 버전이 먼저 준비돼야 한다. 이전 Core는 이 이벤트를 거절한다.
+이벤트 봉투는 기존과 같고 `seq`를 공유한다. 이벤트 이름 정본은 Core `api/events.py`다.
 
-Core → Web
-
-| 이벤트 | payload | 보내는 때 |
+| 방향 | 이벤트 | 계약 |
 | --- | --- | --- |
-| `turn_start` | 기존 필드 + `trigger`, `artwork_id` | `trigger=auto_commentary`는 해설 대상 `artwork_id`(UNKNOWN 안내는 null), `trigger=user_speech`는 `client_utterance_id`와 현재 확정된 `artwork_id`(없으면 null)를 담는다. 자동해설 턴의 `client_utterance_id`는 null이다. |
-| `turn_cancel` | `reason`에 `artwork_changed` 추가 | 자동 해설 중 다른 작품이 확정돼 이전 턴을 취소할 때 |
+| Core → Web | `turn_start` | 기존 payload에 `trigger: auto_commentary \| user_speech`와 `artwork_id`(작품 미확정·미식별 안내는 `null`)를 추가한다. 자동 해설의 `client_utterance_id`는 `null`이다. Web은 기존 발화 ID 분기를 유지하며 추가 필드를 허용한다. |
+| Core → Web | `turn_cancel` | 작품 전환 취소 사유 `artwork_changed`를 허용한다. Web은 해당 턴의 출력을 중단한다. |
+| Web → Core | `playback_end` | flat JSON `{"type":"playback_end","turn_id":"..."}`. 추가 발화 ID·세션 ID·payload 봉투를 붙이지 않는다. |
 
-Web → Core: `{"type":"playback_end","turn_id":"..."}`. 그 턴의 마지막 WAV 재생이 끝나 현재 재생·대기가 모두 비었을 때 한 번 보낸다.
-Web은 `AudioReceiver`가 `completed`로 바뀌는 순간(`checkCompletion`)을 기준으로 삼는다. 취소·오류로 끝난 턴에는 보내지 않는다.
+`AudioReceiver.onChange`의 snapshot을 `core.observeReceiverState(snapshot)`에 전달한다. 현재 Core 세션·턴·문맥의 `completed`에서만 통지하고 수신 턴을 닫아 중복 전송을 막는다. 오디오 실험실은 이 연결을 적용했으며 통합 클라이언트도 같은 호출을 연결한다.
+`completed`는 `turn_end`의 구절 수 일치와 전체 정상 재생 종료를 모두 요구한다. WAV 재생이 먼저 끝났으면 `turn_end`까지 기다리며, 정상 0개 출력도 수신부의 완료 기준을 따른다.
+취소·오류·연결 종료·이전 턴의 늦은 종료는 통지하지 않는다. 송신 실패는 연결 오류로 처리하며 자동 재전송하지 않는다.
+
+Core는 현재 자동 해설 턴의 `playback_end`만 `auto_done`에 반영하며, 사용자 턴의 통지와 교체·취소된 턴의 늦은 통지는 무시한다. Web은 질문·자동 해설에 같은 정상 완료 경로를 사용한다.
+사용자 끼어들기는 기존 `speech_start`로 Core가 제공 처리하므로 `playback_end`로 대신 알리지 않는다. 명시적 중단·브라우저 재생 오류의 별도 통지 계약은 아직 없다.
 
 Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 
@@ -174,44 +164,14 @@ Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 - 확정·해제 기준은 환경 변수 `ARTWORK_CONFIRM_FRAMES`(기본 1)와 `ARTWORK_CLEAR_FRAMES`(기본 5)로 바꾼다. 세션을 만들 때 읽는다.
 
 사용자 턴이 서버에서 생성·전송 중이면 자동 해설을 시작하지 않고(작품은 `auto_done`에 넣지 않는다), 전송이 끝나 Web 재생만 남은 사용자 턴은 새 자동 해설 턴이 대체한다.
-=======
-2026-11-03 [Core PR #60](https://github.com/Team-Emergency-Crop/glance-to-all/pull/60)의 `093e8f4`에서 문서와 `api/events.py`·수신 처리를 확인했다. 이 브랜치는 Web 변경을 반영하며, 배포 시 `playback_end`를 수용하는 Core 버전이 먼저 준비돼야 한다. 이전 Core는 이 이벤트를 거절한다.
-
-| 방향 | 이벤트 | 계약 |
-| --- | --- | --- |
-| Core → Web | `turn_start` | 기존 payload에 `trigger: auto_commentary \| user_speech`와 `artwork_id`(작품 미확정·미식별 안내는 `null`)를 추가한다. 자동 해설의 `client_utterance_id`는 `null`이다. Web은 기존 발화 ID 분기를 유지하며 추가 필드를 허용한다. |
-| Core → Web | `turn_cancel` | 작품 전환 취소 사유 `artwork_changed`를 허용한다. Web은 해당 턴의 출력을 중단한다. |
-| Web → Core | `playback_end` | flat JSON `{"type":"playback_end","turn_id":"..."}`. 추가 발화 ID·세션 ID·payload 봉투를 붙이지 않는다. |
-
-`AudioReceiver.onChange`의 snapshot을 `core.observeReceiverState(snapshot)`에 전달한다. 현재 Core 세션·턴·문맥의 `completed`에서만 통지하고 수신 턴을 닫아 중복 전송을 막는다. 오디오 실험실은 이 연결을 적용했으며 통합 클라이언트도 같은 호출을 연결한다.
-`completed`는 `turn_end`의 구절 수 일치와 전체 정상 재생 종료를 모두 요구한다. WAV 재생이 먼저 끝났으면 `turn_end`까지 기다리며, 정상 0개 출력도 수신부의 완료 기준을 따른다.
-취소·오류·연결 종료·이전 턴의 늦은 종료는 통지하지 않는다. 송신 실패는 연결 오류로 처리하며 자동 재전송하지 않는다.
-
-Core는 현재 자동 해설 턴의 `playback_end`만 `auto_done`에 반영하며, 사용자 턴의 통지와 교체·취소된 턴의 늦은 통지는 무시한다. Web은 질문·자동 해설에 같은 정상 완료 경로를 사용한다.
-사용자 끼어들기는 기존 `speech_start`로 Core가 제공 처리하므로 `playback_end`로 대신 알리지 않는다. 명시적 중단·브라우저 재생 오류의 별도 통지 계약은 아직 없다.
->>>>>>> Stashed changes
 
 ### Audio 쪽에 남은 연결
 
-Web은 발화 id 없는 `turn_start`(`trigger=auto_commentary`)를 받아야 하고 `playback_end`를 보내야 한다.
-현재 `core-socket.ts`는 `turn_start.payload.client_utterance_id`를 필수로 검사하고, 현재 턴도 로컬 발화와 일치해야 수용한다.
-자동 해설은 이 검사를 발화 없이 통과할 수 있도록 바꾸고, Core가 전달한 세션·턴·작품 문맥으로 출력을 수용해야 한다. 질문 턴의 발화 ID 대조는 유지한다.
-`AudioReceiver.activate`와 기존 WAV 재생 큐는 이미 발화 ID 없이 턴 기준으로 사용할 수 있어 재사용한다.
-
-현재 응답 중단·재생 오류는 발화 ID를 넣은 `speech_misfire`로 요청하므로 자동 해설에도 사용할 턴 기반 중단 요청을 연결해야 한다.
-새 사용자 발화의 `speech_start`와 로컬 즉시 중단은 유지한다. 정상 재생 완료는 위의 `playback_end`로 알리며, 중단·오류 통지의 형식은 Core가 수용하는 방식에 맞춘다.
-작품별 제공 여부·재방문 판단·턴 발급은 Core에 두고, Audio는 재생 결과를 전달한다.
-
-## 담당 파트와 남은 연결
-
-| 파트 | 주고받을 것 |
-| --- | --- |
-| Core ↔ Web | [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)의 Web 쪽 수용(무발화 턴·`playback_end` 전송)과 작품 문맥 버전 연동을 맞춘다. Web의 상한 폐기는 기존 `speech_misfire`로 연결했다. |
 2026-11-03 구현 커밋 `0dcae67` (`feat/web-auto-guide-audio`)의 Core 전달 내용이다.
 Web은 발화 ID가 `null`이거나 생략된 `turn_start`를 수용하고 기존 `AudioReceiver`·WAV 재생 큐를 사용한다. 질문 턴의 발화 ID 대조는 유지한다.
 녹음·질문 응답 전송 대기 중에는 자동 해설로 질문을 덮어쓰지 않으며, 질문의 서버 전송 종료·취소·오류 후에는 다음 자동 해설을 수용한다.
 사용자 발화·취소·턴 오류에서 현재 수신 턴을 무효화해 늦은 WAV·종료·취소·오류를 무시한다. 자동 해설을 멈출 때 이전 질문의 발화 ID를 재사용하지 않는다.
-같은 브랜치의 후속 변경은 위 계약대로 정상 재생 완료 통지를 연결했다. 가짜 WS·재생 sink를 사용하는 Core 소켓 검사 30개를 포함한 Web 전체 테스트 158개와 TypeScript 검사·Vite 빌드를 통과했다. 실제 Core 자동 해설 송신·청취·작품 문맥 연결은 미검증이다.
+같은 브랜치의 후속 변경은 위 계약대로 정상 재생 완료 통지를 연결했다. PR #60·#62가 포함된 main을 반영한 뒤 가짜 WS·재생 sink를 사용하는 Core 소켓 검사 30개를 포함한 Web 전체 테스트 170개와 TypeScript 검사·Vite 빌드를 통과했다. 실제 Core 자동 해설 송신·청취·작품 문맥 연결은 미검증이다.
 
 Core 담당자가 연결할 내용:
 
@@ -223,12 +183,14 @@ Core 담당자가 연결할 내용:
 Audio 담당자의 후속 구현:
 
 - 통합 클라이언트의 수신 상태 콜백을 `core.observeReceiverState(snapshot)`에 연결한다. 마지막 정상 재생 완료 통지는 구현했고, 명시적 중단·브라우저 재생·수신 오류의 별도 통지는 계약에 맞춰 후속 연결한다. 오류를 `playback_end`로 통지하지 않는다.
+- 현재 `visit-lab.ts`는 카메라 업로드용 연결이며 재생 큐의 상태·이벤트 콜백과 수신부의 상태 콜백이 연결되지 않았다. 통합 담당자는 `PlaybackQueue.onChange` → `receiver.observePlaybackState`, `onEvent` → `receiver.observePlaybackEvent`, `AudioReceiver.onChange` → `core.observeReceiverState`를 연결해야 실제 재생 종료와 Core 통지가 이어진다. 마이크·VAD 통합은 별도 범위다.
 - 자동 해설의 명시적 중단·오류는 현재 로컬 중단만 수행하므로, 턴 기반 요청이 마련되면 Core 생성 중단까지 연결한다. 사용자 질의의 `speech_start`와 로컬 즉시 중단은 이미 구현돼 있다.
 - 실제 Core 자동 해설 수신·마지막 구절 재생 완료·끼어들기 후 질문 응답 전환을 함께 검증한다.
 
 PR #60의 Core 입력 이벤트는 기존 네 이벤트와 `playback_end`다. 재생 오류·명시적 중단을 알리는 별도 이벤트는 아직 없으며 `playback_end`를 대신 보내지 않는다.
 같은 작업의 PR이 열려 있다면 이 브랜치에서 이어서 구현하고, 먼저 병합됐다면 최신 `origin/main`의 후속 브랜치에서 연결한다.
 
+## 담당 파트와 남은 연결
 
 | 파트 | 주고받을 것 |
 | --- | --- |
