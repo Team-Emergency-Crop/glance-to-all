@@ -91,12 +91,14 @@ class Decision:
     검색 필요 여부와, 검색한다면 질의 보완이 필요한지의 독립 판단입니다.
 
     두 값은 원래 판단 결과를 보존합니다. 최종 옵션을 적용한 서비스가 검색을
-    생략할 때 재작성도 생략합니다. confidence는 정답 확률이 아닙니다.
+    생략할 때 재작성도 생략합니다. 각 confidence는 해당 판단의 생략 허용 여부에
+    독립적으로 사용하며, 정답 확률이 아닙니다.
     """
 
     needs_retrieval: bool = True
     needs_rewrite: bool = False
-    confidence: float = 1.0
+    retrieval_confidence: float = 1.0
+    rewrite_confidence: float = 1.0
 
     def __post_init__(self) -> None:
         """
@@ -107,8 +109,11 @@ class Decision:
         if not isinstance(self.needs_rewrite, bool):
             raise RagAdapterError("needs_rewrite는 boolean이어야 합니다")
 
-        if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)) or not math.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
-            raise RagAdapterError("decision confidence는 0~1이어야 합니다")
+        for name in ("retrieval_confidence", "rewrite_confidence"):
+            confidence = getattr(self, name)
+            if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                    or not 0 <= confidence <= 1):
+                raise RagAdapterError(f"decision {name}는 유한한 0~1이어야 합니다")
 
 
 @dataclass(frozen=True)

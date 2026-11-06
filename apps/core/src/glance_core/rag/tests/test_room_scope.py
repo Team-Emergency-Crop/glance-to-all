@@ -191,7 +191,7 @@ class RoomServiceTests(unittest.IsolatedAsyncioTestCase):
 
     def service(self, room_resolver, *, timeout=30):
         return RagService(
-            RagSettings(timeout_seconds=timeout),
+            RagSettings(retrieval_policy="always", rewrite_mode="off", timeout_seconds=timeout),
             resolver=StaticArtworkResolver({"core-artwork": ("record-current",)}),
             room_resolver=room_resolver, retriever=self.retriever, generator=self.generator,
         )

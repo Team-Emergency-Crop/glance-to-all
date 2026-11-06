@@ -473,7 +473,7 @@ class QdrantBM25Store(_QdrantStore):
 
 
 def _parse_decision(response: dict) -> Decision:
-    choices, confidences = {}, []
+    choices, confidences = {}, {}
     try:
         for name in ("needs_retrieval", "needs_rewrite"):
             answer = response["answers"][name]
@@ -488,10 +488,11 @@ def _parse_decision(response: dict) -> Decision:
             if not math.isclose(sum(probabilities.values()), 1, abs_tol=0.001):
                 raise ValueError
             choices[name] = answer["choice"] == "yes"
-            confidences.append(confidence)
+            confidences[name] = confidence
     except (KeyError, TypeError, ValueError):
         raise RagAdapterError("Jev: 두 Choice 판단·확률·confidence 응답 형식 오류") from None
-    return Decision(**choices, confidence=min(confidences))
+    return Decision(**choices, retrieval_confidence=confidences["needs_retrieval"],
+                    rewrite_confidence=confidences["needs_rewrite"])
 
 
 class JevDecisionModel:

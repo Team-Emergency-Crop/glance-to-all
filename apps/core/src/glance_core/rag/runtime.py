@@ -1,5 +1,5 @@
 """
-실제 RAG 조립과 Core 기준선 인스턴스의 생성·종료.
+실제 RAG 조립과 Core RAG 인스턴스의 생성·종료.
 
 Core는 open_rag()의 블록 안에서 서비스를 사용합니다. 실험실처럼 클라이언트
 수명을 이미 관리하는 호출자는 build_rag_service()로 같은 어댑터를 조립합니다.
@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 import httpx
 
 from .adapters import JevDecisionModel, OpenAIQueryEmbedder, OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
-from .config import RagConfigurationError, RagSettings, RetrievalMode, RetrievalPolicy, RewriteMode
+from .config import RagConfigurationError, RagSettings, RetrievalMode, RewriteMode
 from .llm import PromptAnswerGenerator, PromptQueryRewriter
 from .lexical import KiwiTextProcessor
 from .retriever import ConfigurableRetriever, StaticArtworkResolver
@@ -82,22 +82,17 @@ async def open_rag(
     settings: RagSettings | None = None,
 ) -> AsyncIterator[RagService]:
     """
-    Core 기준 정책의 서비스를 반환하고 블록 종료 시 소유한 HTTP 클라이언트를 닫습니다.
+    실험실과 같은 공통 workflow를 조립하고 블록 종료 시 소유한 HTTP 클라이언트를 닫습니다.
 
-    설정을 생략하면 RAG_* 환경변수를 읽습니다. always/off/재정렬 끔 정책에서
-    Dense·BM25·Hybrid를 선택합니다. 다른 정책은 덮어쓰지 않고 거절합니다. 시작 시 기존 collection만 조회하며,
-    모델 호출·색인 생성은 하지 않습니다. 초기화 실패와 취소도 그대로 전파합니다.
-    반환 스트림과 진행 중인 Core 턴은 이 블록을 나가기 전에 정리해야 합니다.
+    - 설정을 생략하면 RAG_* 환경변수를 읽습니다.
+    - Dense·BM25·Hybrid 검색 방식, always/conditional 검색 정책과 off/always/conditional 재작성을 조합합니다.
+    - 조건부 정책이 하나라도 있으면 Jev 판단과 RAG_DECISION_API_KEY가 필요합니다.
+    - 지원 여부와 필수 키 검사는 build_rag_service()에 공통으로 맡깁니다.
+    - 시작 시 기존 collection만 조회하며, 모델 호출·색인 생성은 하지 않습니다. 초기화 실패와 취소도 그대로 전파합니다.
+    - 반환 스트림과 진행 중인 Core 턴은 이 블록을 나가기 전에 정리해야 합니다.
     """
     if settings is None:
         settings = RagSettings.from_env()
-    if (settings.retrieval_policy != RetrievalPolicy.ALWAYS
-            or settings.rewrite_mode != RewriteMode.OFF
-            or settings.rerank_enabled):
-        raise RagConfigurationError(
-            "open_rag 기준선은 RAG_RETRIEVAL_POLICY=always, RAG_REWRITE_MODE=off, "
-            "RAG_RERANK_ENABLED=false입니다"
-        )
 
     async with httpx.AsyncClient(
         timeout=settings.timeout_seconds, follow_redirects=False,

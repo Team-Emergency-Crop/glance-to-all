@@ -53,14 +53,15 @@ class RagConfigurationError(ValueError):
 @dataclass(frozen=True)
 class RagSettings:
     """
-    외부 호출 없이 생성 가능한 설정. 기본값은 Dense 기준 실험입니다.
+    외부 호출 없이 생성 가능한 설정. 기본값은 조건부 검색·재작성과 Dense 검색입니다.
 
     후보 수는 검색/재정렬 예산이고 final_k는 LLM에 넘길 근거 수입니다.
-    min_decision_confidence는 프로젝트 평가로 조정할 시작값입니다. (정확도 X)
+    min_decision_confidence는 conditional 판단의 생략을 허용할 최소 confidence입니다.
+    검색·재작성에 각각 적용하며, 정답 확률이 아니므로 실험을 통해 조정합니다.
     """
 
-    retrieval_policy: RetrievalPolicy = RetrievalPolicy.ALWAYS
-    rewrite_mode: RewriteMode = RewriteMode.OFF
+    retrieval_policy: RetrievalPolicy = RetrievalPolicy.CONDITIONAL
+    rewrite_mode: RewriteMode = RewriteMode.CONDITIONAL
     retrieval_mode: RetrievalMode = RetrievalMode.DENSE
     rerank_enabled: bool = False
     dense_candidates: int = 20

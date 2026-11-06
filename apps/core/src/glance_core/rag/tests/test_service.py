@@ -35,9 +35,14 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         self.retriever = FakeRetriever()
         self.generator = FakeGenerator()
 
+    @staticmethod
+    def baseline_settings(**overrides):
+        """기준선 테스트는 앱 기본값과 독립적으로 검증할 정책을 명시합니다."""
+        return RagSettings(**{"retrieval_policy": "always", "rewrite_mode": "off", **overrides})
+
     def service(self, settings=None, **adapters):
         """필요한 어댑터만 교체할 수 있는 테스트 조립 함수."""
-        return RagService(settings or RagSettings(), resolver=adapters.pop("resolver", self.resolver),
+        return RagService(settings or self.baseline_settings(), resolver=adapters.pop("resolver", self.resolver),
                           retriever=adapters.pop("retriever", self.retriever),
                           generator=adapters.pop("generator", self.generator), **adapters)
 
@@ -61,7 +66,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_unknown_and_unmapped_artwork_use_llm_notice(self):
         """검색 불가 사유를 LLM에 전달하고 검색/재작성/출처 표시는 생략한다."""
         rewriter = FakeRewriter()
-        service = self.service(RagSettings(rewrite_mode="always"), rewriter=rewriter)
+        service = self.service(self.baseline_settings(rewrite_mode="always"), rewriter=rewriter)
         for artwork, reason in (("", "unconfirmed_artwork"), ("UNKNOWN", "unconfirmed_artwork"), ("missing", "unmapped_artwork")):
             with self.subTest(artwork=artwork):
                 events = await collect(service.stream_answer(make_context(artwork), "설명해 주세요"))
@@ -90,7 +95,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_jev_decision_controls_retrieval_without_keyword_rules(self):
         """같은 인사 문구라도 Jev 판단값을 따르며 코드가 의미를 재분류하지 않는다."""
         decider = FakeDecisionModel(Decision(needs_retrieval=False))
-        service = self.service(RagSettings(retrieval_policy="conditional"), decision_model=decider)
+        service = self.service(self.baseline_settings(retrieval_policy="conditional"), decision_model=decider)
         await collect(service.stream_answer(self.context, "안녕하세요!"))
         self.assertFalse(self.retriever.calls)
         self.assertEqual(self.generator.calls[0][1].status, RetrievalStatus.NOT_REQUESTED)
@@ -115,7 +120,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(policy=policy, rewrite_mode=rewrite_mode, needs_retrieval=needs_retrieval, needs_rewrite=needs_rewrite):
                 decider = FakeDecisionModel(Decision(needs_retrieval=needs_retrieval, needs_rewrite=needs_rewrite))
                 rewriter, retriever, generator = FakeRewriter(), FakeRetriever(), FakeGenerator()
-                settings = RagSettings(retrieval_policy=policy, rewrite_mode=rewrite_mode)
+                settings = self.baseline_settings(retrieval_policy=policy, rewrite_mode=rewrite_mode)
                 service = self.service(settings, decision_model=decider, rewriter=rewriter,
                                        retriever=retriever, generator=generator)
                 await collect(service.stream_answer(self.context, "질문"))
@@ -130,18 +135,88 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         """두 기능의 Jev 판단은 동일 입력에 한 번만 요청한다."""
         decider = FakeDecisionModel(Decision(needs_rewrite=True))
         rewriter = FakeRewriter()
-        service = self.service(RagSettings(retrieval_policy="conditional", rewrite_mode="conditional"),
+        service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="conditional"),
                                decision_model=decider, rewriter=rewriter)
         await collect(service.stream_answer(self.context, "어디에 쓰였나요?"))
         self.assertEqual(len(decider.calls), 1)
         self.assertEqual(self.retriever.calls[0][0], rewriter.text)
         self.assertEqual(self.generator.calls[0][0].question, "어디에 쓰였나요?")
 
+    async def test_conditional_skip_requires_each_decisions_own_confidence(self):
+        """두 판단을 합치지 않으며, 낮은 확신의 false만 실행으로 바꾼다."""
+        cases = (
+            ("low-confidence yes", True, True, 0.0, 0.0, True, True),
+            ("confident retrieval skip wins", False, False, 0.95, 0.1, False, False),
+            ("uncertain search, confident rewrite skip", False, False, 0.1, 0.95, True, False),
+            ("certain search, uncertain rewrite skip", True, False, 0.95, 0.1, True, True),
+            ("low search confidence cannot erase rewrite skip", True, False, 0.1, 0.95, True, False),
+            ("both skips uncertain", False, False, 0.1, 0.1, True, True),
+            ("retrieval at boundary", False, True, 0.7, 0.95, False, False),
+            ("retrieval below boundary", False, True, 0.699, 0.95, True, True),
+            ("rewrite at boundary", True, False, 0.95, 0.7, True, False),
+            ("rewrite below boundary", True, False, 0.95, 0.699, True, True),
+        )
+        for label, search, rewrite, search_confidence, rewrite_confidence, expected_search, expected_rewrite in cases:
+            with self.subTest(case=label):
+                decider = FakeDecisionModel(Decision(needs_retrieval=search, needs_rewrite=rewrite,
+                    retrieval_confidence=search_confidence, rewrite_confidence=rewrite_confidence))
+                rewriter, retriever, generator = FakeRewriter(), FakeRetriever(), FakeGenerator()
+                service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="conditional"),
+                    decision_model=decider, rewriter=rewriter, retriever=retriever, generator=generator)
+                await collect(service.stream_answer(self.context, "원래 질문"))
+                self.assertEqual(len(decider.calls), 1)
+                self.assertEqual(len(retriever.calls), int(expected_search))
+                self.assertEqual(len(rewriter.calls), int(expected_rewrite))
+                self.assertEqual(generator.calls[0][0].question, "원래 질문")
+                if expected_search:
+                    self.assertEqual(retriever.calls[0][0], rewriter.text if expected_rewrite else "원래 질문")
+                else:
+                    self.assertEqual(generator.calls[0][1].status, RetrievalStatus.NOT_REQUESTED)
+
+    async def test_skip_confidence_threshold_endpoints(self):
+        for threshold, confidence, expected in ((0, 0, False), (1, 1, False), (1, 0.999, True)):
+            with self.subTest(threshold=threshold, confidence=confidence):
+                decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=False,
+                    retrieval_confidence=confidence, rewrite_confidence=confidence))
+                rewriter, retriever = FakeRewriter(), FakeRetriever()
+                service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="conditional",
+                    min_decision_confidence=threshold), decision_model=decider, rewriter=rewriter, retriever=retriever)
+                await collect(service.stream_answer(self.context, "질문"))
+                self.assertEqual(len(retriever.calls), int(expected))
+                self.assertEqual(len(rewriter.calls), int(expected))
+
+    async def test_fixed_policy_overrides_low_confidence_choices(self):
+        cases = (("always", "off", True, False, 0),
+                 ("always", "always", True, True, 0),
+                 ("always", "conditional", True, True, 1),
+                 ("conditional", "off", True, False, 1),
+                 ("conditional", "always", True, True, 1))
+        for policy, rewrite_mode, search, rewrite, decisions in cases:
+            with self.subTest(policy=policy, rewrite_mode=rewrite_mode):
+                decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=False,
+                    retrieval_confidence=1.0 if policy == "always" else 0.1, rewrite_confidence=0.1))
+                rewriter, retriever = FakeRewriter(), FakeRetriever()
+                service = self.service(self.baseline_settings(retrieval_policy=policy, rewrite_mode=rewrite_mode),
+                    decision_model=decider, rewriter=rewriter, retriever=retriever)
+                await collect(service.stream_answer(self.context, "질문"))
+                self.assertEqual(len(decider.calls), decisions)
+                self.assertEqual(len(retriever.calls), int(search))
+                self.assertEqual(len(rewriter.calls), int(rewrite))
+
+    def test_decision_validates_confidences_independently(self):
+        for name in ("retrieval_confidence", "rewrite_confidence"):
+            for value in (True, "0.9", -0.1, 1.1, float("nan"), float("inf"), 10 ** 400):
+                with self.subTest(field=name, value=value), self.assertRaises(RagAdapterError):
+                    Decision(**{name: value})
+            for value in (0, 1):
+                with self.subTest(field=name, value=value):
+                    self.assertEqual(getattr(Decision(**{name: value}), name), value)
+
     async def test_conditional_rewrite_with_always_retrieval(self):
         """항상 검색 정책에서는 Jev의 검색 생략 판단을 무시하고 재작성 판단만 사용한다."""
         decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=True))
         rewriter = FakeRewriter()
-        service = self.service(RagSettings(rewrite_mode="conditional"),
+        service = self.service(self.baseline_settings(rewrite_mode="conditional"),
                                decision_model=decider, rewriter=rewriter)
         await collect(service.stream_answer(self.context, "질문"))
         self.assertEqual(len(rewriter.calls), 1)
@@ -152,14 +227,14 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         for mode, expected in (("off", 0), ("conditional", 0), ("always", 1)):
             with self.subTest(mode=mode):
                 rewriter = FakeRewriter()
-                await collect(self.service(RagSettings(rewrite_mode=mode), rewriter=rewriter,
+                await collect(self.service(self.baseline_settings(rewrite_mode=mode), rewriter=rewriter,
                                           decision_model=FakeDecisionModel()).stream_answer(self.context, "기와 용도"))
                 self.assertEqual(len(rewriter.calls), expected)
 
     async def test_always_only_rewrites_when_retrieval_is_needed(self):
         """검색을 생략하는 인사·요약은 ALWAYS여도 재작성하지 않는다."""
         rewriter = FakeRewriter()
-        service = self.service(RagSettings(retrieval_policy="conditional", rewrite_mode="always"),
+        service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="always"),
                                decision_model=FakeDecisionModel(Decision(needs_retrieval=False)), rewriter=rewriter)
         await collect(service.stream_answer(self.context, "안녕"))
         await collect(service.stream_answer(self.context, "요약해줘"))
@@ -173,7 +248,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(mode=mode):
                 decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=True))
                 rewriter = FakeRewriter()
-                service = self.service(RagSettings(retrieval_policy="conditional", rewrite_mode=mode),
+                service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode=mode),
                                        decision_model=decider, rewriter=rewriter)
                 events = await collect(service.stream_answer(self.context, "요약해줘"))
                 self.assertTrue(all(type(event) is rag_port.TextDelta for event in events))
@@ -191,7 +266,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
                 """검색하지 않는 응답에서 작품 매핑에 접근하면 테스트를 실패시킨다."""
                 raise AssertionError("검색 생략인데 resolver를 호출했습니다")
 
-        service = self.service(RagSettings(retrieval_policy="conditional"), resolver=UnusedResolver(),
+        service = self.service(self.baseline_settings(retrieval_policy="conditional"), resolver=UnusedResolver(),
                                decision_model=FakeDecisionModel(Decision(needs_retrieval=False)))
         await collect(service.stream_answer(make_context(""), "안녕"))
         self.assertEqual(self.generator.calls[0][1].status, RetrievalStatus.NOT_REQUESTED)
@@ -211,7 +286,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(question=question, status=status, reason=reason):
                 model = FakeTextModel(("모델이 생성한 ", "응답입니다."))
                 retriever = FakeRetriever(evidence)
-                service = self.service(RagSettings(retrieval_policy="conditional"), retriever=retriever,
+                service = self.service(self.baseline_settings(retrieval_policy="conditional"), retriever=retriever,
                                        generator=PromptAnswerGenerator(model),
                                        decision_model=FakeDecisionModel(Decision(needs_retrieval=status != RetrievalStatus.NOT_REQUESTED)))
                 events = service.stream_answer(make_context(artwork), question)
@@ -231,7 +306,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         """history가 있어도 새 사실을 묻는 후속 질문은 검색하고 필요한 경우만 보완한다."""
         self.context.recent_dialogue.add(role=common_pb2.DIALOGUE_ROLE_ASSISTANT, text="상감 기법 설명")
         rewriter = FakeRewriter()
-        service = self.service(RagSettings(retrieval_policy="conditional", rewrite_mode="conditional"),
+        service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="conditional"),
                                decision_model=FakeDecisionModel(Decision(needs_rewrite=True)), rewriter=rewriter)
         await collect(service.stream_answer(self.context, "그 기법은 어떻게 만드나요?"))
         self.assertEqual(len(rewriter.calls), 1)
@@ -240,14 +315,14 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_rewrite_keeps_original(self):
         """빈 재작성 문자열만 원질의로 대체하고 정상적으로 검색한다."""
-        await collect(self.service(RagSettings(rewrite_mode="always"), rewriter=FakeRewriter(" ")).stream_answer(self.context, "원질의"))
+        await collect(self.service(self.baseline_settings(rewrite_mode="always"), rewriter=FakeRewriter(" ")).stream_answer(self.context, "원질의"))
         self.assertEqual(self.retriever.calls[0][0], "원질의")
 
     async def test_rephrase_has_no_search_or_new_sources(self):
         """표현 변경도 공통 생성기에 전체 history를 넘기고 새 출처를 주장하지 않는다."""
         self.context.recent_dialogue.add(role=common_pb2.DIALOGUE_ROLE_USER, text="이전 질문")
         self.context.recent_dialogue.add(role=common_pb2.DIALOGUE_ROLE_ASSISTANT, text="이전 답변")
-        service = self.service(RagSettings(retrieval_policy="conditional"),
+        service = self.service(self.baseline_settings(retrieval_policy="conditional"),
                                decision_model=FakeDecisionModel(Decision(needs_retrieval=False)))
         events = await collect(service.stream_answer(self.context, "좀 더 짧게 말해줘"))
         self.assertFalse(self.retriever.calls)
@@ -259,7 +334,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rephrase_without_previous_answer_uses_common_generator(self):
         """history가 없다는 정보도 LLM에 전달해 고정 문구 없이 확인 질문을 만들게 한다."""
-        service = self.service(RagSettings(retrieval_policy="conditional"),
+        service = self.service(self.baseline_settings(retrieval_policy="conditional"),
                                decision_model=FakeDecisionModel(Decision(needs_retrieval=False)))
         await collect(service.stream_answer(self.context, "요약해줘"))
         self.assertEqual(len(self.generator.calls), 1)
@@ -267,15 +342,15 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.generator.calls[0][1].status, RetrievalStatus.NOT_REQUESTED)
         self.assertFalse(self.retriever.calls)
 
-    async def test_low_confidence_and_timeout_retrieve_original(self):
-        """불확실한 판단/시간 초과는 원질의 검색으로 돌아가며 ALWAYS 재작성도 생략한다."""
-        decider = FakeDecisionModel(Decision(needs_retrieval=False, confidence=0.1))
+    async def test_low_confidence_and_timeout_preserve_always_rewrite(self):
+        """불확실한 판단/시간 초과에서도 명시적으로 켠 재작성을 수행한다."""
+        decider = FakeDecisionModel(Decision(needs_retrieval=False, retrieval_confidence=0.1))
         rewriter = FakeRewriter()
-        await collect(self.service(RagSettings(retrieval_policy="conditional", rewrite_mode="always"),
+        await collect(self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="always"),
                                   decision_model=decider, rewriter=rewriter).stream_answer(self.context, "기와 용도"))
         self.assertEqual(len(self.retriever.calls), 1)
-        self.assertEqual(self.retriever.calls[0][0], "기와 용도")
-        self.assertFalse(rewriter.calls)
+        self.assertEqual(self.retriever.calls[0][0], rewriter.text)
+        self.assertEqual(len(rewriter.calls), 1)
 
         class SlowDecision:
             """시간 제한을 초과하는 판단자."""
@@ -284,24 +359,24 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.Event().wait()
 
         with self.assertLogs("glance_core.rag.service", level="WARNING"):
-            await collect(self.service(RagSettings(retrieval_policy="conditional", rewrite_mode="always", timeout_seconds=0.02),
+            await collect(self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="always", timeout_seconds=0.02),
                                       decision_model=SlowDecision(), rewriter=rewriter).stream_answer(self.context, "기와 용도"))
         self.assertEqual(len(self.retriever.calls), 2)
-        self.assertEqual(self.retriever.calls[-1][0], "기와 용도")
-        self.assertFalse(rewriter.calls)
+        self.assertEqual(self.retriever.calls[-1][0], rewriter.text)
+        self.assertEqual(len(rewriter.calls), 2)
 
     async def test_invalid_decision_result_retrieves_original(self):
         """잘못된 공급자 반환값을 남겨 두지 않고 원질의 검색으로 복구한다."""
         decider = FakeDecisionModel()
         decider.result = {"needs_retrieval": False}
         with self.assertLogs("glance_core.rag.service", level="WARNING"):
-            await collect(self.service(RagSettings(retrieval_policy="conditional"), decision_model=decider).stream_answer(self.context, "기와 용도"))
+            await collect(self.service(self.baseline_settings(retrieval_policy="conditional"), decision_model=decider).stream_answer(self.context, "기와 용도"))
         self.assertEqual(len(self.retriever.calls), 1)
         for invalid in ({"needs_retrieval": "false"}, {"needs_rewrite": 1}):
             with self.subTest(invalid=invalid), self.assertRaises(RagAdapterError):
                 Decision(**invalid)
 
-    async def test_decision_failures_override_rewrite_and_do_not_log_provider_text(self):
+    async def test_decision_failures_execute_enabled_work_and_do_not_log_provider_text(self):
         """판단 장애는 키워드 규칙 없이 검색으로 복구하고 예외의 민감한 본문을 숨긴다."""
         for policy, rewrite_mode in product(("always", "conditional"), ("off", "always", "conditional")):
             if policy == "always" and rewrite_mode != "conditional":
@@ -315,21 +390,21 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
                             raise error_type("sensitive-provider-text")
 
                     rewriter, retriever = FakeRewriter(), FakeRetriever()
-                    service = self.service(RagSettings(retrieval_policy=policy, rewrite_mode=rewrite_mode),
+                    service = self.service(self.baseline_settings(retrieval_policy=policy, rewrite_mode=rewrite_mode),
                                            decision_model=FailedDecision(), rewriter=rewriter, retriever=retriever)
                     with self.assertLogs("glance_core.rag.service", level="WARNING") as logs:
                         await collect(service.stream_answer(self.context, "안녕하세요"))
-                    self.assertEqual(retriever.calls[0][0], "안녕하세요")
+                    self.assertEqual(retriever.calls[0][0], "안녕하세요" if rewrite_mode == "off" else rewriter.text)
                     self.assertEqual(len(retriever.calls), 1)
-                    self.assertFalse(rewriter.calls)
+                    self.assertEqual(len(rewriter.calls), int(rewrite_mode != "off"))
                     self.assertNotIn("sensitive-provider-text", " ".join(logs.output))
-                    self.assertIn("retrieve_original", " ".join(logs.output))
+                    self.assertIn("RAG decision fallback", " ".join(logs.output))
 
     async def test_decision_fallback_keeps_artwork_guard(self):
         """낮은 confidence의 기본 검색 정책도 미확정/미매핑 작품에서 실제 검색을 하지 않는다."""
         rewriter = FakeRewriter()
-        decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=True, confidence=0.1))
-        service = self.service(RagSettings(retrieval_policy="conditional", rewrite_mode="always"),
+        decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=True, retrieval_confidence=0.1, rewrite_confidence=0.1))
+        service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="always"),
                                decision_model=decider, rewriter=rewriter)
         for artwork in ("", "UNKNOWN", "missing"):
             with self.subTest(artwork=artwork):
@@ -348,7 +423,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("implementation bug")
 
         with self.assertRaises(RuntimeError):
-            await collect(self.service(RagSettings(retrieval_policy="conditional"),
+            await collect(self.service(self.baseline_settings(retrieval_policy="conditional"),
                                       decision_model=BrokenDecision()).stream_answer(self.context, "질문"))
         self.assertFalse(self.retriever.calls)
         self.assertFalse(self.generator.calls)
@@ -394,7 +469,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
                         await blocked()
                         yield "unreachable"
                     generator.stream = stream
-                service = self.service(RagSettings(retrieval_policy="conditional", rewrite_mode="always"),
+                service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="always"),
                                        decision_model=decider, rewriter=rewriter, retriever=retriever, generator=generator)
                 task = asyncio.create_task(collect(service.stream_answer(self.context, "질문")))
                 await asyncio.wait_for(started.wait(), 1)
@@ -405,7 +480,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_slow_consumer_and_early_close(self):
         """TTS 소비 속도는 delta timeout과 독립적이며 소비 중단은 스트림을 닫는다."""
-        stream = self.service(RagSettings(timeout_seconds=0.01)).stream_answer(self.context, "질문")
+        stream = self.service(self.baseline_settings(timeout_seconds=0.01)).stream_answer(self.context, "질문")
         await anext(stream)  # 출처
         await anext(stream)  # 첫 delta
         await asyncio.sleep(0.03)
@@ -458,7 +533,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
                     closed.set()
 
         with self.assertRaises(TimeoutError):
-            await collect(self.service(RagSettings(timeout_seconds=0.02), generator=SlowGenerator()).stream_answer(self.context, "질문"))
+            await collect(self.service(self.baseline_settings(timeout_seconds=0.02), generator=SlowGenerator()).stream_answer(self.context, "질문"))
         self.assertTrue(closed.is_set())
 
     async def test_snapshot_and_parallel_turns_do_not_share_request_state(self):
@@ -508,9 +583,13 @@ class ConfigurationAndPromptTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("RAG_RETRIEVAL_POLICY", str(raised.exception))
                     self.assertNotIn("sensitive-old-value", str(raised.exception))
         defaults = RagSettings.from_env({})
-        self.assertEqual(defaults.retrieval_policy, "always")
-        self.assertEqual(defaults.rewrite_mode, "off")
-        self.assertFalse(defaults.requires_decision)
+        self.assertEqual(defaults.retrieval_policy, "conditional")
+        self.assertEqual(defaults.rewrite_mode, "conditional")
+        self.assertTrue(defaults.requires_decision)
+        explicit = RagSettings.from_env({"RAG_RETRIEVAL_POLICY": "always", "RAG_REWRITE_MODE": "off"})
+        self.assertEqual(explicit.retrieval_policy, "always")
+        self.assertEqual(explicit.rewrite_mode, "off")
+        self.assertFalse(explicit.requires_decision)
 
     async def test_generation_prompt_keeps_evidence_separate(self):
         """같은 생성기에 질문·전체 대화·검색 상태·근거를 분리해 전달한다."""

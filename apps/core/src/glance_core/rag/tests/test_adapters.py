@@ -28,6 +28,7 @@ ROOM_FILTER = {"must": [{"nested": {"key": "metadata.rooms", "filter": {"must": 
 
 def settings(**changes):
     return replace(RagSettings(
+        retrieval_policy="always", rewrite_mode="off",
         qdrant_collection="glance_text_v1",
         embedding_dimensions=2, embedding_api_key="secret-embedding",
         llm_api_key="secret-llm", decision_api_key="secret-decision",
@@ -69,9 +70,9 @@ def bm25_collection_info():
 def decision_response():
     return {"answers": {
         "needs_retrieval": {"type": "choice", "choice": "yes", "confidence": 0.9,
-                            "probabilities": {"yes": 0.9, "no": 0.1}},
+                            "probabilities": {"yes": 0.95, "no": 0.05}},
         "needs_rewrite": {"type": "choice", "choice": "no", "confidence": 0.8,
-                          "probabilities": {"yes": 0.2, "no": 0.8}},
+                          "probabilities": {"yes": 0.1, "no": 0.9}},
     }}
 
 
@@ -537,19 +538,37 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             decision = await JevDecisionModel(settings(), client).decide(request)
         self.assertTrue(decision.needs_retrieval)
         self.assertFalse(decision.needs_rewrite)
-        self.assertEqual(decision.confidence, 0.8)
+        self.assertEqual(decision.retrieval_confidence, 0.9)
+        self.assertEqual(decision.rewrite_confidence, 0.8)
         sent = json.loads(requests[0].content)
         self.assertEqual(set(sent["questions"]), {"needs_retrieval", "needs_rewrite"})
         self.assertEqual(sent["state"]["question"], request.question)
         self.assertNotIn("session_id", sent["state"])
 
-    async def test_jev_invalid_choice_probabilities_and_confidence_are_errors(self):
-        for key, value in (("choice", "maybe"), ("confidence", True), ("probabilities", {"yes": 0.9, "no": 0.9})):
+    async def test_jev_preserves_independent_confidences_including_zero(self):
+        for retrieval_confidence, rewrite_confidence in ((0.95, 0.16), (0.16, 0.95), (0.0, 1.0), (1.0, 0.0)):
             body = decision_response()
-            body["answers"]["needs_rewrite"][key] = value
+            for name, confidence in (("needs_retrieval", retrieval_confidence), ("needs_rewrite", rewrite_confidence)):
+                selected = body["answers"][name]["choice"]
+                top_probability = (1 + confidence) / 2
+                body["answers"][name].update(confidence=confidence, probabilities={
+                    selected: top_probability, "no" if selected == "yes" else "yes": 1 - top_probability})
             async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))) as client:
-                with self.subTest(key=key), self.assertRaises(RagAdapterError):
-                    await JevDecisionModel(settings(), client).decide(RagRequest.from_core(make_context(), "질문"))
+                with self.subTest(retrieval_confidence=retrieval_confidence, rewrite_confidence=rewrite_confidence):
+                    decision = await JevDecisionModel(settings(), client).decide(RagRequest.from_core(make_context(), "질문"))
+                    self.assertEqual(decision.retrieval_confidence, retrieval_confidence)
+                    self.assertEqual(decision.rewrite_confidence, rewrite_confidence)
+
+    async def test_jev_invalid_choice_probabilities_and_each_confidence_are_errors(self):
+        for name in ("needs_retrieval", "needs_rewrite"):
+            for key, value in (("choice", "maybe"), ("confidence", True), ("confidence", None),
+                               ("confidence", -0.1), ("confidence", 1.1),
+                               ("probabilities", {"yes": 0.9, "no": 0.9})):
+                body = decision_response()
+                body["answers"][name][key] = value
+                async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))) as client:
+                    with self.subTest(answer=name, key=key, value=value), self.assertRaises(RagAdapterError):
+                        await JevDecisionModel(settings(), client).decide(RagRequest.from_core(make_context(), "질문"))
 
     async def test_text_stream_parses_split_multiline_sse_and_completion(self):
         text = (': comment\r\ndata: {"type":"response.output_text.delta",\r\n'
