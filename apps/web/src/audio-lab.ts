@@ -53,7 +53,7 @@ let receiver: AudioReceiver | null = null;
 let mockController: AbortController | null = null;
 let mockClips: MockClip[] | null = null;
 const playbackLabels: Record<PlaybackState, string> = {
-  idle: "대기", starting: "재생 준비 중", playing: "재생 중", error: "재생 실패",
+  idle: "대기", starting: "재생 준비 중", playing: "재생 중", blocked: "음성 재생 버튼 대기", error: "재생 실패",
 };
 const playback = new PlaybackQueue({
   onChange(snapshot) {
@@ -62,7 +62,7 @@ const playback = new PlaybackQueue({
     element("playback-current").textContent = snapshot.current?.label ?? "없음";
     element("playback-pending").textContent = String(snapshot.pending.length);
     element("playback-completed").textContent = String(snapshot.completedCount);
-    playbackStart.disabled = !!snapshot.current || !snapshot.pending.length;
+    playbackStart.disabled = snapshot.state !== "blocked" && (!!snapshot.current || !snapshot.pending.length);
     playbackStop.disabled = !snapshot.current && !snapshot.pending.length;
     element<HTMLOListElement>("playback-list").replaceChildren(...snapshot.pending.map((item) => {
       const entry = document.createElement("li");
@@ -365,6 +365,7 @@ coreConnect.addEventListener("click", () => {
   resetCapture();
   element("core-transcript").textContent = "아직 질문하지 않았습니다.";
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  playback.prepare();
   visit?.start(`${protocol}//${location.host}/ws/session`);
 }, options);
 coreDisconnect.addEventListener("click", () => visit?.stop(), options);
@@ -408,7 +409,8 @@ playbackStart.addEventListener("click", () => {
   if (document.visibilityState !== "visible") return;
   fileVadLab.pause();
   previewPlayer.pause();
-  playback.play();
+  if (playback.snapshot.state === "blocked") playback.retry();
+  else playback.play();
 }, options);
 playbackStop.addEventListener("click", stopOutput, options);
 previewPlayer.addEventListener("play", () => {

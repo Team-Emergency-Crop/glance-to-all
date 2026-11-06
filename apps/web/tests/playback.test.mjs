@@ -25,7 +25,7 @@ async function scenario(run, change = () => {}) {
     pauseCalls = 0;
     request = deferred();
     constructor() { super(); players.push(this); }
-    play() { this.playCalls++; return this.request.promise; }
+    play() { this.playCalls++; this.request = deferred(); return this.request.promise; }
     pause() { this.paused = true; this.pauseCalls++; }
     load() {}
     removeAttribute(name) { if (name === "src") this.src = ""; }
@@ -78,19 +78,20 @@ test("files wait for play, then advance only after normal completion in FIFO ord
     assert.equal(players[0].playCalls, 1);
     assert.equal(queue.snapshot.state, "starting");
     for (let index = 0; index < 3; index++) {
-      const player = players[index];
+      const player = players[0];
       player.start();
       player.dispatchEvent(new Event("playing"));
       assert.equal(queue.snapshot.state, "playing");
       assert.equal(queue.snapshot.current.id, `00${index + 1}`);
       assert.equal(queue.snapshot.pending.length, 2 - index);
+      const oldUrl = player.src;
       player.finish();
-      assert.equal(player.src, "");
-      assert.equal(player.paused, true);
+      assert.ok(revoked.includes(oldUrl));
     }
     assert.equal(queue.snapshot.state, "idle");
     assert.equal(queue.snapshot.current, null);
     assert.equal(queue.snapshot.completedCount, 3);
+    assert.equal(players.length, 1);
     assert.deepEqual(events.map(({ type, id }) => `${type}:${id}`), [
       "started:001", "ended:001", "started:002", "ended:002", "started:003", "ended:003",
     ]);
@@ -125,13 +126,12 @@ test("a rejected old play request cannot clear a replacement queue", async () =>
   await scenario(async ({ queue, players, events, revoked }) => {
     queue.enqueue([clip("old"), clip("discard")]);
     queue.play();
+    const oldRequest = players[0].request;
     queue.stop();
     queue.enqueue([clip("new")]);
     queue.play();
-    players[1].start();
-    players[0].request.reject(new DOMException("old request aborted", "AbortError"));
-    players[0].dispatchEvent(new Event("error"));
-    players[0].finish();
+    players[0].start();
+    oldRequest.reject(new DOMException("old request aborted", "AbortError"));
     await setImmediate();
     assert.equal(queue.snapshot.current.id, "new");
     assert.equal(queue.snapshot.state, "playing");
@@ -155,21 +155,83 @@ test("a media error clears pending audio, releases the URL, and permits a fresh 
     queue.enqueue([clip("good")]);
     assert.equal(players.length, 1);
     queue.play();
-    players[1].start();
+    players[0].start();
     assert.equal(queue.snapshot.current.id, "good");
     assert.equal(queue.snapshot.state, "playing");
   });
 });
 
-test("autoplay rejection is surfaced and does not advance to the next file", async () => {
-  await scenario(async ({ queue, players }) => {
+test("autoplay rejection preserves audio until an explicit retry, including later arrivals", async () => {
+  await scenario(async ({ queue, players, events, created, revoked }) => {
     queue.enqueue([clip("001"), clip("002")]);
     queue.play();
     players[0].request.reject(new DOMException("blocked", "NotAllowedError"));
     await setImmediate();
-    assert.equal(queue.snapshot.state, "error");
+    assert.equal(queue.snapshot.state, "blocked");
     assert.match(queue.snapshot.error, /재생 버튼/);
     assert.equal(players.length, 1);
+    assert.equal(queue.snapshot.current.id, "001");
+    queue.enqueue([clip("003")]);
+    queue.play();
+    assert.equal(players[0].playCalls, 1);
+    assert.equal(queue.snapshot.state, "blocked");
+    assert.match(queue.snapshot.error, /재생 버튼/);
+    assert.deepEqual(queue.snapshot.pending.map(item => item.id), ["002", "003"]);
+    assert.deepEqual(events, []);
+    assert.deepEqual(revoked, []);
+    queue.retry();
+    assert.equal(players[0].playCalls, 2);
+    assert.equal(created.length, 1);
+    players[0].start();
+    assert.equal(queue.snapshot.state, "playing");
+    players[0].finish();
+    assert.equal(queue.snapshot.current.id, "002");
+  });
+});
+
+test("prepare plays a valid silent WAV immediately and reuses its player for delayed audio", async () => {
+  await scenario(async ({ queue, players, events, created, revoked }) => {
+    queue.prepare();
+    assert.equal(players[0].playCalls, 1);
+    const preparation = players[0].request;
+    assert.equal(queue.snapshot.state, "idle");
+    assert.deepEqual(events, []);
+    queue.enqueue([clip("response")]);
+    queue.play();
+    assert.equal(players.length, 1);
+    assert.equal(players[0].playCalls, 2);
+    assert.deepEqual(revoked, [created[0]]);
+    preparation.reject(new DOMException("source changed", "AbortError"));
+    players[0].start();
+    await setImmediate();
+    assert.equal(queue.snapshot.state, "playing");
+    assert.deepEqual(events, [{ type: "started", id: "response" }]);
+  });
+});
+
+test("stopping during preparation releases silence without emitting response events", async () => {
+  await scenario(async ({ queue, players, events, created, revoked }) => {
+    queue.prepare();
+    queue.stop();
+    players[0].request.reject(new DOMException("stopped", "AbortError"));
+    await setImmediate();
+    assert.equal(players[0].src, "");
+    assert.deepEqual(revoked, created);
+    assert.deepEqual(events, []);
+  });
+});
+
+test("stopping while blocked discards the saved response and disables retry", async () => {
+  await scenario(async ({ queue, players, revoked }) => {
+    queue.enqueue([clip("001"), clip("002")]);
+    queue.play();
+    players[0].request.reject(new DOMException("blocked", "NotAllowedError"));
+    await setImmediate();
+    queue.stop();
+    queue.retry();
+    assert.equal(players[0].playCalls, 1);
+    assert.equal(revoked.length, 1);
+    assert.equal(queue.snapshot.state, "idle");
     assert.deepEqual(queue.snapshot.pending, []);
   });
 });
@@ -182,16 +244,16 @@ test("audio appended during playback and after normal drain keeps its order", as
     queue.enqueue([clip("002")]);
     assert.equal(players.length, 1);
     players[0].finish();
-    players[1].start();
-    players[1].finish();
+    players[0].start();
+    players[0].finish();
     queue.enqueue([clip("003")]);
-    assert.equal(players.length, 3);
-    players[2].start();
-    players[2].finish();
+    assert.equal(players.length, 1);
+    players[0].start();
+    players[0].finish();
     assert.deepEqual(events.filter(({ type }) => type === "started").map(({ id }) => id), ["001", "002", "003"]);
     queue.stop();
     queue.enqueue([clip("after-stop")]);
-    assert.equal(players.length, 3);
+    assert.equal(players.length, 1);
     assert.equal(queue.snapshot.state, "idle");
   });
 });
