@@ -30,6 +30,7 @@ type BurstFrame = { canvas: HTMLCanvasElement; score: number };
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = element<HTMLVideoElement>("preview");
 const retryButton = element<HTMLButtonElement>("input-retry");
+const audioResumeButton = element<HTMLButtonElement>("audio-resume");
 const startButton = element<HTMLButtonElement>("start");
 const stopButton = element<HTMLButtonElement>("stop");
 const manualButton = element<HTMLButtonElement>("manual-send");
@@ -54,9 +55,14 @@ let receiver: AudioReceiver | null = null;
 const playback = new PlaybackQueue({
   onChange(snapshot) {
     receiver?.observePlaybackState(snapshot);
+    audioResumeButton.hidden = snapshot.state !== "blocked";
+    audioResumeButton.disabled = snapshot.state !== "blocked";
+    setText("audio-message", snapshot.error ?? (snapshot.state === "playing" ? "음성 재생 중" : ""));
   },
   onEvent(type, item) {
     receiver?.observePlaybackEvent(type, item);
+    const labels = { started: "시작", ended: "완료", stopped: "중단", error: "오류" };
+    log(`음성 재생 ${labels[type]}${item ? ` · ${item.label}` : ""}`);
   },
 });
 receiver = new AudioReceiver(playback, {
@@ -169,6 +175,7 @@ async function start() {
   let cameraRequest: Promise<MediaStream> | null = null;
   try {
     firstRecognized = false;
+    playback.prepare();
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     visit.start(`${protocol}//${location.host}/ws/session`); // 마이크 권한 요청이 여기서 동기적으로 시작됩니다.
     const permission = (globalThis as unknown as { DeviceMotionEvent?: MotionPermission }).DeviceMotionEvent?.requestPermission;
@@ -406,6 +413,9 @@ stopButton.onclick = () => void stopAll();
 manualButton.onclick = () => void manualSend();
 retryButton.onclick = () => {
   if (document.visibilityState === "visible") visit.retryInput();
+};
+audioResumeButton.onclick = () => {
+  if (document.visibilityState === "visible") playback.retry();
 };
 // 탭이 숨겨지면 관람·카메라·센서를 멈추고, 다시 보여도 자동으로 켜지 않습니다.
 document.addEventListener("visibilitychange", () => {
