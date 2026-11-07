@@ -44,6 +44,10 @@ services:
         required: false
     environment:
       VISION_ADDRESS: vision:50051
+      # 턴 기록 SQLite. 셸/루트 .env에서 TURN_RECORD_DB=를 빈 값으로 두면 기록하지 않는다.
+      TURN_RECORD_DB: ${TURN_RECORD_DB-/data/turns.db}
+    volumes:
+      - core-data:/data
     depends_on:
       vision:
         condition: service_healthy
@@ -85,5 +89,6 @@ services:
       - ./data/qdrant:/qdrant/storage
 
 volumes:
+  core-data:
   caddy_data:
   caddy_config:

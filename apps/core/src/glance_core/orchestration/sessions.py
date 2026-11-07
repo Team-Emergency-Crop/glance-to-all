@@ -31,6 +31,8 @@ class Session:
     unknown_notified: bool = False  # NO_ARTWORK를 보기 전까지 UNKNOWN 안내는 한 번만
     # WebSocket 연결이 붙인 자동해설 실행기. 연결이 없으면 None이다.
     auto: "AutoCommentary | None" = field(default=None, repr=False)
+    # 취소된 턴의 사유(turn_id → reason). 턴 기록이 종료 시 꺼내 간다.
+    cancel_reasons: dict[str, str] = field(default_factory=dict, repr=False)
 
     def next_event_seq(self) -> int:
         """서버 이벤트 seq. 세션 안에서 0부터 하나씩 늘린다."""
@@ -39,7 +41,7 @@ class Session:
 
     def start_turn(self, utterance_id: str | None = None) -> str:
         """이전 턴이 있으면 취소하고 새 turn_id를 발급한다. task는 set_turn_task로 연결한다."""
-        self.cancel_turn()
+        self.cancel_turn("replaced")
         self.turn_id = str(uuid4())
         self.utterance_id = utterance_id
         return self.turn_id
@@ -51,8 +53,10 @@ class Session:
         else:
             task.cancel()
 
-    def cancel_turn(self) -> None:
-        """진행 중인 턴 task를 취소하고 턴 상태를 비운다."""
+    def cancel_turn(self, reason: str = "unspecified") -> None:
+        """진행 중인 턴 task를 취소하고 턴 상태를 비운다. reason은 턴 기록에 남는다."""
+        if self.turn_active:
+            self.cancel_reasons[self.turn_id] = reason  # type: ignore[index]
         task, self.turn_task = self.turn_task, None
         self.turn_id = self.utterance_id = None
         # 턴 task가 스스로 재시도 턴을 시작할 때 자기 자신을 취소하지 않는다.

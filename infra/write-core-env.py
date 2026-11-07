@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 # Compose owns service addresses and listening ports.
-COMPOSE_SETTINGS = {"CORE_HOST", "CORE_PORT", "VISION_ADDRESS", "VISION_HOST", "VISION_PORT"}
+COMPOSE_SETTINGS = {"CORE_HOST", "CORE_PORT", "VISION_ADDRESS", "VISION_HOST", "VISION_PORT", "TURN_RECORD_DB"}
 
 
 def example_settings(app):
