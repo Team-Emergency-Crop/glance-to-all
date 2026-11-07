@@ -25,6 +25,7 @@ from glance_core.orchestration.voice_turn import (
     run_auto_turn,
     run_fixed_speech_turn,
 )
+from glance_core.orchestration.turn_record import TurnRecorder
 from glance_core.voice import GeminiVoice
 
 logger = logging.getLogger(__name__)
@@ -49,8 +50,10 @@ class AutoCommentary:
         send_binary: Callable[[bytes], Awaitable[None]],
         get_voice: Callable[[], GeminiVoice | None],
         get_rag: Callable[[], RagAnswerer | None],
+        get_recorder: Callable[[], TurnRecorder | None] = lambda: None,
     ) -> None:
         self.session = session
+        self._get_recorder = get_recorder
         self._send_event = send_event
         self._send_binary = send_binary
         self._get_voice = get_voice
@@ -143,7 +146,7 @@ class AutoCommentary:
         turn_id = session.auto_turn_id
         artwork_id = session.auto_turn_artwork_id
         session.auto_turn_id = session.auto_turn_artwork_id = None
-        session.cancel_turn()
+        session.cancel_turn("artwork_changed")
         if artwork_id is not None:
             session.auto_done.add(artwork_id)
         if turn_id is not None:
@@ -170,7 +173,7 @@ class AutoCommentary:
 
     def _begin(self, artwork_id: str | None) -> str:
         session = self.session
-        turn_id = session.start_turn()
+        turn_id = session.start_turn(trigger="auto_commentary" if artwork_id else "fixed_notice")
         session.auto_turn_id = turn_id
         session.auto_turn_artwork_id = artwork_id
         return turn_id
@@ -182,12 +185,14 @@ class AutoCommentary:
             return
         if artwork_id is None:
             await run_fixed_speech_turn(
-                session, turn_id, UNKNOWN_ARTWORK_MESSAGE, voice, self._send_event, self._send_binary
+                session, turn_id, UNKNOWN_ARTWORK_MESSAGE, voice, self._send_event, self._send_binary,
+                recorder=self._get_recorder(),
             )
             return
         while True:
             outcome = await run_auto_turn(
-                session, turn_id, voice, self._get_rag(), self._send_event, self._send_binary
+                session, turn_id, voice, self._get_rag(), self._send_event, self._send_binary,
+                recorder=self._get_recorder(),
             )
             if outcome is not TurnOutcome.ERROR:
                 return  # 완료는 playback_end를 받아야 기록한다.

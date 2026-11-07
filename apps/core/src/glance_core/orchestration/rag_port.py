@@ -46,15 +46,21 @@ class RagAnswerer(Protocol):
 
 
 async def text_deltas(
-    events: AsyncIterator[RagEvent], on_insufficient: Callable[[], str],
+    events: AsyncIterator[RagEvent],
+    on_insufficient: Callable[[], str],
+    on_sources: Callable[[list[str]], None] | None = None,
 ) -> AsyncIterator[str]:
     """RagEvent 스트림에서 TextDelta 문자열만 내보낸다(iter_speech 입력용).
 
     InsufficientEvidence가 오면 on_insufficient()의 안내 문장을 한 번 내보내고 끝낸다.
+    SourcesFound는 on_sources가 있을 때만 그 콜백에 넘기고, 음성 출력에는 쓰지 않는다.
     """
     async for event in events:
         if isinstance(event, TextDelta):
             yield event.text
+        elif isinstance(event, SourcesFound):
+            if on_sources is not None:
+                on_sources(list(event.sources))
         elif isinstance(event, InsufficientEvidence):
             yield on_insufficient()
             return

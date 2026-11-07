@@ -20,6 +20,7 @@ from glance_core.api.events import (
 from glance_core.orchestration.rag_port import RagAnswerer, text_deltas
 from glance_core.orchestration.sessions import Session
 from glance_core.orchestration.turn_context import build_turn_context
+from glance_core.orchestration.turn_record import TurnRecord, TurnRecorder
 from glance_core.voice import (
     AudioPayload,
     GeminiVoice,
@@ -50,6 +51,71 @@ class _Timings:
 
     def snapshot(self) -> dict[str, float]:
         return {**self.values, "server_elapsed_ms": self.elapsed()}
+
+
+@dataclass
+class _Trace:
+    """턴 기록용으로 턴 도중 모아 두는 값. 오디오는 담지 않는다."""
+
+    trigger: str
+    artwork_id: str | None
+    context_version: int
+    question: str | None = None
+    answer: list[str] = field(default_factory=list)
+    sources: list[str] = field(default_factory=list)
+    error_code: str | None = None
+
+    @classmethod
+    def start(cls, session: Session, trigger: str, question: str | None = None) -> "_Trace":
+        current = session.artwork.current
+        return cls(
+            trigger, current.artwork_id if current else None, session.artwork.context_version, question
+        )
+
+
+def _record_turn(
+    recorder: TurnRecorder | None,
+    session: Session,
+    turn_id: str,
+    outcome: "TurnOutcome | None",
+    trace: _Trace,
+    timings: _Timings,
+) -> None:
+    """턴 종료 시 한 줄을 남긴다. 실패해도 턴에는 영향을 주지 않으며 본문은 로그에 내지 않는다.
+
+    종료 처리권(close_turn)을 가져온 쪽만 기록하므로 같은 턴이 두 번 저장되지 않고,
+    기록기가 없어도 cancel_reasons 항목은 항상 정리된다.
+    """
+    closed = session.close_turn(turn_id)
+    if closed is None or recorder is None:
+        return
+    cancel_reason, error_code = closed
+    try:
+        if outcome is TurnOutcome.COMPLETED:
+            status, reason = "completed", None
+        elif outcome is TurnOutcome.ERROR:
+            status, reason = "error", trace.error_code
+        elif error_code:  # 입력 오류 등으로 끝난 턴은 원래 오류 코드를 보존한다.
+            status, reason = "error", error_code
+        else:  # CANCELLED이거나 CancelledError로 끝난 경우
+            status, reason = "cancelled", cancel_reason or "unspecified"
+        recorder.record(
+            TurnRecord(
+                session_id=session.session_id,
+                turn_id=turn_id,
+                trigger=trace.trigger,
+                status=status,
+                artwork_id=trace.artwork_id,
+                context_version=trace.context_version,
+                question=trace.question,
+                answer="".join(trace.answer).strip() or None,
+                reason=reason,
+                sources=trace.sources,
+                timings=timings.snapshot(),
+            )
+        )
+    except Exception as error:
+        logger.warning("turn record failed: turn_id=%s error=%s", turn_id, type(error).__name__)
 
 
 def pack_audio_frame(
@@ -87,10 +153,12 @@ async def _guarded_turn(
     send_event: Callable[[dict], Awaitable[None]],
     work: Callable[[Callable[[BaseModel], Awaitable[bool]]], Awaitable[bool]],
     timings: _Timings,
+    trace: _Trace,
+    recorder: TurnRecorder | None,
 ) -> TurnOutcome:
     """work(emit)을 실행하고 예외를 error 이벤트로 바꾼다. work는 turn_end를 보냈으면 True를 돌려준다.
 
-    emit은 현재 턴일 때만 보낸다. CancelledError는 그대로 전파한다.
+    emit은 현재 턴일 때만 보낸다. CancelledError는 그대로 전파하며, 어느 경우든 끝날 때 턴을 기록한다.
     """
 
     async def emit(payload: BaseModel) -> bool:
@@ -112,14 +180,23 @@ async def _guarded_turn(
         )
         return TurnOutcome.ERROR if sent else TurnOutcome.CANCELLED
 
+    outcome: TurnOutcome | None = None  # None으로 빠져나가면 CancelledError이다.
+    # await 전에 표시한다. 이 뒤의 종료 기록은 아래 finally가 맡고, 이전이면 Session이 직접 기록한다.
+    session.mark_turn_running(turn_id)
     try:
-        completed = await work(emit)
-        return TurnOutcome.COMPLETED if completed else TurnOutcome.CANCELLED
-    except VoiceError as error:
-        return await fail(error.code, str(error), error.retryable)
-    except Exception:
-        logger.exception("voice turn failed: turn_id=%s", turn_id)
-        return await fail("INTERNAL_ERROR", "음성 응답을 만드는 중 내부 오류가 발생했습니다.", False)
+        try:
+            completed = await work(emit)
+            outcome = TurnOutcome.COMPLETED if completed else TurnOutcome.CANCELLED
+        except VoiceError as error:
+            trace.error_code = error.code
+            outcome = await fail(error.code, str(error), error.retryable)
+        except Exception:
+            logger.exception("voice turn failed: turn_id=%s", turn_id)
+            trace.error_code = "INTERNAL_ERROR"
+            outcome = await fail("INTERNAL_ERROR", "음성 응답을 만드는 중 내부 오류가 발생했습니다.", False)
+        return outcome
+    finally:
+        _record_turn(recorder, session, turn_id, outcome, trace, timings)
 
 
 async def _deliver(
@@ -131,9 +208,10 @@ async def _deliver(
     emit: Callable[[BaseModel], Awaitable[bool]],
     phrase_settings: PhraseSettings | None,
     timings: _Timings,
+    trace: _Trace,
 ) -> str | None:
     """텍스트 조각을 구절별 TTS로 보내고 turn_end를 낸다. 끝까지 보냈으면 전체 텍스트, 아니면 None."""
-    answer: list[str] = []
+    answer = trace.answer  # 취소·오류로 끝나도 부분 답변이 기록되도록 공유한다.
 
     async def collected() -> AsyncIterator[str]:
         async with aclosing(deltas) as stream:
@@ -185,6 +263,7 @@ async def run_voice_turn(
     send_binary: Callable[[bytes], Awaitable[None]],
     *,
     phrase_settings: PhraseSettings | None = None,
+    recorder: TurnRecorder | None = None,
 ) -> TurnOutcome:
     """검증을 통과한 발화 하나를 처리한다. voice(공유 SDK 클라이언트)는 닫지 않는다.
 
@@ -195,6 +274,7 @@ async def run_voice_turn(
     """
 
     timings = _Timings()
+    trace = _Trace.start(session, "user_speech")
 
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
         started = monotonic()
@@ -203,13 +283,14 @@ async def run_voice_turn(
         finally:
             timings.values["stt_ms"] = timings.elapsed(started)
         text = transcript.text.strip()
+        trace.question = text
         if not await emit(TranscriptPayload(turn_id=turn_id, text=text, timings=timings.snapshot())):
             return False
         if not text:
             return await emit(TurnEndPayload(turn_id=turn_id, total_chunks=0, timings=timings.snapshot()))
-        return await _answer(session, turn_id, text, voice, rag, send_binary, emit, phrase_settings, timings)
+        return await _answer(session, turn_id, text, voice, rag, send_binary, emit, phrase_settings, timings, trace)
 
-    return await _guarded_turn(session, turn_id, send_event, work, timings)
+    return await _guarded_turn(session, turn_id, send_event, work, timings, trace, recorder)
 
 
 async def _answer(
@@ -222,6 +303,7 @@ async def _answer(
     emit: Callable[[BaseModel], Awaitable[bool]],
     phrase_settings: PhraseSettings | None,
     timings: _Timings,
+    trace: _Trace,
 ) -> bool:
     if rag is None:
         # RAG 시작에 실패한 상태. history를 건드리기 전에 기존 오류 경로(error 이벤트)로 끝낸다.
@@ -234,10 +316,18 @@ async def _answer(
         session.artwork.context_version,
         session.history,
     )
+    # RAG에 실제로 넘긴 작품 문맥을 기록한다.
+    current = session.artwork.current
+    trace.artwork_id = current.artwork_id if current else None
+    trace.context_version = session.artwork.context_version
     session.history.add_user(question)
     timings.rag_started = monotonic()
-    deltas = text_deltas(rag.stream_answer(context, question), lambda: INSUFFICIENT_EVIDENCE_MESSAGE)
-    answer = await _deliver(session, turn_id, deltas, voice, send_binary, emit, phrase_settings, timings)
+    deltas = text_deltas(
+        rag.stream_answer(context, question),
+        lambda: INSUFFICIENT_EVIDENCE_MESSAGE,
+        lambda sources: trace.sources.extend(sources),
+    )
+    answer = await _deliver(session, turn_id, deltas, voice, send_binary, emit, phrase_settings, timings, trace)
     if answer is None:
         return False
     session.history.add_assistant(answer)
@@ -253,17 +343,19 @@ async def run_auto_turn(
     send_binary: Callable[[bytes], Awaitable[None]],
     *,
     phrase_settings: PhraseSettings | None = None,
+    recorder: TurnRecorder | None = None,
 ) -> TurnOutcome:
     """사용자 발화 없이 고정 질문으로 현재 작품 해설을 만든다(STT·transcript 없음)."""
 
     timings = _Timings()
+    trace = _Trace.start(session, "auto_commentary", AUTO_COMMENTARY_QUESTION)
 
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
         return await _answer(
-            session, turn_id, AUTO_COMMENTARY_QUESTION, voice, rag, send_binary, emit, phrase_settings, timings
+            session, turn_id, AUTO_COMMENTARY_QUESTION, voice, rag, send_binary, emit, phrase_settings, timings, trace
         )
 
-    return await _guarded_turn(session, turn_id, send_event, work, timings)
+    return await _guarded_turn(session, turn_id, send_event, work, timings, trace, recorder)
 
 
 async def run_fixed_speech_turn(
@@ -275,16 +367,20 @@ async def run_fixed_speech_turn(
     send_binary: Callable[[bytes], Awaitable[None]],
     *,
     phrase_settings: PhraseSettings | None = None,
+    recorder: TurnRecorder | None = None,
 ) -> TurnOutcome:
     """RAG 없이 고정 문장을 TTS로 읽어 준다. 대화 기록에는 남기지 않는다."""
 
     timings = _Timings()
+    trace = _Trace.start(session, "fixed_notice")
 
     async def one_text() -> AsyncIterator[str]:
         yield text
 
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
-        spoken = await _deliver(session, turn_id, one_text(), voice, send_binary, emit, phrase_settings, timings)
+        spoken = await _deliver(
+            session, turn_id, one_text(), voice, send_binary, emit, phrase_settings, timings, trace
+        )
         return spoken is not None
 
-    return await _guarded_turn(session, turn_id, send_event, work, timings)
+    return await _guarded_turn(session, turn_id, send_event, work, timings, trace, recorder)

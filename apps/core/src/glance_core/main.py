@@ -30,6 +30,7 @@ from glance_core.clients.vision import VisionClient
 from glance_core.config import Settings
 from glance_core.orchestration.auto_commentary import AutoCommentary
 from glance_core.orchestration.sessions import SessionStore
+from glance_core.orchestration.turn_record import TurnRecorder
 from glance_core.orchestration.voice_turn import run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
 
@@ -85,6 +86,13 @@ async def lifespan(app: FastAPI):
     except Exception:
         voice = None
     app.state.voice = voice
+    # TURN_RECORD_DB가 비면 기록하지 않는다. 열지 못해도 Core는 기록 없이 뜬다.
+    try:
+        # SQLite 연결과 쓰기는 전용 스레드가 맡는다. 시작 때의 열기만 스레드에서 기다린다.
+        app.state.turn_recorder = await asyncio.to_thread(TurnRecorder.from_env)
+    except Exception as error:
+        logger.warning("턴 기록을 시작하지 못했습니다(%s). 기록 없이 기동합니다.", type(error).__name__)
+        app.state.turn_recorder = None
 
     # [RAG 실험실] 설정·DB 미준비는 실험실 상태에서 표시하며 Core 기동은 유지합니다.
     app.state.rag_lab = await LabRuntime.from_env()
@@ -98,9 +106,13 @@ async def lifespan(app: FastAPI):
         for session in app.state.sessions.active():
             if session.turn_task is not None:
                 turn_tasks.append(session.turn_task)
-            session.cancel_turn()
+            session.cancel_turn("shutdown")
         if turn_tasks:
             await asyncio.gather(*turn_tasks, return_exceptions=True)
+        # 기록 생산 task가 모두 끝난 뒤, 수락한 기록을 drain하고 writer를 멈춘 다음 DB를 닫는다.
+        recorder, app.state.turn_recorder = app.state.turn_recorder, None
+        if recorder is not None:
+            await recorder.aclose()
         app.state.rag = None
         await rag_stack.aclose()
 
@@ -205,6 +217,7 @@ async def session_socket(websocket: WebSocket):
     await websocket.accept()
     store = websocket.app.state.sessions
     session = store.create()
+    session.get_recorder = lambda: getattr(websocket.app.state, "turn_recorder", None)
     utterance_open = False
     utterance_id: str | None = None
     pcm: bytes | None = None
@@ -222,10 +235,10 @@ async def session_socket(websocket: WebSocket):
     async def emit(payload: BaseModel) -> None:
         await send_json(build_server_event(session.session_id, session.next_event_seq(), payload))
 
-    async def cancel_current_turn(reason: str) -> None:
+    async def cancel_current_turn(reason: str, error_code: str | None = None) -> None:
         # 진행 중인 턴이 있을 때만 turn_cancel을 보낸다. 끝난 턴의 잔여 상태는 조용히 비운다.
         interrupted = session.turn_id if session.turn_active else None
-        session.cancel_turn()
+        session.cancel_turn(reason, error_code=error_code)
         if interrupted is not None:
             await emit(TurnCancelPayload(turn_id=interrupted, reason=reason))
 
@@ -241,7 +254,8 @@ async def session_socket(websocket: WebSocket):
             )
         )
         utterance_open, utterance_id, pcm = False, None, None
-        await cancel_current_turn("input_error")
+        # 클라이언트에는 기존 reason(input_error)을 보내고, 기록에는 원래 오류 코드를 남긴다.
+        await cancel_current_turn("input_error", error_code=code)
 
     def consume_turn_result(task: asyncio.Task) -> None:
         # 연결이 끊긴 뒤 송신 실패 등으로 끝난 턴의 예외를 "never retrieved" 경고 없이 버린다.
@@ -254,6 +268,7 @@ async def session_socket(websocket: WebSocket):
         send_binary=send_bytes,
         get_voice=lambda: getattr(websocket.app.state, "voice", None),
         get_rag=lambda: websocket.app.state.rag,
+        get_recorder=lambda: getattr(websocket.app.state, "turn_recorder", None),
     )
 
     try:
@@ -345,7 +360,8 @@ async def session_socket(websocket: WebSocket):
                         turn_id = session.turn_id
                         task = asyncio.create_task(
                             run_voice_turn(
-                                session, turn_id, received, voice, websocket.app.state.rag, send_json, send_bytes
+                                session, turn_id, received, voice, websocket.app.state.rag, send_json, send_bytes,
+                                recorder=getattr(websocket.app.state, "turn_recorder", None),
                             )
                         )
                         task.add_done_callback(consume_turn_result)
@@ -356,7 +372,7 @@ async def session_socket(websocket: WebSocket):
     finally:
         turn_task = session.turn_task
         session.auto = None
-        session.cancel_turn()
+        session.cancel_turn("disconnect")
         if turn_task is not None:
             await asyncio.gather(turn_task, return_exceptions=True)
         store.remove(session.session_id)
