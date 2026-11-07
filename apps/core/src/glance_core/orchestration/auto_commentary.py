@@ -173,7 +173,7 @@ class AutoCommentary:
 
     def _begin(self, artwork_id: str | None) -> str:
         session = self.session
-        turn_id = session.start_turn()
+        turn_id = session.start_turn(trigger="auto_commentary" if artwork_id else "fixed_notice")
         session.auto_turn_id = turn_id
         session.auto_turn_artwork_id = artwork_id
         return turn_id

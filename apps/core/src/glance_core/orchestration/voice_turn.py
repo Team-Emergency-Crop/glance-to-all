@@ -81,17 +81,24 @@ def _record_turn(
     trace: _Trace,
     timings: _Timings,
 ) -> None:
-    """턴 종료 시 한 줄을 남긴다. 실패해도 턴에는 영향을 주지 않으며 본문은 로그에 내지 않는다."""
-    reason = session.cancel_reasons.pop(turn_id, None)
-    if recorder is None:
+    """턴 종료 시 한 줄을 남긴다. 실패해도 턴에는 영향을 주지 않으며 본문은 로그에 내지 않는다.
+
+    종료 처리권(close_turn)을 가져온 쪽만 기록하므로 같은 턴이 두 번 저장되지 않고,
+    기록기가 없어도 cancel_reasons 항목은 항상 정리된다.
+    """
+    closed = session.close_turn(turn_id)
+    if closed is None or recorder is None:
         return
+    cancel_reason, error_code = closed
     try:
         if outcome is TurnOutcome.COMPLETED:
             status, reason = "completed", None
         elif outcome is TurnOutcome.ERROR:
             status, reason = "error", trace.error_code
+        elif error_code:  # 입력 오류 등으로 끝난 턴은 원래 오류 코드를 보존한다.
+            status, reason = "error", error_code
         else:  # CANCELLED이거나 CancelledError로 끝난 경우
-            status, reason = "cancelled", reason or "unspecified"
+            status, reason = "cancelled", cancel_reason or "unspecified"
         recorder.record(
             TurnRecord(
                 session_id=session.session_id,
@@ -174,6 +181,8 @@ async def _guarded_turn(
         return TurnOutcome.ERROR if sent else TurnOutcome.CANCELLED
 
     outcome: TurnOutcome | None = None  # None으로 빠져나가면 CancelledError이다.
+    # await 전에 표시한다. 이 뒤의 종료 기록은 아래 finally가 맡고, 이전이면 Session이 직접 기록한다.
+    session.mark_turn_running(turn_id)
     try:
         try:
             completed = await work(emit)

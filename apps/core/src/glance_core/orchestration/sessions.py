@@ -1,13 +1,31 @@
 import asyncio
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from glance_core.orchestration.artwork_state import ArtworkTracker, tracker_from_env
 from glance_core.orchestration.turn_context import DialogueHistory
+from glance_core.orchestration.turn_record import TurnRecord, TurnRecorder
 
 if TYPE_CHECKING:
     from glance_core.orchestration.auto_commentary import AutoCommentary
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TurnMeta:
+    """턴을 발급할 때 확보하는 기록용 문맥. 턴이 기록되면 지워진다."""
+
+    trigger: str
+    artwork_id: str | None
+    context_version: int
+    started: float = field(default_factory=monotonic)
+    running: bool = False  # _guarded_turn에 들어갔는지. 들어간 뒤의 기록은 그 finally가 맡는다.
+    error_code: str | None = None  # 입력 오류 등 원래 오류 코드
 
 
 @dataclass
@@ -33,17 +51,25 @@ class Session:
     auto: "AutoCommentary | None" = field(default=None, repr=False)
     # 취소된 턴의 사유(turn_id → reason). 턴 기록이 종료 시 꺼내 간다.
     cancel_reasons: dict[str, str] = field(default_factory=dict, repr=False)
+    # 아직 기록되지 않은 턴(turn_id → 기록용 문맥). 종료 처리는 여기서 꺼낸 쪽만 한 번 실행한다.
+    open_turns: dict[str, TurnMeta] = field(default_factory=dict, repr=False)
+    # 연결이 붙이는 기록기 접근자. task가 시작되기 전에 끝난 턴을 Session이 직접 기록할 때 쓴다.
+    get_recorder: Callable[[], TurnRecorder | None] = field(default=lambda: None, repr=False)
 
     def next_event_seq(self) -> int:
         """서버 이벤트 seq. 세션 안에서 0부터 하나씩 늘린다."""
         seq, self._event_seq = self._event_seq, self._event_seq + 1
         return seq
 
-    def start_turn(self, utterance_id: str | None = None) -> str:
+    def start_turn(self, utterance_id: str | None = None, trigger: str = "user_speech") -> str:
         """이전 턴이 있으면 취소하고 새 turn_id를 발급한다. task는 set_turn_task로 연결한다."""
         self.cancel_turn("replaced")
         self.turn_id = str(uuid4())
         self.utterance_id = utterance_id
+        current = self.artwork.current
+        self.open_turns[self.turn_id] = TurnMeta(
+            trigger, current.artwork_id if current else None, self.artwork.context_version
+        )
         return self.turn_id
 
     def set_turn_task(self, turn_id: str, task: asyncio.Task) -> None:
@@ -53,10 +79,54 @@ class Session:
         else:
             task.cancel()
 
-    def cancel_turn(self, reason: str = "unspecified") -> None:
-        """진행 중인 턴 task를 취소하고 턴 상태를 비운다. reason은 턴 기록에 남는다."""
-        if self.turn_active:
-            self.cancel_reasons[self.turn_id] = reason  # type: ignore[index]
+    def mark_turn_running(self, turn_id: str) -> None:
+        """턴 task가 실행을 시작했다. 이후 종료 기록은 task의 finally가 close_turn으로 맡는다."""
+        meta = self.open_turns.get(turn_id)
+        if meta is not None:
+            meta.running = True
+
+    def close_turn(self, turn_id: str) -> tuple[str | None, str | None] | None:
+        """턴의 종료 처리권을 가져온다. (취소 사유, 오류 코드)를 주며, 이미 처리된 턴이면 None이다."""
+        meta = self.open_turns.pop(turn_id, None)
+        reason = self.cancel_reasons.pop(turn_id, None)
+        return None if meta is None else (reason, meta.error_code)
+
+    def _record_unstarted(self, turn_id: str, meta: TurnMeta, reason: str) -> None:
+        """task가 시작되지 않은 채 끝난 턴(speech_end 전 종료, 실행 전 취소 등)을 직접 기록한다."""
+        self.close_turn(turn_id)
+        recorder = self.get_recorder()
+        if recorder is None:
+            return
+        try:
+            recorder.record(
+                TurnRecord(
+                    session_id=self.session_id,
+                    turn_id=turn_id,
+                    trigger=meta.trigger,
+                    status="error" if meta.error_code else "cancelled",
+                    artwork_id=meta.artwork_id,
+                    context_version=meta.context_version,
+                    reason=meta.error_code or reason,
+                    timings={"server_elapsed_ms": round((monotonic() - meta.started) * 1000, 1)},
+                )
+            )
+        except Exception as error:
+            logger.warning("turn record failed: turn_id=%s error=%s", turn_id, type(error).__name__)
+
+    def cancel_turn(self, reason: str = "unspecified", *, error_code: str | None = None) -> None:
+        """진행 중인 턴 task를 취소하고 턴 상태를 비운다. reason은 턴 기록에 남는다.
+
+        error_code가 있으면 단순 취소가 아니라 그 오류 코드로 끝난 턴으로 기록한다.
+        task가 시작되기 전(speech_end 전, 실행 전 취소)에 끝나면 여기서 직접 기록한다.
+        """
+        turn_id = self.turn_id
+        meta = self.open_turns.get(turn_id) if turn_id is not None else None
+        if meta is not None:
+            meta.error_code = error_code or meta.error_code
+            if meta.running:
+                self.cancel_reasons[turn_id] = reason  # task의 finally가 꺼내 간다.
+            else:
+                self._record_unstarted(turn_id, meta, reason)
         task, self.turn_task = self.turn_task, None
         self.turn_id = self.utterance_id = None
         # 턴 task가 스스로 재시도 턴을 시작할 때 자기 자신을 취소하지 않는다.
