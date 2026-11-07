@@ -21,6 +21,7 @@ export interface SpeechSegment {
 
 export interface VadCallbacks {
   onSpeechStart: () => void;
+  onSpeechRealStart: () => void;
   onSpeechEnd: (segment: SpeechSegment) => void;
   onVADMisfire: () => void;
 }
@@ -75,6 +76,8 @@ export function createVadOptions(
       callbacks.onSpeechStart();
     },
 
+    onSpeechRealStart: () => callbacks.onSpeechRealStart(),
+
     onSpeechEnd: (audio: Float32Array) => {
       // 1초에 16000개 샘플이 있으므로, 샘플 수 / 16000 = 길이(초)입니다.
       // 1000을 곱하면 밀리초가 됩니다. 길이에는 라이브러리가 붙인 패딩도 포함됩니다.
@@ -109,6 +112,7 @@ interface VadRun {
   acceptingEvents: boolean;
   discardPending: boolean;
   speaking: boolean;
+  confirmed: boolean;
   speechSamples: number;
   frameSamples: number;
 }
@@ -157,29 +161,39 @@ export class VadSession {
   async start(input: VadInput): Promise<void> {
     if (this.disposed || this.run) return;
     const run: VadRun = {
-      engine: null, acceptingEvents: false, discardPending: false, speaking: false, speechSamples: 0, frameSamples: 0,
+      engine: null, acceptingEvents: false, discardPending: false, speaking: false, confirmed: false, speechSamples: 0, frameSamples: 0,
     };
     this.run = run;
     this.callbacks.onState("loading", "모델·오디오 처리기를 준비 중입니다. 로딩 중에도 종료할 수 있습니다.");
 
     const options = createVadOptions(input, {
       onSpeechStart: () => {
-        if (!this.isAccepting(run)) return;
+        if (!this.isAccepting(run) || run.speaking) return;
         run.speaking = true;
+        run.confirmed = false;
         run.speechSamples = VAD_TUNING.preSpeechPadMs * VAD_SAMPLE_RATE / 1000 + run.frameSamples;
         this.callbacks.onState("speaking", "말 시작 감지. 아직 유효한 발화로 확정된 것은 아닙니다.");
-        this.callbacks.onSpeechStart();
+        if (this.isAccepting(run)) this.callbacks.onSpeechStart();
+      },
+      onSpeechRealStart: () => {
+        if (!this.isAccepting(run) || !run.speaking || run.confirmed) return;
+        run.confirmed = true;
+        this.callbacks.onState("speaking", "최소 발화 조건 충족. 음성 입력을 시작합니다.");
+        if (this.isAccepting(run)) this.callbacks.onSpeechRealStart();
       },
       onSpeechEnd: (segment) => {
         if (!this.isAccepting(run)) return;
+        const confirmed = run.confirmed;
         run.speaking = false;
+        run.confirmed = false;
         run.speechSamples = 0;
         this.callbacks.onState("listening", "발화 수집 완료. 다음 말을 기다립니다.");
-        if (segment.audio.length > 0) this.callbacks.onSpeechEnd(segment);
+        if (this.isAccepting(run) && confirmed && segment.audio.length > 0) this.callbacks.onSpeechEnd(segment);
       },
       onVADMisfire: () => {
         if (!this.isAccepting(run)) return;
         run.speaking = false;
+        run.confirmed = false;
         run.speechSamples = 0;
         this.callbacks.onState("listening", "짧은 감지를 오탐으로 처리했습니다. 발화 결과는 만들지 않습니다.");
         this.callbacks.onVADMisfire();
@@ -196,6 +210,7 @@ export class VadSession {
         if (run.speechSamples >= VAD_SAMPLE_RATE * MAX_UTTERANCE_MS / 1000) {
           run.discardPending = true;
           run.speaking = false;
+          run.confirmed = false;
           run.speechSamples = 0;
           run.engine?.reset();
           this.callbacks.onSpeechDiscarded?.();

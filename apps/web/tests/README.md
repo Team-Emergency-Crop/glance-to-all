@@ -1,7 +1,7 @@
 # Web 테스트가 검증하는 동작
 
 2026-11-03 기준, `apps/web/tests`의 자동 테스트와 별도 브라우저 검증 범위를 정리한다.
-음성 관련 9개 파일에 122개, 프레임·센서 관련 3개 파일에 20개가 있으며 RAG 실험실 검사 16개를 포함한 전체 실행은 158개다.
+음성 관련 9개 파일에 122개, 프레임·센서 관련 4개 파일에 32개가 있으며 RAG 실험실 검사 16개를 포함한 전체 실행은 170개다.
 숫자는 실행 케이스 수이며 음성 검출 정확도나 코드 커버리지 비율을 뜻하지 않는다.
 반복문에서 생성하는 테스트도 실행 수에 포함한다.
 
@@ -29,7 +29,7 @@ node --test apps/web/tests/visit-session.test.mjs
 npm.cmd --prefix apps/web run build
 ```
 
-이번 자동 해설 수신·재생 완료 통지 변경은 Node.js 24.18.0으로 전체 테스트 158개와 빌드를 통과했다.
+이번 자동 해설 수신·재생 완료 통지 변경은 PR #60·#62가 포함된 main을 반영한 뒤 Node.js 24.18.0으로 전체 테스트 170개와 빌드를 통과했다.
 빌드는 VAD 자산 준비·TypeScript 검사·Vite 빌드이며, 마이크나 모델의 실제 인식 품질을 검사하지 않는다.
 
 ## 턴 응답 시간 계측
@@ -44,17 +44,18 @@ Core의 `test_voice_turn.py`·`test_ws_voice.py`는 가짜 공급자와 시계�
 | 파일 | 실행 수 | 실제로 실행하는 대상 | 대체하는 부분 |
 | --- | ---: | --- | --- |
 | [microphone.test.mjs](microphone.test.mjs) | 12 | MicrophoneSession의 시작·종료·권한 대기 처리 | getUserMedia, 트랙, AudioContext, 입력 크기 측정·화면 갱신 API |
-| [vad.test.mjs](vad.test.mjs) | 11 | VadSession의 상태·콜백·취소 정책 | VAD 엔진, 입력 스트림·컨텍스트 |
-| [vad-engine.test.mjs](vad-engine.test.mjs) | 3 | VadSession + createVadEngine의 직렬 처리 + 라이브러리 FrameProcessor | MicVAD 생성·장치 연결·ONNX 확률 추론 |
+| [vad.test.mjs](vad.test.mjs) | 14 | VadSession의 후보·확인·종료 콜백과 취소 정책 | VAD 엔진, 입력 스트림·컨텍스트 |
+| [vad-engine.test.mjs](vad-engine.test.mjs) | 4 | VadSession + createVadEngine의 직렬 처리·발화 확인 + 라이브러리 FrameProcessor | MicVAD 생성·장치 연결·ONNX 확률 추론 |
 | [file-vad.test.mjs](file-vad.test.mjs) | 12 | analyzeVadSamples + 라이브러리 FrameProcessor, 일부 입력 검증 | ONNX 모델. 합성 샘플과 미리 정한 음성 확률을 사용 |
 | [wav.test.mjs](wav.test.mjs) | 4 | Float32 → PCM16 변환과 WAV 바이트 생성 | 없음. 숫자 배열·바이트를 직접 비교 |
 | [playback.test.mjs](playback.test.mjs) | 10 | PlaybackQueue의 순서·중단·오류·URL 정리 | Audio 객체·재생 이벤트·Blob URL API |
 | [receiver.test.mjs](receiver.test.mjs) | 20 | AudioReceiver + PlaybackQueue + 일부 Mock 생산자 | Audio 객체·재생 이벤트·시계·Blob URL API. 서버 통신 없음 |
-| [core-socket.test.mjs](core-socket.test.mjs) | 30 | CoreAudioSocket + AudioReceiver, 자동 해설 수신·중단·playback_end 송신, VisitSession 입력 복구와 출력 유지 | WebSocket·재생 sink·마이크·VAD. 실제 Core·공급자 호출 없음 |
+| [core-socket.test.mjs](core-socket.test.mjs) | 37 | CoreAudioSocket + AudioReceiver, 응답 시간·자동 해설·확인된 발화의 중단·playback_end 송신, VisitSession 입력 복구와 출력 유지 | WebSocket·재생 sink·마이크·VAD 엔진. 실제 Core·공급자 호출 없음 |
 | [visit-session.test.mjs](visit-session.test.mjs) | 20 | VisitSession의 준비·종료·입력 장애·복구·이전 결과 차단 | Core·마이크·VAD. 실제 권한·장치·모델·재생 없음 |
 | [frame-metrics.test.mjs](frame-metrics.test.mjs) | 6 | 프레임 지표와 중앙 ROI 계산 | 실제 카메라 대신 합성 픽셀 배열 |
 | [motion.test.mjs](motion.test.mjs) | 8 | 회전 크기·MotionGate·최근 구간 RMS 계산 | 실제 센서 대신 수치·시각 샘플 |
 | [still-capture.test.mjs](still-capture.test.mjs) | 6 | 정지 프레임 점수·노출·화각·ROI 변환 | 실제 카메라 대신 수치 입력 |
+| [frame-uploader.test.mjs](frame-uploader.test.mjs) | 12 | FrameUploader의 세션·프레임 업로드 수명 | fetch·HTTP 응답. 실제 카메라·Core 연결 없음 |
 
 ## 음성 입력·발화 검출
 
@@ -86,6 +87,7 @@ Core의 `test_voice_turn.py`·`test_ws_voice.py`는 가짜 공급자와 시계�
 | --- | --- |
 | 기존 입력으로 감지 시작·정상 발화 종료 | 같은 스트림·컨텍스트를 전달하고, 원본 음성 배열과 16kHz·길이 메타데이터를 완료 콜백으로 전달한다. |
 | 짧은 감지 또는 발화 도중 중단 | 오탐을 알리되 완료 음성을 만들지 않고, 중단 뒤 늦은 종료 콜백도 무시한다. |
+| 후보 감지·최소 발화 조건 충족 | 후보에서는 확인 콜백을 호출하지 않고, `onSpeechRealStart`를 후보당 한 번만 전달한다. 확인되지 않은 종료 음성은 제출하지 않는다. |
 | 모델 로딩 중 종료 | 늦게 받은 엔진을 시작하지 않고 정리한다. 준비 전 이벤트도 받지 않는다. |
 | 이전 로딩 완료가 새 감지기보다 늦게 도착 | 이전 결과·콜백이 새 감지기를 교체하거나 오염시키지 않는다. |
 | 오디오 초기화 중 종료 | 초기화 완료가 늦게 돌아와도 화면 상태를 다시 바꾸지 않는다. |
@@ -109,9 +111,10 @@ MicVAD의 생성·장치 연결과 모델 확률을 대체하되, 우리 엔진�
 | 긴 합성 발화가 상한에 반복 도달 | 중간에 2회 초기화하고 엔진을 재생성하지 않는다. 이후 완료 음성은 두 번째 폐기 뒤의 원본 샘플만 포함한다. |
 | 상한 프레임에서 자연 종료·다음 프레임 대기가 겹침 | 상한 구간은 완료 결과로 새어 나오지 않는다. 초기화 뒤 대기 프레임을 처리하며 이전 샘플을 새 발화에 섞지 않는다. |
 | 상한 알림 중 사용자 종료 | 예약된 초기화를 취소하고 프레임 처리 후 정리한다. 이후 프레임은 처리하지 않는다. |
+| 짧은 오탐 뒤 정상 발화 | 오탐은 확인 이벤트를 만들지 않는다. 다음 발화의 12번째 음성 프레임에서 한 번 확인하고, 확인 전 음성과 앞쪽 패딩을 보존한다. |
 
 실제 ONNX 추론·AudioWorklet·마이크는 실행하지 않는다.
-프레임 적체 상한, 실제 모델의 추론 실패, 내부 reset 예외와 라이브러리 초기화 실패의 모든 경로를 이 3개가 검사하는 것도 아니다.
+프레임 적체 상한, 실제 모델의 추론 실패, 내부 reset 예외와 라이브러리 초기화 실패의 모든 경로를 검사하는 것은 아니다.
 
 ### file-vad.test.mjs: 전체 파일의 구간과 평가용 자료
 
@@ -206,7 +209,8 @@ Blob의 실제 WAV 디코딩, 브라우저 자동 재생 정책, 실제 소리 �
 | 완료 송신 실패 | 예외 없이 연결을 정리하고 지연 완료로 자동 재전송하지 않는다. |
 | 턴 식별자·질문 우선 | 잘못된 ID는 오류이며, 질문의 발화 ID 대조를 유지한다. 녹음·질문 응답 전송 대기 중 자동 해설은 무시하고 질문 종료 뒤에는 수용한다. |
 | 자동 해설 중단·오류 | EOF 전후 사용자 발화, 서버 취소, 로컬 중단·출력 순서 오류, 턴 오류에서 지연 출력을 무시하고 다음 턴을 받는다. 이전 질문의 ID로 자동 해설 취소를 보내지 않는다. |
-| 오탐·상한 폐기와 다음 발화 | PCM 없이 misfire 한 번만 보내고 늦은 turn_start를 무시하며 새 ID로 다음 입력을 제출한다. |
+| VAD 후보·짧은 오탐 뒤 유효 발화 | 후보·오탐 동안 자동 해설과 제출된 질문 응답을 유지하고 Core 이벤트를 보내지 않는다. 확인 시 시작을 한 번 보내고 전체 PCM·종료를 같은 발화 ID로 제출한다. |
+| 열린 입력의 폐기와 다음 발화 | PCM 없이 misfire 한 번만 보내고 늦은 turn_start를 무시하며 새 ID로 다음 입력을 제출한다. |
 | 제출 후 입력 정리·관람 입력 복구 | 제출한 응답과 큐를 유지하고 후속 WAV도 수신한다. VisitSession과 연결해 같은 Core 세션에서 입력만 복구하고 다음 발화의 새 턴을 받는다. 이 행은 2개 테스트다. |
 | 끼어들기·이전 결과 | 새 시작은 서버 확인 전에 출력을 비운다. 이전 턴의 음성·전사·취소·오류·종료와 다른 세션의 음성은 새 턴에 적용되지 않는다. |
 | 빈 전사·종료 개수 불일치 | 오디오 0개 정상 종료와 수신 개수 불일치 오류를 구분한다. |

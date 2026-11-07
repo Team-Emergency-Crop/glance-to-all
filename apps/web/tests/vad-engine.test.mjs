@@ -9,7 +9,7 @@ import { VAD_FRAME_SAMPLES as FRAME, VAD_TUNING } from "../src/vad/settings.ts";
 async function setup(t) {
   const location = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { href: "http://localhost/" } });
-  const env = { states: [], segments: [], errors: [], resets: [], frames: [], processed: 0, releases: 0, creations: 0 };
+  const env = { states: [], segments: [], errors: [], resets: [], frames: [], candidates: [], confirmed: [], misfires: [], processed: 0, releases: 0, creations: 0 };
   const model = {
     process: async (frame) => {
       env.processed++;
@@ -27,6 +27,7 @@ async function setup(t) {
       processFrame: (frame) => processor.process(frame, (event) => {
         if (event.msg === Message.FrameProcessed) options.onFrameProcessed(event.probs, event.frame);
         if (event.msg === Message.SpeechStart) options.onSpeechStart();
+        if (event.msg === Message.SpeechRealStart) options.onSpeechRealStart();
         if (event.msg === Message.SpeechEnd) options.onSpeechEnd(event.audio);
         if (event.msg === Message.VADMisfire) options.onVADMisfire();
       }),
@@ -37,7 +38,10 @@ async function setup(t) {
   });
   env.session = new VadSession({
     onState: (state, message) => { env.states.push(state); env.onState?.(state, message); },
-    onSpeechStart() {}, onVADMisfire() {}, onProbability() {}, onLog() {},
+    onSpeechStart: () => env.candidates.push(env.processed),
+    onSpeechRealStart: () => env.confirmed.push(env.processed),
+    onVADMisfire: () => env.misfires.push(env.processed),
+    onProbability() {}, onLog() {},
     onSpeechEnd: (segment) => env.segments.push(segment),
     onError: (message) => env.errors.push(message),
   });
@@ -76,6 +80,7 @@ test("the live engine resets V5 buffers and model state after repeated limits wi
   assert.deepEqual(env.errors, []);
   assert.equal(env.states.at(-1), "listening");
   assert.equal(env.segments.length, 1);
+  assert.equal(env.confirmed.length, 3);
   assert.deepEqual(env.segments[0].audio, env.audio().slice(888 * FRAME));
 });
 
@@ -92,6 +97,27 @@ test("a natural end on the limit frame stays discarded and queued frames start w
   assert.equal(env.segments.length, 1);
   assert.deepEqual(env.segments[0].audio, env.audio().slice(444 * FRAME));
   assert.deepEqual(env.errors, []);
+});
+
+test("short misfires never confirm and the next valid candidate confirms on its twelfth speech frame", async t => {
+  const env = await setup(t);
+  await env.feed(5, 0.9);
+  await env.feed(43, 0);
+  assert.deepEqual(env.candidates, [1]);
+  assert.deepEqual(env.confirmed, []);
+  assert.equal(env.misfires.length, 1);
+  assert.equal(env.segments.length, 0);
+  await env.feed(25, 0);
+  await env.feed(11, 0.9);
+  assert.deepEqual(env.confirmed, []);
+  await env.feed(1, 0.9);
+  assert.deepEqual(env.confirmed, [85]);
+  assert.equal((env.confirmed[0] - env.candidates[1]) * FRAME / 16, 352);
+  await env.feed(43, 0);
+  assert.equal(env.confirmed.length, 1);
+  assert.equal(env.segments.length, 1);
+  // 확인 전 수집한 음성과 앞쪽 패딩도 함께 보존한다.
+  assert.deepEqual(env.segments[0].audio, env.audio().slice(48 * FRAME));
 });
 
 test("stopping on a limit cancels the pending reset and releases after the frame finishes", async (t) => {
