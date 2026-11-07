@@ -250,12 +250,15 @@ const vad = new VadSession({
     element("vad-score").textContent = probability.toFixed(2);
   },
   onSpeechStart() {
+    log("발화 후보 감지 · 출력 유지");
+  },
+  onSpeechRealStart() {
     previewPlayer.pause();
     if (core.ready) {
       core.speechStart();
       element("core-transcript").textContent = "질문 전사 대기 중";
     } else receiver?.speechStart(crypto.randomUUID());
-    log("발화 시작 감지");
+    log("최소 발화 조건 충족 · 출력 중단 후 음성 입력 시작");
   },
   onSpeechEnd(segment) {
     segmentCount++;
@@ -269,8 +272,7 @@ const vad = new VadSession({
   onVADMisfire() {
     misfireCount++;
     element("misfire-count").textContent = String(misfireCount);
-    log("오탐 · 유효한 발화로 제출하지 않음");
-    core.discardSpeech();
+    log("짧은 오탐 폐기 · 출력 유지 · Core 입력 없음");
   },
   onSpeechDiscarded() {
     core.discardSpeech();

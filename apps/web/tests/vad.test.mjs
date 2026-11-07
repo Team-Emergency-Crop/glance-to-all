@@ -32,12 +32,14 @@ function harness(factory, callbacks = {}) {
   const errors = [];
   const probabilities = [];
   let speechStarts = 0;
+  let confirmedStarts = 0;
   let misfires = 0;
   let discards = 0;
   const session = new VadSession({
     onState: (state) => states.push(state),
     onProbability: (value) => probabilities.push(value),
     onSpeechStart: () => { speechStarts++; },
+    onSpeechRealStart: () => { confirmedStarts++; },
     onSpeechEnd: (segment) => segments.push(segment),
     onVADMisfire: () => { misfires++; },
     onSpeechDiscarded: () => { discards++; },
@@ -45,7 +47,7 @@ function harness(factory, callbacks = {}) {
     onLog() {},
     ...callbacks,
   }, factory);
-  return { session, states, segments, errors, probabilities, starts: () => speechStarts, misfires: () => misfires, discards: () => discards };
+  return { session, states, segments, errors, probabilities, starts: () => speechStarts, confirmed: () => confirmedStarts, misfires: () => misfires, discards: () => discards };
 }
 
 test("passes the existing stream/context and delivers 16kHz speech metadata", async () => {
@@ -59,9 +61,11 @@ test("passes the existing stream/context and delivers 16kHz speech metadata", as
   await env.session.start(source);
   assert.deepEqual(env.states, ["loading", "listening"]);
   options.onSpeechStart();
+  options.onSpeechRealStart();
   const audio = new Float32Array(16000);
   options.onSpeechEnd(audio);
   assert.equal(env.starts(), 1);
+  assert.equal(env.confirmed(), 1);
   assert.equal(env.segments.length, 1);
   assert.equal(env.segments[0].audio, audio);
   assert.equal(env.segments[0].sampleRate, 16000);
@@ -76,10 +80,13 @@ test("misfires and stopped partial speech do not produce completed segments", as
   await env.session.start(input());
   options.onSpeechStart();
   options.onVADMisfire();
+  options.onSpeechRealStart();
   options.onSpeechStart();
   await env.session.stop();
+  options.onSpeechRealStart();
   options.onSpeechEnd(new Float32Array(16000));
   assert.equal(env.misfires(), 1);
+  assert.equal(env.confirmed(), 0);
   assert.equal(env.segments.length, 0);
   assert.equal(env.states.at(-1), "idle");
 });
@@ -116,10 +123,13 @@ test("a canceled loading result cannot replace a newer detector", async () => {
   loading.resolve(detectors[0]);
   await oldStart;
   settings[0].onSpeechStart();
+  settings[0].onSpeechRealStart();
   settings[0].onSpeechEnd(new Float32Array(16000));
   settings[1].onSpeechStart();
+  settings[1].onSpeechRealStart();
   settings[1].onSpeechEnd(new Float32Array(32000));
   assert.equal(env.starts(), 1);
+  assert.equal(env.confirmed(), 1);
   assert.equal(env.segments.length, 1);
   assert.equal(env.segments[0].durationMs, 2000);
   assert.equal(detectors[0].starts, 0);
@@ -193,12 +203,14 @@ test("a limit discard blocks the rest of its frame and keeps the same detector l
   for (let index = 0; index < 443; index++) options.onFrameProcessed({ isSpeech: 0.9 }, frame);
   options.onSpeechEnd(new Float32Array(240000));
   options.onSpeechStart();
+  options.onSpeechRealStart();
   options.onVADMisfire();
   assert.equal(detector.resets, 1);
   assert.equal(env.discards(), 1);
   assert.equal(detector.disposals, 0);
   assert.equal(env.errors.length, 0);
   assert.equal(env.starts(), 1);
+  assert.equal(env.confirmed(), 0);
   assert.equal(env.misfires(), 0);
   assert.equal(env.segments.length, 0);
   assert.equal(env.states.at(-1), "listening");
@@ -206,11 +218,13 @@ test("a limit discard blocks the rest of its frame and keeps the same detector l
 
   options.onFrameProcessed({ isSpeech: 0.9 }, frame);
   options.onSpeechStart();
+  options.onSpeechRealStart();
   const audio = new Float32Array(32000);
   options.onSpeechEnd(audio);
   assert.equal(env.segments.length, 1);
   assert.equal(env.segments[0].audio, audio);
   assert.equal(env.starts(), 2);
+  assert.equal(env.confirmed(), 1);
   assert.equal(creations, 1);
   assert.equal(detector.starts, 1);
   assert.equal(await options.getStream(), source.stream);
@@ -271,3 +285,44 @@ test("disposing while loading prevents later starts, callbacks and state updates
   assert.equal(detector.starts, 0);
   assert.equal(detector.disposals, 1);
 });
+
+test("confirmation is emitted once per candidate and an unconfirmed end is not submitted", async () => {
+  let options;
+  const env = harness(async settings => { options = settings; return engine(); });
+  await env.session.start(input());
+  options.onSpeechRealStart();
+  assert.equal(env.confirmed(), 0);
+  options.onSpeechStart();
+  assert.equal(env.confirmed(), 0);
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.equal(env.segments.length, 0);
+  options.onSpeechStart();
+  options.onSpeechRealStart();
+  options.onSpeechStart();
+  options.onSpeechRealStart();
+  assert.equal(env.starts(), 2);
+  assert.equal(env.confirmed(), 1);
+  options.onSpeechEnd(new Float32Array(16000));
+  options.onSpeechRealStart();
+  assert.equal(env.confirmed(), 1);
+  assert.equal(env.segments.length, 1);
+  await env.session.dispose();
+});
+
+for (const stopAt of ["최소 발화 조건 충족", "발화 수집 완료"]) {
+  test(`stopping from ${stopAt} state notification blocks subsequent callbacks`, async () => {
+    let options;
+    const emitted = [];
+    const env = harness(async settings => { options = settings; return engine(); }, {
+      onState(_state, message) { if (message.includes(stopAt)) void env.session.stop(); },
+      onSpeechRealStart() { emitted.push("confirmed"); },
+      onSpeechEnd() { emitted.push("end"); },
+    });
+    await env.session.start(input());
+    options.onSpeechStart();
+    options.onSpeechRealStart();
+    options.onSpeechEnd(new Float32Array(16000));
+    assert.deepEqual(emitted, stopAt === "발화 수집 완료" ? ["confirmed"] : []);
+    await env.session.dispose();
+  });
+}

@@ -102,7 +102,11 @@ const vad = new VadSession({
   },
   onProbability() {},
   onSpeechStart() {
+    log("발화 후보 감지 · 해설 유지");
+  },
+  onSpeechRealStart() {
     if (!firstRecognized) return;
+    log("최소 발화 조건 충족 · 출력 중단 후 Core 입력 시작");
     if (core.ready) core.speechStart();
     else receiver?.speechStart(crypto.randomUUID());
   },
@@ -111,7 +115,7 @@ const vad = new VadSession({
     core.speechEnd(segment);
   },
   onVADMisfire() {
-    if (firstRecognized) core.discardSpeech();
+    log("짧은 오탐 폐기 · 해설 유지 · Core 입력 없음");
   },
   onSpeechDiscarded() {
     if (firstRecognized) core.discardSpeech();

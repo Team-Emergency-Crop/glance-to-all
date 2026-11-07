@@ -39,10 +39,11 @@ Web 준비 상태의 Core 통지, 작품 미확정 시 질문 처리와 작품 �
 
 | 단계 | Web이 보내는 내용 |
 | --- | --- |
-| 발화 시작 | `{ type: "speech_start", client_utterance_id }`. Web이 발화 UUID를 만들고 로컬 출력을 먼저 중단한다. |
+| 최소 발화 조건 충족 | VAD의 `onSpeechRealStart`에서 `{ type: "speech_start", client_utterance_id }`. Web이 발화 UUID를 만들고 로컬 출력을 먼저 중단한다. 후보 감지 `onSpeechStart`에서는 전송·출력 중단을 하지 않는다. |
 | 정상 완료 음성 | 16,000Hz·mono·PCM16 little-endian raw binary 한 메시지. WAV 헤더 없이 패딩 포함 최대 480,000바이트다. |
 | 발화 종료 | `{ type: "speech_end", client_utterance_id, byte_length }`. binary를 보낸 다음 실제 바이트 수로 보낸다. |
-| 오탐·15초 상한 폐기 | `{ type: "speech_misfire", client_utterance_id }`. PCM·정상 종료는 보내지 않는다. 상한 뒤 마이크·VAD는 유지한다. |
+| 짧은 오탐 | `onVADMisfire`에서 후보만 폐기한다. Core 이벤트·PCM을 보내지 않고 기존 해설·응답을 유지한다. |
+| 15초 상한 폐기 | 이미 `speech_start`를 보냈다면 같은 발화 ID의 `{ type: "speech_misfire", client_utterance_id }`로 닫는다. PCM·정상 종료는 보내지 않고 마이크·VAD는 유지한다. |
 | 진행 중 마이크 종료 | 미제출 입력만 같은 `speech_misfire`로 닫는다. 이미 제출한 응답은 받을 수 있다. |
 | 응답 중단·재생 오류 | 로컬 큐를 비우고 해당 턴의 후속 출력을 무시한다. 진행 중인 질문은 같은 발화 ID의 `speech_misfire`도 보낸다. 자동 해설의 턴 기반 취소 요청은 아직 없다. |
 | 정상 재생 완료 | `{ type: "playback_end", turn_id }`. `turn_end`의 구절 수를 대조하고 마지막 정상 `ended`까지 확인한 뒤 턴당 한 번 보낸다. 취소·오류에는 보내지 않는다. |
@@ -76,8 +77,13 @@ Core는 아직 `artwork_context_version`을 보내지 않으므로 Web 내부 �
 ## 취소와 오류
 
 새 `speech_start`에서 Core는 이전 턴을 취소하고 `turn_cancel(reason: barge_in)`을 보낸다.
-오탐·상한은 `speech_misfire`로 닫으며 Core의 취소 사유는 현재 `misfire`다. 이전 응답을 되살리지 않는다.
+짧은 오탐은 Core 입력을 열지 않으므로 취소 이벤트도 보내지 않는다. 이미 확인된 발화의 상한 폐기는 `speech_misfire`로 닫으며 Core의 취소 사유는 현재 `misfire`다. 이전 응답을 되살리지 않는다.
 Web은 Core 취소 응답을 기다리지 않고 로컬 출력을 먼저 멈춘다. 이전 턴의 늦은 음성·전사·종료·취소·오류가 새 턴을 건드리지 않게 한다.
+
+2026-11-07부터 발화 후보와 최소 발화 조건 충족을 분리한다. `onSpeechStart`는 표시·음성 수집만 수행하고,
+`onSpeechRealStart`에서만 한 번 Core 입력을 열어 끼어들기를 적용한다. `onSpeechEnd`는 확인된 발화의 전체 음성을 제출한다.
+현재 `minSpeechMs: 400`·V5 32ms 프레임 기준으로 연속 음성 감지 시 후보→확인은 352ms이며, 기기 처리 지연은 별도다.
+이 조건은 짧은 오탐을 거를 뿐 착용자·질문 의도를 확인하지 않으므로 길게 감지되는 주변 대화는 여전히 중단을 일으킬 수 있다.
 
 Core의 입력 오류는 `client_utterance_id`·`turn_id`로 연결한다. `VOICE_NOT_CONFIGURED`, STT/TTS 오류 등을 표시하며 자동 재시도하지 않는다.
 서버 턴 오류 후에는 다음 질문을 받을 수 있다. 연결 종료·잘못된 프레임에서는 입력·출력을 정리하고 사용자의 재연결을 기다린다.
@@ -97,7 +103,7 @@ Core는 세션 안에서 현재 작품·문맥 버전, 턴·취소 상태, 작�
 RAG·Voice는 Core가 전달한 작품 문맥·질문·텍스트를 처리하며 관람 세션 상태를 직접 소유하지 않는다.
 
 - 자동 해설: 작품 확정 → Core가 해당 `artwork_id`의 자동 해설 진행·제공 기록 확인 → 미제공이고 진행 중이 아니면 새 `turn_id` 발급 → RAG 해설 생성 → TTS → Core 전송 → Web 재생. 발화가 없으므로 `client_utterance_id`는 없으며 Web이 가짜 발화 ID를 만들지 않는다.
-- 추가 질의: Web VAD 발화 시작에서 발화 ID 생성 → Core 새 턴과 연결 → 질문 PCM·`speech_end` 제출 → STT → 작품 문맥·전사 텍스트로 RAG 호출 → TTS → Web 재생.
+- 추가 질의: Web VAD 최소 발화 조건 충족에서 발화 ID 생성 → Core 새 턴과 연결 → 질문 PCM·`speech_end` 제출 → STT → 작품 문맥·전사 텍스트로 RAG 호출 → TTS → Web 재생.
 - 두 출력은 같은 턴 기반 수신·재생 경로를 사용한다. 별도 종류 필드는 필수로 두지 않되, Core는 턴과 작품·작업 목적의 연결을 기억한다.
 
 같은 작품을 계속 보거나 잠깐 추적이 끊겼다가 다시 잡혀도, 해설이 진행 중이거나 자동 제공 처리됐다면 새 자동 해설을 생성하지 않는다.
@@ -121,7 +127,7 @@ A가 이미 자동 제공 처리됐다면 반복하지 않고, 미제공이고 �
 TTS 생산 버퍼나 재생 큐가 잠깐 비었거나, 취소·오류로 큐를 비운 사실만으로 정상 완료를 판단하지 않는다.
 재생 결과·중단 사유를 세션·턴·문맥에 연결해 Core가 해당 작품의 제공 여부를 갱신하며, 중복·이전 턴의 통지가 새 턴을 변경하지 않도록 한다.
 
-자동 해설 중 사용자 발화가 시작되면 Web은 Core 응답 전에 현재 재생·대기 큐를 정리한다.
+자동 해설 중 사용자 발화가 `onSpeechRealStart`로 확인되면 Web은 Core 응답 전에 현재 재생·대기 큐를 정리한다. 후보·짧은 오탐에서는 해설과 Core의 자동 제공 상태를 건드리지 않는다.
 Core는 이전 생성 작업을 취소하고 `turn_cancel`로 알린 뒤 새 발화 ID에 연결한 턴을 발급한다. `turn_end`는 서버 전송 종료 의미로 유지한다.
 RAG·TTS 생성 중이거나 전송·재생 대기 중인 이전 출력은 폐기하며, 취소가 늦게 반영돼 도착한 출력도 전달·재생하지 않는다.
 서버 전송이 끝났더라도 Web 재생이 남아 있으면 같은 중단 정책을 적용한다.
@@ -183,7 +189,7 @@ Core 담당자가 연결할 내용:
 Audio 담당자의 후속 구현:
 
 - 통합 클라이언트의 수신 상태 콜백을 `core.observeReceiverState(snapshot)`에 연결한다. 마지막 정상 재생 완료 통지는 구현했고, 명시적 중단·브라우저 재생·수신 오류의 별도 통지는 계약에 맞춰 후속 연결한다. 오류를 `playback_end`로 통지하지 않는다.
-- 현재 `visit-lab.ts`는 카메라 업로드용 연결이며 재생 큐의 상태·이벤트 콜백과 수신부의 상태 콜백이 연결되지 않았다. 통합 담당자는 `PlaybackQueue.onChange` → `receiver.observePlaybackState`, `onEvent` → `receiver.observePlaybackEvent`, `AudioReceiver.onChange` → `core.observeReceiverState`를 연결해야 실제 재생 종료와 Core 통지가 이어진다. 마이크·VAD 통합은 별도 범위다.
+- 현재 `visit-lab.ts`는 `VisitSession`으로 마이크·VAD와 Core를 준비하며, `PlaybackQueue.onChange` → `receiver.observePlaybackState`, `onEvent` → `receiver.observePlaybackEvent`, `AudioReceiver.onChange` → `core.observeReceiverState`도 연결돼 있다. 첫 RECOGNIZED 수신 이후 최소 발화 조건을 충족한 음성을 Core에 전달한다.
 - 자동 해설의 명시적 중단·오류는 현재 로컬 중단만 수행하므로, 턴 기반 요청이 마련되면 Core 생성 중단까지 연결한다. 사용자 질의의 `speech_start`와 로컬 즉시 중단은 이미 구현돼 있다.
 - 실제 Core 자동 해설 수신·마지막 구절 재생 완료·끼어들기 후 질문 응답 전환을 함께 검증한다.
 

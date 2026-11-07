@@ -4,6 +4,7 @@ import { CoreAudioSocket, decodeCoreAudioFrame } from "../src/playback/core-sock
 import { AudioReceiver } from "../src/playback/receiver.ts";
 import { encodeMonoWav } from "../src/vad/wav.ts";
 import { VisitSession } from "../src/visit-session.ts";
+import { VadSession } from "../src/vad/vad.ts";
 
 function audioFrame(overrides = {}, wav = encodeMonoWav(new ArrayBuffer(320), 16000)) {
   const header = new TextEncoder().encode(JSON.stringify({
@@ -79,6 +80,57 @@ async function scenario(run) {
   }
 }
 const segment = (audio = new Float32Array([0.5, -0.5, 0])) => ({ audio, sampleRate: 16000, durationMs: audio.length / 16 });
+
+for (const trigger of ["auto_commentary", "user_speech"]) {
+  test(`VAD candidates and short misfires preserve ${trigger}; confirmed speech interrupts once`, () => scenario(async ({ core, ws, emit, receiver, items, timings }) => {
+    const utteranceId = trigger === "user_speech" ? core.speechStart() : null;
+    emit("turn_start", { turn_id: "t1", client_utterance_id: utteranceId });
+    if (utteranceId) core.speechEnd(segment());
+    ws.message(audioFrame());
+    const sentBefore = ws.sent.length;
+    let options;
+    const vad = new VadSession({
+      onSpeechStart() {},
+      onSpeechRealStart: () => core.speechStart(),
+      onSpeechEnd: audio => core.speechEnd(audio),
+      onVADMisfire() {},
+      onSpeechDiscarded: () => core.discardSpeech(),
+      onState() {}, onProbability() {}, onError() {}, onLog() {},
+    }, async value => {
+      options = value;
+      return { async start() {}, reset() {}, async dispose() {} };
+    });
+    try {
+      await vad.start({
+        stream: { getAudioTracks: () => [{ readyState: "live", muted: false }] },
+        audioContext: { state: "running" },
+      });
+      options.onSpeechStart();
+      options.onVADMisfire();
+      assert.equal(ws.sent.length, sentBefore);
+      assert.equal(receiver.snapshot.ref.turnId, "t1");
+      assert.equal(receiver.snapshot.state, "receiving");
+      assert.equal(items.length, 1);
+      assert.equal(timings.at(-1).status, "running");
+      options.onSpeechStart();
+      options.onSpeechRealStart();
+      options.onSpeechRealStart();
+      assert.equal(items.length, 0);
+      assert.equal(receiver.snapshot.state, "cancelled");
+      assert.equal(ws.sent.length, sentBefore + 1);
+      const start = JSON.parse(ws.sent.at(-1));
+      assert.equal(start.type, "speech_start");
+      emit("turn_start", { turn_id: "t2", client_utterance_id: start.client_utterance_id });
+      const audio = new Float32Array([0.5, -0.5, 0]);
+      options.onSpeechEnd(audio);
+      assert.ok(ws.sent.at(-2) instanceof ArrayBuffer);
+      assert.equal(ws.sent.at(-2).byteLength, audio.byteLength / 2);
+      assert.deepEqual(JSON.parse(ws.sent.at(-1)), {
+        type: "speech_end", client_utterance_id: start.client_utterance_id, byte_length: 6,
+      });
+    } finally { await vad.dispose(); }
+  }));
+}
 
 test("turn latency starts at question submission, merges server stages and ends at actual playback completion", t => {
   let now = 0;
