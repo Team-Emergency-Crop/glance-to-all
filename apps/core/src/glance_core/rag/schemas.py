@@ -91,12 +91,14 @@ class Decision:
     검색 필요 여부와, 검색한다면 질의 보완이 필요한지의 독립 판단입니다.
 
     두 값은 원래 판단 결과를 보존합니다. 최종 옵션을 적용한 서비스가 검색을
-    생략할 때 재작성도 생략합니다. confidence는 정답 확률이 아닙니다.
+    생략할 때 재작성도 생략합니다. 각 confidence는 해당 판단의 생략 허용 여부에
+    독립적으로 사용하며, 정답 확률이 아닙니다.
     """
 
     needs_retrieval: bool = True
     needs_rewrite: bool = False
-    confidence: float = 1.0
+    retrieval_confidence: float = 1.0
+    rewrite_confidence: float = 1.0
 
     def __post_init__(self) -> None:
         """
@@ -107,19 +109,45 @@ class Decision:
         if not isinstance(self.needs_rewrite, bool):
             raise RagAdapterError("needs_rewrite는 boolean이어야 합니다")
 
-        if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)) or not math.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
-            raise RagAdapterError("decision confidence는 0~1이어야 합니다")
+        for name in ("retrieval_confidence", "rewrite_confidence"):
+            confidence = getattr(self, name)
+            if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                    or not 0 <= confidence <= 1):
+                raise RagAdapterError(f"decision {name}는 유한한 0~1이어야 합니다")
+
+
+@dataclass(frozen=True)
+class ExhibitionRoom:
+    """전시실 이름이 다른 전시관과 겹쳐도 구분할 수 있는 위치입니다."""
+
+    gallery: str
+    room: str
+
+    def __post_init__(self) -> None:
+        if any(not isinstance(value, str) or not value.strip() for value in (self.gallery, self.room)):
+            raise ValueError("전시관과 전시실 이름이 필요합니다")
+
+    @classmethod
+    def parse_many(cls, value: object) -> tuple[ExhibitionRoom, ...]:
+        if not isinstance(value, (list, tuple)):
+            raise RagAdapterError("metadata.rooms는 배열이어야 합니다")
+        try:
+            return tuple(cls(item["gallery"], item["room"]) for item in value)
+        except (KeyError, TypeError, ValueError) as error:
+            raise RagAdapterError("전시관·전시실 payload 형식 오류") from error
 
 
 @dataclass(frozen=True)
 class RetrievalScope:
     """
-    검증된 작품 → Knowledge Base 연결.
-    - Dense/BM25 모두 동일한 record_ids 필터를 사용합니다.
+    현재 작품의 KB 연결과 검색할 전시실입니다.
+    record_ids는 현재 작품의 연결을 유지하며, 같은 방의 다른 작품 ID로 확장하지 않습니다.
+    실제 Qdrant 검색에는 room을 확정한 범위를 전달합니다.
     """
 
     artwork_id: str
     record_ids: tuple[str, ...]
+    room: ExhibitionRoom | None = None
 
     def __post_init__(self) -> None:
         """
@@ -134,6 +162,14 @@ class RetrievalScope:
 
         if len(set(self.record_ids)) != len(self.record_ids):
             raise ValueError("record_ids가 중복되었습니다")
+        if self.room is not None and not isinstance(self.room, ExhibitionRoom):
+            raise ValueError("room은 ExhibitionRoom이어야 합니다")
+
+    def accepts(self, evidence: Evidence) -> bool:
+        """전시실이 확정되면 위치를, 카탈로그 연결만 있으면 작품 ID를 검증합니다."""
+        if self.room is not None:
+            return self.room in evidence.rooms
+        return bool(set(self.record_ids).intersection(evidence.record_ids))
 
 
 @dataclass(frozen=True)
@@ -151,6 +187,7 @@ class Evidence:
     source_url: str | None
     record_ids: tuple[str, ...]
     score: float | None = None
+    rooms: tuple[ExhibitionRoom, ...] = ()
 
     def __post_init__(self) -> None:
         """
@@ -160,6 +197,9 @@ class Evidence:
             raise RagAdapterError("근거의 record_ids는 배열이어야 합니다")
 
         object.__setattr__(self, "record_ids", tuple(self.record_ids))
+        if not isinstance(self.rooms, (tuple, list)) or any(not isinstance(room, ExhibitionRoom) for room in self.rooms):
+            raise RagAdapterError("근거의 rooms는 ExhibitionRoom 배열이어야 합니다")
+        object.__setattr__(self, "rooms", tuple(self.rooms))
         for name in ("chunk_id", "parent_doc_id", "text", "title", "source"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
@@ -190,6 +230,7 @@ class Evidence:
                 text=payload["text"], title=payload["title"], doc_type=payload["doc_type"],
                 source=meta["source"], source_url=meta.get("source_url"),
                 record_ids=tuple(records), score=score,
+                rooms=ExhibitionRoom.parse_many(meta.get("rooms", [])),
             )
 
         except (KeyError, TypeError) as error:
@@ -216,9 +257,12 @@ class RetrievalResult:
     status: RetrievalStatus
     evidence: tuple[Evidence, ...] = ()
     reason: str | None = None
+    scope: RetrievalScope | None = None
 
     def __post_init__(self) -> None:
         """검색 상태와 근거의 모순을 생성 모델 호출 전에 거절합니다."""
+        if self.scope is not None and not isinstance(self.scope, RetrievalScope):
+            raise RagAdapterError("검색 결과의 scope 형식이 올바르지 않습니다")
         try:
             object.__setattr__(self, "status", RetrievalStatus(self.status))
         except (ValueError, TypeError) as error:

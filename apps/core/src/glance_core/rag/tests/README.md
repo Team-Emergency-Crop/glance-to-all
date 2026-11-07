@@ -2,7 +2,7 @@
 
 ## 기본 단위 테스트
 
-저장소 루트에서 실행한다. 별도의 실제 API 호출 플래그가 없으면 외부 연결 테스트 5개는 skip된다.
+저장소 루트에서 실행한다. 별도의 실제 API 호출 플래그가 없으면 외부 연결 테스트는 skip된다.
 
 ```bash
 uv run --project apps/core --locked python -m unittest discover -s apps/core/src/glance_core/rag/tests -v
@@ -12,6 +12,53 @@ uv run --project apps/core --locked python -m unittest discover -s apps/core/src
 `test_live_support.py`는 아래 smoke 도구의 설정·JSON/SSE 파서를 네트워크 없이 검사한다.
 `test_runtime.py`는 공개 생성 함수와 실제 어댑터를 HTTP 대역으로 연결해, Core 이벤트·오류·취소와
 클라이언트 수명을 확인한다. 운영 조립 함수는 테스트 전용 `live_support.py`를 사용하지 않는다.
+
+## Qdrant 1.20 BM25 실제 검사
+
+`test_lexical.py`는 실제 Kiwi 토큰화와 승인된 검색용 한국어 표현을 확인합니다.
+`test_bm25_live.py`는 별도 옵션을 켰을 때 임시 컬렉션을 생성해 native BM25의
+필터·무일치·원문 보존·Hybrid 결합을 확인하고 자신이 만든 컬렉션만 삭제합니다.
+임베딩·LLM API는 호출하지 않으며 Hybrid의 Dense 질의 벡터는 테스트용 고정값입니다.
+
+```bash
+RAG_RUN_BM25_LIVE_TESTS=1 RAG_BM25_TEST_URL=http://localhost:6333 \
+  uv run --project apps/core --locked python -m unittest discover \
+  -s apps/core/src/glance_core/rag/tests -p test_bm25_live.py -v
+```
+
+검색 품질 비교용 질의와 관련 문서는 `data/retrieval_cases.json`에 있습니다.
+같은 컬렉션·작품 범위·질의·final K에서 Dense/BM25/Hybrid를 비교합니다.
+관련 문서는 `parent_doc_id` 기준이며, 같은 부모의 여러 청크를 별도 정답으로 중복 집계하지 않습니다.
+초기 비교는 재작성·reranker를 끄고, 근거 부족 질문은 검색 결과의 유무가 아닌 생성 답변의
+사실 범위를 별도로 평가합니다. 소수의 회귀 사례는 일반적인 검색 품질 보장을 뜻하지 않습니다.
+
+## 2026-11-04 · Native BM25·Hybrid 검증
+
+기존 `data/qdrant/`를 별도 경로에 복사해 Qdrant 1.20.0에서 열었으며, 원본 저장 파일은 변경하지 않았다.
+현재 청크 파일과 기존 컬렉션의 370개 chunk ID가 일치했다. `glance_text_hybrid_v1`에 기존 벡터를
+재사용해 370개를 적재·대조했고, 승인된 벼루 표현은 1개 청크에만 적용됐다. 재시작 후에도
+`ready` 표식과 한국어 BM25 검색, 원문 본문 보존을 확인했다.
+
+RAG 검사 172개 중 164개가 통과하고 명시적 외부 연결 검사 8개는 건너뛰었다. 별도로 실제 Qdrant의
+BM25·필터·Hybrid 검사 3개, 적재 검사 21개, Core 회귀 153개, Web RAG 실험실 검사 40개가 통과했다.
+TypeScript 검사와 Vite 빌드도 통과했다. Chromium에서 세 모드의 실제 검색·LLM 응답·시간 표시·
+후보 비교·JSONL 다운로드와 390px 화면의 가로 넘침 여부를 확인했다.
+
+14개 고정 질의를 재작성·재정렬 없이 같은 컬렉션에서 한 번씩 실행한 검색 결과다. 부모 문서 기준으로
+집계했으며 Kiwi 예열 후의 시간이다. Dense·Hybrid는 각각 실제 질의 임베딩 API를 호출했다.
+
+| 검색 방식 | 기대 근거가 top-5에 포함된 질의 | MRR@5 | 검색 시간 p50 |
+| --- | ---: | ---: | ---: |
+| Dense | 14/14 | 0.798 | 163.15ms |
+| BM25 | 12/14 | 0.714 | 5.43ms |
+| Hybrid | 14/14 | 0.833 | 158.42ms |
+
+BM25는 “금빛은 어떻게 낸 건가요?”, “무학대사와는 어떤 관계인가요?”에서 빈 결과를 반환했다.
+이 결과는 의미·표기 차이에 대한 한계를 보여 주며, 일반적인 정확도나 운영 p95의 보장은 아니다.
+브라우저의 BM25 답변 1건에는 한국어 문장에 외국어 단어가 섞였으므로, 연결 성공을 생성 품질 합격으로
+해석하지 않는다. 상세 산출물은 Git에서 제외되는 `data/artifacts/knowledge-index/`의
+`hybrid-indexing-report.json`, `retrieval-evaluation-report.json`, `hybrid-restart-report.json`이다.
+검증 컬렉션의 `glance_text_hybrid_v1.snapshot`도 같은 디렉터리에 저장했다. 이 snapshot은 1.20에서 생성했다.
 
 ## Core용 runtime 실제 연결 테스트
 

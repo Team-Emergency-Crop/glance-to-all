@@ -2,12 +2,13 @@ import asyncio
 import json
 import logging
 import os
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from uuid import uuid4
 
 import grpc
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from google.protobuf.json_format import MessageToDict
 from pydantic import BaseModel, ValidationError
 
@@ -145,8 +146,14 @@ async def ready():
     raise HTTPException(503, detail="인식·음성·RAG 구현은 아직 연결되지 않았습니다.")
 
 
+def vision_timing(milliseconds: float) -> str:
+    return f'vision;dur={milliseconds:.1f};desc="Core-Vision gRPC round trip"'
+
+
 @app.post("/api/sessions/{session_id}/frames")
-async def recognize_frame(session_id: str, request: Request, frame_seq: int = Query(ge=0)):
+async def recognize_frame(
+    session_id: str, request: Request, http_response: Response, frame_seq: int = Query(ge=0)
+):
     session = request.app.state.sessions.get(session_id)
     if session is None:
         raise HTTPException(404, detail="활성 세션이 없습니다.")
@@ -162,11 +169,15 @@ async def recognize_frame(session_id: str, request: Request, frame_seq: int = Qu
     if frame_seq < session.next_frame_seq:
         raise HTTPException(409, detail="이미 수신한 프레임보다 오래된 요청입니다.")
     session.next_frame_seq = frame_seq + 1
+    # Vision 왕복 시간: gRPC 요청 전송 시작부터 응답 도착까지(전송·Vision 처리 포함). 개발용 측정값으로
+    # 응답 본문 계약은 바꾸지 않고 Server-Timing 헤더로 알린다.
+    started = time.perf_counter()
     try:
         response = await request.app.state.vision.recognize(
             session_id, str(uuid4()), frame_seq, bytes(image)
         )
     except grpc.aio.AioRpcError as error:
+        vision_ms = (time.perf_counter() - started) * 1000
         status = {
             grpc.StatusCode.UNIMPLEMENTED: 501,
             grpc.StatusCode.DEADLINE_EXCEEDED: 504,
@@ -175,8 +186,12 @@ async def recognize_frame(session_id: str, request: Request, frame_seq: int = Qu
             grpc.StatusCode.UNAVAILABLE: 503,
         }.get(error.code(), 502)
         raise HTTPException(
-            status, detail={"code": error.code().name, "message": error.details()}
+            status,
+            detail={"code": error.code().name, "message": error.details()},
+            headers={"Server-Timing": vision_timing(vision_ms)},
         ) from error
+    vision_ms = (time.perf_counter() - started) * 1000
+    http_response.headers["Server-Timing"] = vision_timing(vision_ms)
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
     change = session.artwork.observe(response.outcome, selected)
     # 자동해설은 WebSocket 연결이 붙인 실행기가 처리한다.

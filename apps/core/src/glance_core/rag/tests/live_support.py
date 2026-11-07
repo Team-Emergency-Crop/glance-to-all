@@ -203,7 +203,7 @@ class LiveDenseStore:
 
 def parse_decision(response: dict) -> Decision:
     """Jev의 native Choice 응답을 검사한다. yes/no의 정답 여부는 평가하지 않는다."""
-    choices, confidences = {}, []
+    choices, confidences = {}, {}
     try:
         for name in ("needs_retrieval", "needs_rewrite"):
             answer = response["answers"][name]
@@ -214,16 +214,16 @@ def parse_decision(response: dict) -> Decision:
             if not isinstance(probabilities, dict) or set(probabilities) != {"yes", "no"}:
                 raise ValueError
             values = [*probabilities.values(), confidence]
-            if any(isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v) or not 0 <= v <= 1 for v in values):
+            if any(isinstance(v, bool) or not isinstance(v, (float, int)) or not 0 <= v <= 1 for v in values):
                 raise ValueError
             if not math.isclose(sum(probabilities.values()), 1.0, abs_tol=0.001):
                 raise ValueError
             choices[name] = answer["choice"] == "yes"
-            confidences.append(confidence)
+            confidences[name] = confidence
     except (KeyError, TypeError, ValueError):
         raise LiveProbeError("Jev: 두 Choice 판단·확률·confidence 응답 형식 오류") from None
-    # 기존 내부 계약의 단일 confidence에 맞춘 보수적인 집계이며 정확도 지표가 아니다.
-    return Decision(**choices, confidence=min(confidences))
+    return Decision(**choices, retrieval_confidence=confidences["needs_retrieval"],
+                    rewrite_confidence=confidences["needs_rewrite"])
 
 
 class LiveJevDecision:

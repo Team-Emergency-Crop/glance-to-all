@@ -47,6 +47,7 @@ class RunInput(BaseModel):
     kind: Literal["intro", "question"]
     question: str = Field(default="", max_length=2000)
     preset: Literal["baseline", "conditional"] = "conditional"
+    retrieval_mode: Literal["dense", "bm25", "hybrid"] = "dense"
 
 
 class CancelInput(BaseModel):
@@ -110,7 +111,7 @@ async def run(session_id: UUID, body: RunInput, request: Request):
     lab = runtime(request)
     try:
         current = lab.start_run(str(session_id), run_id=str(body.run_id), kind=body.kind,
-                                question=body.question, preset=body.preset)
+                                question=body.question, preset=body.preset, retrieval_mode=body.retrieval_mode)
     except LabError as error:
         raise http_error(error) from error
 

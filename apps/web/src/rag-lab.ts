@@ -1,13 +1,13 @@
 import "./style.css";
 import "./rag-lab.css";
 import {
-  LAB_API, RunLog, createRun, exportRuns, requestJson, streamRun,
-  type Exhibit, type LabEvent, type LabRun,
+  LAB_API, RETRIEVAL_LABELS, RunLog, compareCandidates, createRun, exportRuns, modeReadiness,
+  requestJson, runRetrievalMode, streamRun,
+  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type RetrievalMode,
 } from "./rag-lab/client";
 import { RunClock, formatStageTiming } from "./rag-lab/timing";
 
 type Session = { session_id: string; artwork: { id: string; title: string }; history_limit: number };
-type Status = { ready: boolean; error: string | null; settings: Record<string, unknown>; configured: { embedding: boolean; llm: boolean; decision: boolean } };
 type DocumentGroup = { parent_doc_id: string; title: string; doc_type: string; source: string; source_url: string | null; chunks: Record<string, unknown>[] };
 type Documents = { artwork_id: string; documents: DocumentGroup[]; total_chunks: number };
 type ActiveRun = { id: string; sessionId: string; controller: AbortController; settled: Promise<void>; finish: () => void };
@@ -15,6 +15,7 @@ type ActiveRun = { id: string; sessionId: string; controller: AbortController; s
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const artworkInput = element<HTMLSelectElement>("artwork");
 const presetInput = element<HTMLSelectElement>("preset");
+const modeInput = element<HTMLSelectElement>("retrieval-mode");
 const questionInput = element<HTMLTextAreaElement>("question");
 const introButton = element<HTMLButtonElement>("generate-intro");
 const sendButton = element<HTMLButtonElement>("send-question");
@@ -24,7 +25,7 @@ const log = new RunLog();
 const runClock = new RunClock();
 let timingTimer: ReturnType<typeof setInterval> | null = null;
 let exhibits: Exhibit[] = [];
-let status: Status | null = null;
+let status: LabStatus | null = null;
 let session: Session | null = null;
 let active: ActiveRun | null = null;
 let closingRuns = 0;
@@ -54,14 +55,31 @@ function notice(message: string, error = false): void {
   target.dataset.error = String(error);
 }
 function currentExhibit(): Exhibit | undefined { return exhibits.find(item => item.id === artworkInput.value); }
+function selectedMode(): RetrievalMode { return modeInput.value as RetrievalMode; }
+function renderModeStatus(): void {
+  const ready = modeReadiness(status, selectedMode()), label = RETRIEVAL_LABELS[selectedMode()];
+  const pill = element("connection-badge");
+  pill.textContent = `${label} · ${ready.ready ? "설정·DB 준비됨" : "준비 필요"}`;
+  pill.dataset.state = ready.ready ? "ready" : "error";
+  if (status) {
+    const s = status.settings;
+    const embedding = selectedMode() === "bm25" ? "임베딩 API 사용 안 함" : `임베딩 ${text(s.embedding_model)}`;
+    element("model-summary").textContent = `생성 ${text(s.llm_model)} · ${embedding} · ${text(s.collection)}${!status.configured.decision ? " · Jev 키 미설정: 기준 방식 사용 가능" : ""}`;
+    for (const option of modeInput.options) {
+      const state = modeReadiness(status, option.value as RetrievalMode);
+      option.title = state.error ?? "설정과 검색 색인이 준비됐습니다.";
+    }
+  }
+}
 function updateControls(): void {
-  const ready = Boolean(session && !preparing && status?.ready);
+  const ready = Boolean(session && !preparing && modeReadiness(status, selectedMode()).ready);
   introButton.disabled = !ready || active !== null || closingRuns > 0;
   sendButton.disabled = !ready || active !== null || closingRuns > 0 || !questionInput.value.trim()
     || (presetInput.value === "conditional" && !status?.configured.decision);
   questionInput.disabled = !session || preparing;
   cancelButton.disabled = active === null;
   presetInput.disabled = active !== null;
+  modeInput.disabled = active !== null || closingRuns > 0;
   newSessionButton.disabled = !currentExhibit() || preparing;
   element("question-length").textContent = `${questionInput.value.length.toLocaleString()} / 2,000`;
   element<HTMLButtonElement>("download-selected").disabled = !log.find(selectedRunId);
@@ -106,7 +124,7 @@ function renderConversation(): void {
     const select = node("button", "", "turn-select");
     select.type = "button";
     select.setAttribute("aria-pressed", String(run.run_id === selectedRunId));
-    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
+    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${RETRIEVAL_LABELS[runRetrievalMode(run)]}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
     select.onclick = () => { selectedRunId = run.run_id; scheduleRender(); };
     heading.append(select, badge(statusLabel(run), run.status));
     item.append(heading, node("p", run.answer || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
@@ -157,6 +175,10 @@ function renderProcess(target: HTMLElement, run: LabRun): void {
     else section.append(node("p", run.status === "running" ? "해당 단계의 결과를 기다리고 있습니다." : "이 실행에서는 해당 단계의 결과가 전달되지 않았습니다.", "note"));
     target.append(section);
   }
+  for (const [type, title] of [["bm25_query", "BM25 · 토큰화한 검색 질의"], ["retrieval_fusion", "Hybrid · 순위 결합"]]) {
+    const event = latest(run, type);
+    if (event) { const section = card(title); section.append(jsonBlock(event.data)); target.append(section); }
+  }
   const finished = latest(run, "run_finished") || latest(run, "run_error") || latest(run, "run_cancelled");
   if (finished) {
     const section = card("전체 실행 · 종료 상태와 시간");
@@ -170,24 +192,36 @@ function renderProcess(target: HTMLElement, run: LabRun): void {
 }
 function renderEvidence(target: HTMLElement, run: LabRun): void {
   const retrieval = latest(run, "retrieval");
-  const final = list(retrieval?.data.evidence);
-  const candidates = list(latest(run, "retrieval_candidates")?.data.candidates);
-  const selected = new Set(final.map(row => text(row.chunk_id)));
-  const combined = new Map<string, Record<string, unknown>>();
-  for (const row of [...candidates, ...final]) combined.set(text(row.chunk_id), row);
+  const candidates = compareCandidates(run), mode = runRetrievalMode(run);
   if (retrieval) target.append(node("p", `검색 상태: ${text(retrieval.data.status)}${retrieval.data.reason ? ` · ${text(retrieval.data.reason)}` : ""}`, "note"));
-  if (!combined.size) {
+  if (!candidates.length) {
     addEmpty(target, retrieval ? "이 실행에는 검색 근거가 없습니다. 검색 생략·검색 불가·빈 결과는 실행 과정 탭에서 구분할 수 있습니다." : "검색 결과가 아직 없습니다.");
     return;
   }
-  target.append(node("p", `검색 후보 ${candidates.length || final.length}개 · 생성에 전달한 근거 ${final.length}개`, "note"));
-  let rank = 0;
-  for (const [id, row] of combined) {
-    const section = card(`${++rank}. ${text(row.title, "제목 없음")}`);
-    if (selected.has(id)) section.classList.add("selected-evidence");
+  target.append(node("p", `${RETRIEVAL_LABELS[mode]} · 검색 후보 ${candidates.length}개 · 생성에 전달한 근거 ${candidates.filter(row => row.selected).length}개`, "note"));
+  const columns = mode === "hybrid" ? ["dense", "bm25", "rrf"] as const : [mode];
+  const labels = { dense: "Dense 순위 / 코사인 점수", bm25: "BM25 순위 / 원점수", rrf: "결합 순위 / RRF 점수" };
+  const rankText = (value: CandidateRank | undefined) => value ? `#${value.rank} / ${value.score === undefined ? "미측정" : value.score.toFixed(4)}` : "—";
+  const table = node("table", "", "candidate-table"), head = node("tr");
+  for (const label of ["검색 후보", ...columns.map(column => labels[column]), "생성 근거"]) head.append(node("th", label));
+  const thead = node("thead"); thead.append(head); table.append(thead);
+  const body = node("tbody");
+  for (const candidate of candidates) {
+    const tr = node("tr"); tr.dataset.selected = String(candidate.selected);
+    tr.append(node("td", text(candidate.evidence.title, candidate.chunkId)));
+    for (const column of columns) tr.append(node("td", rankText(candidate[column])));
+    tr.append(node("td", candidate.selected ? "선택됨" : "")); body.append(tr);
+  }
+  table.append(body);
+  const scroll = node("div", "", "candidate-scroll"); scroll.append(table); target.append(scroll);
+  if (mode === "hybrid") target.append(node("p", "Dense와 BM25의 원점수는 척도가 다릅니다. RRF는 각 검색의 순위를 사용해 결합하며, 점수는 정답 확률이 아닙니다.", "note"));
+  for (const [index, candidate] of candidates.entries()) {
+    const row = candidate.evidence, id = candidate.chunkId;
+    const section = card(`${index + 1}. ${text(row.title, "제목 없음")}`);
+    if (candidate.selected) section.classList.add("selected-evidence");
     const badges = node("div", "", "evidence-badges");
-    badges.append(badge(row.doc_type === "background" ? "배경 지식" : "전시품 설명"), badge(selected.has(id) ? "생성 근거" : "검색 후보", selected.has(id) ? "ready" : undefined));
-    if (typeof row.score === "number") badges.append(badge(`점수 ${row.score.toFixed(4)}`));
+    badges.append(badge(row.doc_type === "background" ? "배경 지식" : "전시품 설명"), badge(candidate.selected ? "생성 근거" : "검색 후보", candidate.selected ? "ready" : undefined));
+    for (const column of columns) if (candidate[column]) badges.append(badge(`${column === "rrf" ? "RRF" : RETRIEVAL_LABELS[column]} ${rankText(candidate[column])}`));
     section.append(badges, node("p", text(row.text, "")), node("p", `${text(row.source)} · ${text(row.parent_doc_id)}`, "note"), node("p", id, "evidence-id"));
     const link = safeLink(row.source_url);
     if (link) section.append(link);
@@ -224,7 +258,7 @@ function renderInspector(): void {
   const state = element("run-state");
   state.textContent = run ? statusLabel(run) : "실행 전";
   state.dataset.state = run?.status ?? "";
-  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
+  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
   renderTiming();
   if (!run) { addEmpty(target, "실행 결과가 여기에 표시됩니다."); return; }
   if (selectedTab === "process") renderProcess(target, run);
@@ -244,12 +278,17 @@ function renderTiming(): void {
     (element("stages").children[index] as HTMLElement).dataset.state = timing.status === "completed" ? "done"
       : timing.status === "unavailable" || timing.status === "not_run" ? "skipped" : timing.status;
   }
-  for (const name of ["embedding", "dense_search"] as const) {
+  for (const name of ["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"] as const) {
     const timing = run ? runClock.stage(run, name) : { status: "waiting" as const };
     const target = element(`${name}-time`);
     target.textContent = formatStageTiming(timing, "milliseconds");
     target.dataset.state = timing.status;
   }
+  const processing = run ? runClock.embeddingProcessing(run) : { status: "waiting" as const };
+  const processingTarget = element("openai-processing-time");
+  processingTarget.textContent = processing.durationMs === undefined
+    ? formatStageTiming(processing, "milliseconds") : `${processing.durationMs.toFixed(1)} ms`;
+  processingTarget.dataset.state = processing.status;
   const terminal = run?.events.find(event => ["run_finished", "run_error", "run_cancelled"].includes(event.type));
   const firstText = run?.events.find(event => event.type === "text_delta");
   const firstMs = terminal?.data.first_text_ms ?? firstText?.elapsed_ms;
@@ -276,6 +315,10 @@ function renderDocuments(data: Documents): void {
     for (const chunk of group.chunks) {
       const section = card(`청크 ${typeof chunk.chunk_index === "number" ? chunk.chunk_index + 1 : ""}`);
       section.append(node("p", text(chunk.text, "")), node("p", text(chunk.chunk_id), "evidence-id"), details("원본 payload 보기", chunk));
+      if (typeof chunk.bm25_source_text === "string") section.append(details("BM25 검색 원문", chunk.bm25_source_text));
+      if (typeof chunk.bm25_text === "string") section.append(details("BM25 토큰화 결과", chunk.bm25_text));
+      const bm25 = chunk.bm25;
+      if (bm25) section.append(details("BM25 색인 메타데이터", bm25));
       container.append(section);
     }
     outer.append(container);
@@ -296,15 +339,13 @@ async function refreshStatus(): Promise<void> {
   const button = element<HTMLButtonElement>("refresh-status"), pill = element("connection-badge");
   button.disabled = true;
   try {
-    status = await requestJson<Status>("/status");
+    status = await requestJson<LabStatus>("/status");
     if (disposed) return;
-    pill.textContent = status.ready ? "설정·DB 준비됨" : "설정 확인 필요";
-    pill.dataset.state = status.ready ? "ready" : "error";
-    const s = status.settings;
-    element("model-summary").textContent = `생성 ${text(s.llm_model)} · 임베딩 ${text(s.embedding_model)} · ${text(s.collection)}${!status.configured.decision ? " · Jev 키 미설정: 기준 방식 사용 가능" : ""}`;
-    if (status.error) notice(status.error, true);
+    renderModeStatus();
+    const readiness = modeReadiness(status, selectedMode());
+    if (readiness.error) notice(readiness.error, true);
     else if (!active && !preparing) notice("작품을 선택해 해설을 생성하거나 질문을 실행하세요.");
-    if (status.ready && !session && currentExhibit() && !preparing) await replaceSession();
+    if (!session && currentExhibit() && !preparing) await replaceSession();
   } catch (error) {
     status = null;
     pill.textContent = "Core 연결 실패";
@@ -358,7 +399,8 @@ async function replaceSession(): Promise<void> {
     const documents = await requestJson<Documents>(`/exhibits/${encodeURIComponent(artwork.id)}/documents`, { signal: controller.signal });
     if (epoch !== selectionEpoch || disposed) return;
     renderDocuments(documents);
-    notice("새 대화를 시작했습니다. 이전 실행 상세는 다운로드할 수 있도록 브라우저에 남아 있습니다.");
+    const readiness = modeReadiness(status, selectedMode());
+    notice(readiness.error ?? "새 대화를 시작했습니다. 이전 실행 상세는 다운로드할 수 있도록 브라우저에 남아 있습니다.", !readiness.ready);
   } catch (error) {
     if (epoch !== selectionEpoch || disposed) { if (created) releaseSession(created.session_id); return; }
     if (error instanceof DOMException && error.name === "AbortError") return;
@@ -371,7 +413,7 @@ async function replaceSession(): Promise<void> {
   }
 }
 async function execute(kind: "intro" | "question"): Promise<void> {
-  if (!session || !status?.ready || active || closingRuns || preparing || disposed) return;
+  if (!session || !status || !modeReadiness(status, selectedMode()).ready || active || closingRuns || preparing || disposed) return;
   const question = kind === "intro" ? "이 전시품을 짧게 소개해 주세요." : questionInput.value.trim();
   if (!question || question.length > 2000) return;
   const preset = kind === "intro" ? "baseline" : presetInput.value as "baseline" | "conditional";
@@ -380,7 +422,8 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const settled = new Promise<void>(resolve => { finish = resolve; });
   const current: ActiveRun = { id: crypto.randomUUID(), sessionId: session.session_id, controller: new AbortController(), settled, finish };
   active = current;
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question });
+  const retrieval_mode = selectedMode();
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -389,7 +432,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   scheduleRender();
   updateControls();
   try {
-    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset }, event => {
+    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);
       const recorded = log.find(current.id);
@@ -446,6 +489,11 @@ function cleanup(): void {
 element<HTMLFormElement>("question-form").onsubmit = event => { event.preventDefault(); void execute("question"); };
 questionInput.oninput = updateControls;
 presetInput.onchange = updateControls;
+modeInput.onchange = () => {
+  renderModeStatus(); updateControls();
+  const readiness = modeReadiness(status, selectedMode());
+  notice(readiness.error ?? `${RETRIEVAL_LABELS[selectedMode()]} 검색으로 다음 실행을 진행합니다. 대화 이력은 유지됩니다.`, !readiness.ready);
+};
 artworkInput.onchange = () => void replaceSession();
 newSessionButton.onclick = () => void replaceSession();
 introButton.onclick = () => void execute("intro");

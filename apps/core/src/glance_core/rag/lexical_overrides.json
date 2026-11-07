@@ -1,0 +1,13 @@
+{
+  "schema_version": "gta-lexical-overrides-v1",
+  "rules": [
+    {
+      "id": "inkstone-legs-ko-v1",
+      "parent_doc_id": "exhibit:760_26990:collection_description",
+      "source_text_sha256": "839274b3edb191c32dabc6afa0d833f34405b998e5b8c815690bc9f058854f2d",
+      "source_text": "脚 13本中 1本缺失. (脚數 13個中 1個缺)",
+      "search_text": "다리 13개 중 1개 결손. (다리 수 13개 중 1개 결손)",
+      "reason": "사용자가 확인한 한국어 검색용 표현. 원문과 Dense 임베딩은 보존합니다."
+    }
+  ]
+}

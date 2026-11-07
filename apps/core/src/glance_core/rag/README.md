@@ -4,8 +4,9 @@
 검색이 필요하면 Query Rewriting(Optional) → Retrieval → Reranking(Optional)을 수행하고,
 검색 여부와 관계없이 하나의 공통 LLM 생성기로 답변합니다. 설정별 실행 흐름은 구현되어 있으며,
 Qdrant·Embedding·Jev·Luna는 `adapters.py`의 비동기 HTTP 어댑터로 연결합니다.
-Core 기준선 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공통 조립 함수를 재사용합니다.
-BM25·reranker는 후속 어댑터이며, 기존 음성 경로의 `FakeRag` 교체도 별도 통합입니다.
+Core RAG 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공통 조립 함수를 재사용합니다.
+BM25는 Kiwi 토큰화와 Qdrant 1.20의 영속 full-text 색인으로 연결합니다. Hybrid는 기존 RRF로
+Dense·BM25 결과를 결합합니다. 실제 reranker 어댑터는 후속 작업입니다.
 [RAG 실험실](lab/README.md)은 같은 서비스를 기존 Web·Core에서 호출하고 단계별 실제 입력·결과를 표시합니다.
 
 ## Core와의 계약
@@ -62,7 +63,7 @@ flowchart TD
 | `llm.py` | 전체 history·검색 상태·근거 조립, 주입한 TextModel 호출과 스트림 정리 |
 | `service.py` | 검색·재작성 필요 여부 판단, 검색 결과 정리, 공통 생성·Core 이벤트 스트림 |
 | `adapters.py` | Qdrant 조회와 임베딩·Jev·생성의 비동기 HTTP 호출, 오류·스트림 정리 |
-| `runtime.py` | 공통 어댑터 조립과 Core 기준선 인스턴스의 생성·종료, 시작 시 collection 검사 |
+| `runtime.py` | 공통 어댑터 조립과 Core RAG 인스턴스의 생성·종료, 시작 시 collection 검사 |
 | `trace.py` | 실행별 선택적 관찰 콜백. 실제 판단 적용·검색·프롬프트의 사본 전달 |
 | `lab/` | 실험용 HTTP API, 메모리 세션·history·취소와 시나리오 목록 |
 | `tests/` | 외부 API 없이 사용하는 대역과 서비스·검색기 단위 테스트 |
@@ -76,11 +77,23 @@ TTS 재생 시간은 후속 API 연결 후 평가합니다. Few-shot 예시는 �
 
 ## RAG 내부 판단·생성 계약
 
-Jev 어댑터의 `DecisionModel.decide(request)`는 `Decision(needs_retrieval, needs_rewrite, confidence)`를 반환합니다.
+Jev 어댑터의 `DecisionModel.decide(request)`는
+`Decision(needs_retrieval, needs_rewrite, retrieval_confidence, rewrite_confidence)`를 반환합니다.
 `needs_retrieval`은 새 사실을 답하거나 확인할 근거가 필요한지, `needs_rewrite`는 검색한다면
 질의의 생략·지칭 대상을 보완할 필요가 있는지 나타냅니다. 이는 정답이 Knowledge Base에 존재한다는 판단이 아닙니다.
 `RuleDecisionModel`과 키워드 기반 판단은 제거했습니다. 두 조건부 판단은 같은 Jev 결과를 공유하며,
 답변 생성은 항상 공통 생성기에 맡깁니다.
+
+각 `conditional` 판단은 자체 confidence를 `RAG_MIN_DECISION_CONFIDENCE`와 비교합니다.
+두 confidence의 최솟값으로 합치지 않습니다.
+
+| 원래 판단 | 해당 confidence | 적용 |
+| --- | --- | --- |
+| 필요함(`true`) | 관계없음 | 실행 |
+| 불필요함(`false`) | 기준값 이상 | 생략 |
+| 불필요함(`false`) | 기준값 미만 | 실행 |
+
+고정 `always`/`off` 설정은 우선하며, 검색을 생략하면 재작성도 생략합니다.
 
 `AnswerGenerator.stream(request, retrieval)`은 `RetrievalResult`를 받습니다.
 `llm.py`는 원질문·작품·언어·전체 `recent_dialogue`에 아래의 `retrieval` 상태와 `evidence`를
@@ -113,13 +126,16 @@ OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자�
 
 | 환경변수 | 기본값 | 동작 |
 | --- | --- | --- |
-| `RAG_RETRIEVAL_POLICY` | `always` | `always` 검색 사용 / `conditional` Jev의 검색 필요 여부 사용 |
-| `RAG_REWRITE_MODE` | `off` | `off` 원질의 / `always` 검색 경로에서 재작성 / `conditional` 필요할 때만 |
+| `RAG_RETRIEVAL_POLICY` | `conditional` | `always` 검색 사용 / `conditional` Jev의 검색 필요 여부 사용 |
+| `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 검색 경로에서 재작성 / `conditional` 필요할 때만 |
 | `RAG_RETRIEVAL_MODE` | `dense` | `dense` / `bm25` / `hybrid` |
 | `RAG_RERANK_ENABLED` | `false` | `true`일 때 후보를 재정렬한 뒤 최종 개수 제한 |
 | `RAG_DENSE_CANDIDATES`, `RAG_BM25_CANDIDATES` | 각 `20` | 검색기별 최대 후보 수 |
 | `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `5` | 재정렬 후보 수와 최종 근거 수 |
 | `RAG_RRF_K` | `2` | 0부터 시작하는 순위에 적용하는 RRF 상수 |
+| `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | 조건부 검색·재작성을 생략할 때 필요한 최소 confidence. 각각 독립 적용 |
+| `RAG_BM25_FIELD` | `bm25_text` | Kiwi 토큰 문자열을 저장한 BM25 payload 필드 |
+| `RAG_BM25_K1`, `RAG_BM25_B` | `1.2`, `0.75` | Qdrant TextQuery의 단어 빈도 포화·문서 길이 정규화 설정 |
 | `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | Jev 판단을 사용할 최소값. 평가로 조정할 시작값 |
 | `RAG_TIMEOUT_SECONDS` | `30` | 외부 단계 호출·다음 delta 대기 제한 |
 
@@ -153,23 +169,27 @@ BM25/reranker도 선택한 어댑터가 없으면 명시적으로 실패하며 D
 - 이전 `rules` 선택은 제거했습니다. Jev 판단을 쓰려면 `conditional`, 비교 기준 검색은 `always`를 선택합니다.
 - `RAG_REWRITE_DECIDER`는 삭제합니다. `RAG_REWRITE_MODE=conditional`의 판단자는 항상 Jev입니다.
 
-공통 `build_rag_service()`로 직접 조립할 때 두 작업 모두 Jev가 판단하게 하는 설정 예시는
-다음과 같습니다. Core용 `open_rag()`는 기준선만 허용하므로 이 설정을 거절합니다.
+Core의 `open_rag()`와 실험실이 사용하는 공통 `build_rag_service()` 모두 다음 설정을 지원합니다.
+두 작업을 모두 조건부로 설정해도 Jev는 턴당 한 번만 호출하며, 검색 생략 시 재작성도 생략합니다.
 
 ```dotenv
 RAG_RETRIEVAL_POLICY=conditional
 RAG_REWRITE_MODE=conditional
 ```
 
-`apps/core/.env.example`은 새 설정으로 갱신했으며 코드 기본값인 `always` 검색·`off` 재작성을 사용합니다.
+코드 기본값은 `conditional` 검색·`conditional` 재작성입니다. `apps/core/.env.example`이나 개인 `.env`에
+명시한 값은 코드 기본값보다 우선하므로, 재작성을 `off`로 지정하면 재작성하지 않습니다.
 기존 `.env`에는 위 두 폐기 변수를 삭제·교체해야 합니다. 새 템플릿 변경은 개인 `.env`에 자동 반영되지 않습니다.
-나머지 DB·모델·키·검색 방식 설정 이름은 유지합니다. 설정만으로 실제 Jev API가 연결되지는 않습니다.
+나머지 DB·모델·키·검색 방식 설정 이름은 유지합니다. 조건부 정책을 설정하면 공통 조립 함수가
+Jev 어댑터를 연결하며, 실제 호출에는 유효한 키와 외부 서비스 연결이 필요합니다.
 
 ## 경로별 처리와 한계
 
 - 코드의 문구 규칙으로 의미를 판단하지 않습니다. 인사·요약·명확화 답변도 모두 공통 LLM이 작성합니다.
-- Jev confidence가 낮거나 판단이 `TimeoutError`/`OSError`/`RagAdapterError`로 실패하면
-  **원질의 검색 + 재작성 생략**으로 돌아가며 로그를 남깁니다. 이는 `rewrite=always`보다 우선합니다.
+- Jev의 불필요(`false`) 판단을 낮은 confidence 때문에 실행으로 바꿀 때만 `low_confidence`
+  fallback을 기록합니다. 필요한 작업이라는 `true` 판단은 낮은 confidence에서도 그대로 적용합니다.
+- Jev 판단이 `TimeoutError`/`OSError`/`RagAdapterError`로 실패하면 검색을 수행하고,
+  재작성 모드가 `off`가 아니면 재작성도 시도하며 로그를 남깁니다. 키 누락은 기존처럼 초기화 오류입니다.
   API 어댑터는 공급자 SDK 오류를 `RagAdapterError`로 정규화합니다. 예상하지 못한 구현 오류와
   `CancelledError`는 전파하며, 검색·재작성·생성 단계의 장애를 이 fallback으로 숨기지 않습니다.
   confidence는 정답 확률이 아니며 임계값은 실제 질의로 평가해야 합니다.
@@ -181,7 +201,18 @@ RAG_REWRITE_MODE=conditional
   새 출처를 주장하지 않고, 지칭 대상이나 이전 답변이 없으면 LLM이 확인 질문을 하도록 합니다.
 - 재작성 결과는 검색에만 사용합니다. 생성기는 원래 질문과 원래 문맥을 받습니다.
   빈 재작성은 원질의로 돌아가고, 호출 실패나 잘못된 출력은 예외로 전달합니다.
-- 각 검색은 같은 작품 필터를 사용합니다. 필터 밖의 근거·같은 청크 ID의 내용 충돌은 어댑터 오류입니다.
+- 실제 검색은 현재 작품이 속한 전시관·전시실을 공통 범위로 사용합니다. 현재 작품의
+  `record_ids`로 `doc_type=exhibit` 자료만 조회하여 `metadata.rooms`의 위치 한 쌍을 확정하고,
+  Dense·BM25에 동일한 nested 필터를 전달합니다. 같은 방의 다른 작품과 배경 지식도 후보가 됩니다.
+  위치 누락·복수 위치·문서 간 불일치는 오류이며, 전체 검색으로 대체하지 않습니다.
+  전시실 밖의 근거·같은 청크 ID의 내용 충돌도 어댑터 오류입니다.
+- 생성 입력에는 검색 범위와 근거의 `record_ids`, `rooms`, `linked_to_current_artwork`를 전달합니다.
+  다른 작품의 제작 시기·재질·출토지를 현재 작품의 사실로 적용하지 않도록 구분합니다.
+  실험실의 연결 자료 목록은 현재 작품의 `record_ids` 필터를 유지합니다.
+- BM25는 문서 적재와 같은 Kiwi 규칙으로 질의를 토큰화하고 `bm25_text`를 검색합니다.
+  문서 빈도·길이 통계와 BM25 scoring은 Qdrant가 관리하며 Core 기동 시 문서 색인을 다시 만들지 않습니다.
+  한글·한자 혼용 원문을 보존하고, 승인된 벼루의 한국어 표현은 검색용 파생 필드에만 적용합니다.
+  반환되는 Evidence의 본문·출처는 Dense와 동일한 원문입니다.
 - Hybrid는 Dense와 BM25를 병렬 실행한 뒤 `sum(1 / (RRF_K + zero_based_rank))`로 결합합니다.
   중복 청크는 한 번만 반환하고 동점은 chunk_id 순으로 결정합니다. 원점수 척도를 섞지 않습니다.
 - Reranker는 넓은 후보 목록을 받아 순서·점수만 바꿀 수 있습니다. 새 근거나 본문·출처 변경은 거절합니다.
@@ -196,8 +227,12 @@ RAG_REWRITE_MODE=conditional
 ## 인스턴스 생성·종료와 어댑터 연결
 
 Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 `RagSettings.from_env()`로 읽고,
-검색 `always`·재작성 `off`·`dense`·재정렬 끔 기준선을 검증합니다. 다른 정책은 자동으로
-덮어쓰지 않고 설정 오류를 반환합니다. 기준선에는 Jev 키가 필요하지 않습니다.
+실험실과 동일한 공통 조립·정책 검증을 사용합니다. 검색 `always`/`conditional`,
+재작성 `off`/`always`/`conditional`, Dense/BM25/Hybrid 검색 방식을 조합할 수 있습니다.
+기본값은 `conditional` 검색·`conditional` 재작성·Dense이며, `RAG_DECISION_API_KEY`가 필요합니다.
+환경변수로 검색·재작성 모두 고정 정책을 선택하면 Jev 키 없이 사용할 수 있습니다.
+조건부 검색에서 Jev가 검색을 생략하면 전시실 조회·임베딩·검색·재작성 없이 질문·문맥·이력으로 생성합니다.
+`always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다. 실제 reranker는 양쪽 모두 미지원입니다.
 
 ```python
 from glance_core.rag import open_rag
@@ -207,10 +242,12 @@ async with open_rag(artwork_to_record_ids) as rag:
     ...
 ```
 
-시작 시 필수 임베딩·생성 키와 매핑을 검증하고 기존 collection의 모델·차원·거리 계약을
-조회합니다. 모델 호출·색인 생성은 하지 않습니다. 초기화 실패·본문 예외·취소 시에도
+시작 시 선택 모드의 필수 키와 매핑을 검증하고 기존 collection의 Dense 또는 BM25 계약을
+조회합니다. BM25 단독 검색에는 임베딩 키가 필요하지 않습니다. 모델 호출·색인 생성은 하지 않습니다. 초기화 실패·본문 예외·취소 시에도
 소유한 HTTP 클라이언트를 닫습니다. 진행 중인 턴과 반환 스트림은 Core가 블록 종료 전에 정리합니다.
 설정을 직접 준비하면 `open_rag(mapping, settings=settings)`로 전달할 수 있습니다.
+같은 설정·작품 문맥·질문을 주면 실험실과 같은 RAG workflow를 실행합니다. 실험실의
+자동 해설 문구·프리셋 선택·상세 기록 화면은 호출자 기능이며 Core의 세션·자동 해설 정책을 덮어쓰지 않습니다.
 Core lifespan 적용과 환경변수는 [인수 문서](../../../../../docs/rag-core-handoff.md)를 참고합니다.
 
 실험실은 `runtime.py`의 `build_rag_service()`에 설정·열린 클라이언트·작품 매핑·선택적 관찰자를
@@ -245,7 +282,9 @@ service = RagService(
 ```
 
 실제 클라이언트 생성·종료는 조립한 쪽이 소유합니다. 한 턴 종료로 공유 클라이언트를 닫지 않습니다.
-현재 `glance_text_v1`은 Dense 전용이므로 BM25 도입 시 색인 계약·적재·검증을 별도로 확장해야 합니다.
+기존 `glance_text_v1`은 Dense 전용으로 사용할 수 있습니다. BM25·Hybrid에는
+`--with-bm25`로 구축한 컬렉션(예: `glance_text_hybrid_v1`)과 `metadata.glance_bm25` 계약이 필요합니다.
+같은 컬렉션에서 세 검색 방식을 비교할 수 있으며, 원래 Dense 벡터를 재임베딩하지 않습니다.
 공급자 의존성은 Core의 선언과 lock을 함께 갱신합니다. 현재 실제 HTTP 어댑터는 `httpx`,
 실험 응답의 취소 정리는 `anyio`를 직접 의존성으로 사용합니다.
 
@@ -258,7 +297,7 @@ uv run --project apps/core --locked python -m unittest discover -s apps/core/src
 ```
 
 RAG 테스트는 정책 2×3 조합의 Jev 호출 수·두 판단값 적용·판단 실패 복구·폐기 설정 거절과,
-검색 모드별 호출·RRF·동일 작품 필터·재정렬·입력 snapshot·Core 이벤트 타입 및
+검색 모드별 호출·RRF·동일 전시실 필터·재정렬·입력 snapshot·Core 이벤트 타입 및
 인사·요약·근거 부족·작품 미확정 모두가 공통 LLM 경로를 거치는지 검사합니다.
 Core의 고정 안내 콜백이 호출되지 않는 것과 오류·취소·소비자 조기 종료도 검사합니다.
 기존 CI의 `apps/core/tests` 검색에는 이 디렉터리가

@@ -3,11 +3,17 @@
 
 export type UploadSkipReason = "no-session" | "busy" | "stale-session";
 
+/** 전송 시간(ms). uploadMs는 요청 시작부터 응답 본문 수신까지, visionMs는 Core가 잰 Core↔Vision gRPC 왕복입니다. */
+export interface UploadTimings {
+  uploadMs: number;
+  visionMs?: number;
+}
+
 export type UploadResult =
-  | { status: "sent"; seq: number; body: unknown }
+  | ({ status: "sent"; seq: number; body: unknown } & UploadTimings)
   | { status: "skipped"; reason: UploadSkipReason }
   // 조용히 로그만 남기는 서버 응답(404/409/413/415/422/429/501/503 등)입니다.
-  | { status: "rejected"; seq: number; httpStatus: number }
+  | ({ status: "rejected"; seq: number; httpStatus: number } & UploadTimings)
   // 취소됐거나 응답이 왔을 때 이미 다른 세션이어서 버린 요청입니다.
   | { status: "discarded"; seq: number }
   | { status: "failed"; seq: number; message: string };
@@ -17,6 +23,20 @@ export interface FrameUploaderOptions {
   log?: (message: string) => void;
   /** 예: "" (같은 출처). 끝의 슬래시는 쓰지 않습니다. */
   baseUrl?: string;
+}
+
+/** Core의 `Server-Timing: vision;dur=123.4` 헤더에서 Vision 왕복 시간을 읽습니다. 없으면 undefined입니다. */
+export function readVisionTiming(header: string | null): number | undefined {
+  for (const metric of header?.split(",") ?? []) {
+    const [name, ...params] = metric.trim().split(";");
+    if (name.trim() !== "vision") continue;
+    for (const param of params) {
+      const [key, value] = param.trim().split("=");
+      const duration = Number(value);
+      if (key === "dur" && value !== undefined && Number.isFinite(duration) && duration >= 0) return duration;
+    }
+  }
+  return undefined;
 }
 
 export class FrameUploader {
@@ -74,6 +94,11 @@ export class FrameUploader {
     // 서버는 받은 순번을 소비하므로, 실패해도 같은 순번을 다시 쓰지 않습니다.
     const seq = this.#nextSeq++;
     const current = () => this.#controller === controller && this.#sessionId === sessionId;
+    const started = performance.now();
+    const timings = (response: Response): UploadTimings => {
+      const visionMs = readVisionTiming(response.headers.get("server-timing"));
+      return { uploadMs: performance.now() - started, ...(visionMs === undefined ? {} : { visionMs }) };
+    };
     try {
       const url = `${this.#baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/frames?frame_seq=${seq}`;
       const response = await this.#fetch(url, {
@@ -85,7 +110,7 @@ export class FrameUploader {
       if (!current()) return this.#discard(seq);
       if (!response.ok) {
         this.#log(`프레임 #${seq} 거절: HTTP ${response.status}`);
-        return { status: "rejected", seq, httpStatus: response.status };
+        return { status: "rejected", seq, httpStatus: response.status, ...timings(response) };
       }
       let body: unknown = null;
       try {
@@ -95,7 +120,7 @@ export class FrameUploader {
       }
       if (!current()) return this.#discard(seq);
       this.#log(`프레임 #${seq} 응답 수신`);
-      return { status: "sent", seq, body };
+      return { status: "sent", seq, body, ...timings(response) };
     } catch (error) {
       if (controller.signal.aborted || !current()) return this.#discard(seq);
       const message = error instanceof Error ? error.message : String(error);

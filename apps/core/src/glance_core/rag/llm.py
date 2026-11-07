@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import asdict
 
 from .interfaces import TextModel
 from .prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
@@ -61,10 +62,15 @@ class PromptAnswerGenerator:
         if not isinstance(retrieval, RetrievalResult):
             raise RagAdapterError("생성기에는 RetrievalResult가 필요합니다")
         data["retrieval"] = {"status": retrieval.status.value, "reason": retrieval.reason}
+        if retrieval.scope is not None:
+            data["retrieval"]["scope"] = asdict(retrieval.scope)
         data["evidence"] = [
             {"chunk_id": item.chunk_id, "parent_doc_id": item.parent_doc_id,
              "title": item.title, "doc_type": item.doc_type, "text": item.text,
-             "source": item.source, "source_url": item.source_url}
+             "source": item.source, "source_url": item.source_url,
+             "record_ids": list(item.record_ids), "rooms": [asdict(room) for room in item.rooms],
+             "linked_to_current_artwork": (bool(set(retrieval.scope.record_ids).intersection(item.record_ids))
+                                           if retrieval.scope is not None else None)}
             for item in retrieval.evidence
         ]
         input_text = json.dumps(data, ensure_ascii=False)

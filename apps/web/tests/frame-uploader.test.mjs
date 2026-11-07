@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FrameUploader } from "../src/capture/frame-uploader.ts";
+import { FrameUploader, readVisionTiming } from "../src/capture/frame-uploader.ts";
 
 const jpeg = () => new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: "image/jpeg" });
 
@@ -149,7 +149,9 @@ test("error statuses are logged quietly and do not throw", async () => {
     const pending = uploader.submit("s1", jpeg());
     calls[0].gate.resolve();
     const result = await pending;
-    assert.deepEqual(result, { status: "rejected", seq: 0, httpStatus: code });
+    const { uploadMs, ...rest } = result;
+    assert.deepEqual(rest, { status: "rejected", seq: 0, httpStatus: code });
+    assert.ok(uploadMs >= 0);
     assert.match(logs.at(-1), new RegExp(String(code)));
     assert.equal(uploader.busy, false);
     // 거절된 순번은 소비된 것으로 보고 다음 요청은 다음 순번을 씁니다.
@@ -181,4 +183,30 @@ test("a non-JSON success body still counts as sent", async () => {
   assert.equal(result.status, "sent");
   assert.equal(result.body, null);
   await tick();
+});
+
+test("sent and rejected results carry upload time and Core's Vision round trip", async () => {
+  const { uploader, calls } = harness(() => new Response("{}", {
+    status: 200, headers: { "Server-Timing": 'vision;dur=187.4;desc="Core-Vision gRPC round trip"' },
+  }));
+  uploader.setSession("s1");
+  const pending = uploader.submit("s1", jpeg());
+  calls[0].gate.resolve();
+  const result = await pending;
+  assert.equal(result.visionMs, 187.4);
+  assert.ok(result.uploadMs >= 0);
+
+  const timeout = harness(() => new Response("{}", { status: 504, headers: { "Server-Timing": "vision;dur=2001.0" } }));
+  timeout.uploader.setSession("s1");
+  const rejected = timeout.uploader.submit("s1", jpeg());
+  timeout.calls[0].gate.resolve();
+  assert.equal((await rejected).visionMs, 2001);
+});
+
+test("readVisionTiming ignores other metrics and malformed durations", () => {
+  assert.equal(readVisionTiming(null), undefined);
+  assert.equal(readVisionTiming("db;dur=5, vision;desc=x;dur=12.5"), 12.5);
+  assert.equal(readVisionTiming("vision;dur=abc"), undefined);
+  assert.equal(readVisionTiming("vision;dur=-1"), undefined);
+  assert.equal(readVisionTiming("visionx;dur=3"), undefined);
 });

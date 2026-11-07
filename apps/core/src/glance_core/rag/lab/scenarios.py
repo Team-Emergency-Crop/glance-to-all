@@ -1,6 +1,6 @@
 """시나리오의 작품·질문만 포함합니다. 기대 답변은 생성 입력에 포함하지 않습니다."""
 
-INTRO_QUESTION = "이 전시품을 짧게 소개해 주세요."
+INTRO_QUESTION_TEMPLATE = "{title}에 대해 짧게 소개해 주세요."
 SCENARIOS = [
     {
         "id": "760_27001",
