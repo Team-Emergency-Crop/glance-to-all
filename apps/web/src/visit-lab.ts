@@ -2,6 +2,7 @@ import "./style.css";
 import "./capture-lab.css";
 import "./s1-lab.css";
 import { centerRoi, computeFrameMetrics } from "./capture/frame-metrics";
+import { setupFrameTimingPanel } from "./capture/frame-timing-panel";
 import { FrameUploader, type UploadResult } from "./capture/frame-uploader";
 import { DEG_TO_RAD, MotionGate, rotationMagnitude } from "./capture/motion";
 import { pickBestIndex, stillFrameScore } from "./capture/still-capture";
@@ -35,6 +36,7 @@ const startButton = element<HTMLButtonElement>("start");
 const stopButton = element<HTMLButtonElement>("stop");
 const manualButton = element<HTMLButtonElement>("manual-send");
 const renderTimings = setupTimingPanel(element("events-heading").parentElement!);
+const recordFrameTiming = setupFrameTimingPanel(element("events-heading").parentElement!);
 
 const setText = (id: string, text: string) => {
   element(id).textContent = text;
@@ -345,6 +347,7 @@ async function runBurst(sessionId: string) {
   const epoch = motionEpoch;
   const interrupted = () => !stream || motionEpoch !== epoch || gate.state !== "STILL";
   const frames: BurstFrame[] = [];
+  const burstStarted = performance.now();
   try {
     for (let index = 0; index < BURST_COUNT; index++) {
       if (index > 0) await sleep(BURST_INTERVAL_MS);
@@ -352,9 +355,13 @@ async function runBurst(sessionId: string) {
       frames.push(grabFrame());
     }
     const best = frames[pickBestIndex(frames.map((frame) => frame.score))];
+    const selected = performance.now();
     const blob = await encodeForUpload(best.canvas);
+    const encodeMs = performance.now() - selected;
     if (interrupted()) return log("버스트 취소: 인코딩 중 이동 감지 · 전송 안 함");
-    report(await uploader.submit(sessionId, blob), blob.size);
+    const result = await uploader.submit(sessionId, blob);
+    recordFrameTiming({ sessionId, trigger: "still", jpegBytes: blob.size, selectMs: selected - burstStarted, encodeMs }, result);
+    report(result, blob.size);
   } catch (error) {
     log(`캡처 실패: ${errorText(error)}`);
   } finally {
@@ -370,8 +377,13 @@ async function manualSend() {
   if (bursting || !uploader.canSend) return setText("upload-status", "이전 프레임을 처리 중입니다.");
   bursting = true;
   try {
-    const blob = await encodeForUpload(grabFrame().canvas);
-    report(await uploader.submit(sessionId, blob), blob.size);
+    const frame = grabFrame();
+    const encodeStarted = performance.now();
+    const blob = await encodeForUpload(frame.canvas);
+    const encodeMs = performance.now() - encodeStarted;
+    const result = await uploader.submit(sessionId, blob);
+    recordFrameTiming({ sessionId, trigger: "manual", jpegBytes: blob.size, encodeMs }, result);
+    report(result, blob.size);
   } catch (error) {
     setText("upload-status", `수동 전송 실패: ${errorText(error)}`);
     log(`수동 전송 실패: ${errorText(error)}`);

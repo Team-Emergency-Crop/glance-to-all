@@ -4,6 +4,7 @@ import os
 import unittest
 from unittest import mock
 
+import grpc
 from fastapi.testclient import TestClient
 from glance.v1 import common_pb2, vision_pb2
 
@@ -15,7 +16,10 @@ class FakeVision:
         self.queue = []
 
     async def recognize(self, session_id, request_id, frame_seq, image):
-        return self.queue.pop(0)
+        response = self.queue.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     async def close(self):
         pass
@@ -48,7 +52,7 @@ class FramesArtworkTest(unittest.TestCase):
         self.session = app.state.sessions.get(self.session_id)
         self.seq = 0
 
-    def send(self, response):
+    def send(self, response, status_code=200):
         self.vision.queue.append(response)
         reply = self.client.post(
             f"/api/sessions/{self.session_id}/frames",
@@ -57,7 +61,7 @@ class FramesArtworkTest(unittest.TestCase):
             headers={"content-type": "image/jpeg"},
         )
         self.seq += 1
-        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.status_code, status_code)
         return reply
 
     def test_three_same_artwork_frames_confirm_current(self):
@@ -88,6 +92,17 @@ class FramesArtworkTest(unittest.TestCase):
         )
         self.assertNotIn("selected_artwork", reply.json())
         self.assertIsNone(self.session.artwork.current)
+
+    def test_vision_round_trip_is_reported_in_server_timing(self):
+        reply = self.send(recognized("a"))
+        self.assertRegex(reply.headers["server-timing"], r"^vision;dur=\d+\.\d;")
+
+    def test_vision_error_still_reports_server_timing(self):
+        error = grpc.aio.AioRpcError(
+            grpc.StatusCode.DEADLINE_EXCEEDED, grpc.aio.Metadata(), grpc.aio.Metadata(), "timeout"
+        )
+        reply = self.send(error, status_code=504)
+        self.assertRegex(reply.headers["server-timing"], r"^vision;dur=\d+\.\d;")
 
 
 if __name__ == "__main__":
