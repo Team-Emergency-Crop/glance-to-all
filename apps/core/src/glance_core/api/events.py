@@ -83,6 +83,8 @@ class ErrorPayload(BaseModel):
     code: str
     message: str
     retryable: bool = False
+    stage: str | None = None
+    artwork_id: str | None = None
     timings: TimingValues | None = None
 
 

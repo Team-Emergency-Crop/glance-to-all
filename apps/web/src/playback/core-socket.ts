@@ -98,6 +98,7 @@ interface CoreSocketCallbacks {
   onState(state: CoreSocketState, message: string, sessionId: string | null): void;
   onTranscript(text: string): void;
   onError(message: string): void;
+  onLog?(message: string): void;
   onTimings?(snapshot: TurnTimingSnapshot): void;
 }
 
@@ -328,6 +329,7 @@ export class CoreAudioSocket {
       };
       this.notifyTimings();
       if (utteranceId == null) this.utterance = null;
+      this.callbacks.onLog?.(`Core 턴 시작 · ${this.timings.trigger} · 세션=${this.sessionId} · 작품=${this.timings.artworkId ?? "없음"} · 턴=${ref.turnId}`);
     } else if (event.type === "transcript") {
       if (this.currentTurn(payload.turn_id)) {
         if (typeof payload.text !== "string") throw new Error("Core 전사 결과가 올바르지 않습니다.");
@@ -337,6 +339,7 @@ export class CoreAudioSocket {
     } else if (event.type === "turn_end") {
       if (this.currentTurn(payload.turn_id)) {
         if (!integer(payload.total_chunks)) throw new Error("Core 출력 개수가 올바르지 않습니다.");
+        this.callbacks.onLog?.(`Core 전송 완료 · 턴=${payload.turn_id} · WAV=${payload.total_chunks}개 (재생 완료는 별도)`);
         this.observeTimings(payload.timings);
         // 질문 전송이 끝나면 다음 Core 턴을 허용한다. 실제 재생 완료는 수신부가 판단한다.
         this.utterance = null;
@@ -347,6 +350,7 @@ export class CoreAudioSocket {
       }
     } else if (event.type === "turn_cancel") {
       if (this.currentTurn(payload.turn_id)) {
+        this.callbacks.onLog?.(`Core 턴 취소 · 턴=${payload.turn_id} · 사유=${typeof payload.reason === "string" ? payload.reason : "미제공"}`);
         this.finishTimings("cancelled");
         this.receiver.cancel(this.ref!);
         this.ref = null;
@@ -363,7 +367,13 @@ export class CoreAudioSocket {
         this.receiver.stop();
         if (this.utterance) this.utterance.state = "discarded";
       }
-      this.callbacks.onError(`${payload.code}: ${payload.message}`);
+      const details = [
+        id(payload.stage) ? `단계=${payload.stage}` : null,
+        id(payload.artwork_id) ? `작품=${payload.artwork_id}` : null,
+        id(payload.turn_id) ? `턴=${payload.turn_id}` : null,
+        typeof payload.retryable === "boolean" ? `재시도 가능=${payload.retryable}` : null,
+      ].filter(Boolean);
+      this.callbacks.onError(`${payload.code}: ${payload.message}${details.length ? ` · ${details.join(" · ")}` : ""}`);
     } else {
       throw new Error("지원하지 않는 Core 음성 이벤트입니다.");
     }

@@ -145,6 +145,7 @@ function renderStartControls() {
 
 const core = new CoreAudioSocket(receiver, {
   onTimings: renderTimings,
+  onLog: log,
   onState(state, message, sessionId) {
     const labels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
     element("core-state").textContent = labels[state];

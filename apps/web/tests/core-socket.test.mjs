@@ -56,6 +56,7 @@ async function scenario(run) {
   const errors = [];
   const transcripts = [];
   const timings = [];
+  const logs = [];
   let plays = 0;
   const receiver = new AudioReceiver({
     enqueue(entries) { items.push(...entries); }, play() { plays++; }, stop() { items.length = 0; },
@@ -66,13 +67,14 @@ async function scenario(run) {
     onState: state => states.push(state), onError: message => errors.push(message),
     onTranscript: text => transcripts.push(text),
     onTimings: snapshot => timings.push(snapshot),
+    onLog: message => logs.push(message),
   });
   core.connect("ws://local/ws/session");
   const ws = sockets[0];
   ws.message({ type: "session.created", session_id: "s1" });
   let seq = 0;
   const emit = (type, payload, session_id = "s1") => ws.message({ type, payload, session_id, seq: seq++ });
-  try { await run({ core, ws, sockets, receiver, items, states, errors, transcripts, timings, emit, plays: () => plays }); }
+  try { await run({ core, ws, sockets, receiver, items, states, errors, transcripts, timings, logs, emit, plays: () => plays }); }
   finally {
     core.dispose();
     if (original) Object.defineProperty(globalThis, "WebSocket", original);
@@ -80,6 +82,67 @@ async function scenario(run) {
   }
 }
 const segment = (audio = new Float32Array([0.5, -0.5, 0])) => ({ audio, sampleRate: 16000, durationMs: audio.length / 16 });
+
+test("a candidate begun before recognition never interrupts narration after recognition", () => scenario(async ({ core, ws, emit, receiver, items }) => {
+  let recognized = false;
+  let options;
+  const vad = new VadSession({
+    canStartSpeech: () => recognized,
+    onSpeechStart() {},
+    onSpeechRealStart: () => core.speechStart(),
+    onSpeechEnd: audio => core.speechEnd(audio),
+    onVADMisfire() {}, onState() {}, onProbability() {}, onError() {}, onLog() {},
+  }, async value => {
+    options = value;
+    return { async start() {}, reset() {}, async dispose() {} };
+  });
+  try {
+    await vad.start({
+      stream: { getAudioTracks: () => [{ readyState: "live", muted: false }] },
+      audioContext: { state: "running" },
+    });
+    options.onSpeechStart();
+    recognized = true;
+    emit("turn_start", { turn_id: "t1" });
+    ws.message(audioFrame());
+    options.onSpeechRealStart();
+    options.onSpeechEnd(new Float32Array(16000));
+    assert.equal(ws.sent.length, 0);
+    assert.equal(receiver.snapshot.ref.turnId, "t1");
+    assert.equal(items.length, 1);
+
+    options.onSpeechStart();
+    options.onSpeechRealStart();
+    options.onSpeechRealStart();
+    assert.equal(JSON.parse(ws.sent[0]).type, "speech_start");
+    assert.equal(ws.sent.length, 1);
+    assert.equal(items.length, 0);
+    options.onSpeechEnd(new Float32Array(16000));
+    assert.ok(ws.sent[1] instanceof ArrayBuffer);
+    assert.equal(JSON.parse(ws.sent[2]).type, "speech_end");
+  } finally { await vad.dispose(); }
+}));
+
+test("event logs correlate narration lifecycle and error stage without exposing extra provider fields", () => scenario(({ emit, ws, logs, errors }) => {
+  emit("turn_start", { turn_id: "t1", artwork_id: "art-a" });
+  emit("turn_cancel", { turn_id: "t1", reason: "artwork_changed" });
+  emit("turn_start", { turn_id: "t2", artwork_id: "art-b" });
+  ws.message(audioFrame({ turn_id: "t2" }));
+  emit("turn_end", { turn_id: "t2", total_chunks: 1 });
+  emit("error", {
+    turn_id: "t2", artwork_id: "art-b", stage: "tts", code: "RATE_LIMIT",
+    message: "사용 한도", retryable: true, provider_body: "private-detail",
+  });
+  assert.match(logs[0], /auto_commentary.*세션=s1.*작품=art-a.*턴=t1/);
+  assert.match(logs[1], /턴=t1.*artwork_changed/);
+  assert.match(logs[3], /턴=t2.*WAV=1개/);
+  assert.equal(errors[0], "RATE_LIMIT: 사용 한도 · 단계=tts · 작품=art-b · 턴=t2 · 재시도 가능=true");
+  assert.equal(errors[0].includes("private-detail"), false);
+  const before = logs.length;
+  emit("turn_cancel", { turn_id: "t1", reason: "barge_in" });
+  assert.equal(logs.length, before);
+  assert.equal(ws.sent.length, 0);
+}));
 
 for (const trigger of ["auto_commentary", "user_speech"]) {
   test(`VAD candidates and short misfires preserve ${trigger}; confirmed speech interrupts once`, () => scenario(async ({ core, ws, emit, receiver, items, timings }) => {
@@ -470,7 +533,7 @@ test("turn errors stop automatic narration locally and allow the next question",
   emit("error", { turn_id: "t1", client_utterance_id: null, code: "TTS_FAILED", message: "provider failed" });
   assert.equal(items.length, 0);
   assert.equal(core.ready, true);
-  assert.deepEqual(errors, ["TTS_FAILED: provider failed"]);
+  assert.deepEqual(errors, ["TTS_FAILED: provider failed · 턴=t1"]);
   ws.message(audioFrame({ chunk_seq: 1 }));
   emit("turn_end", { turn_id: "t1", total_chunks: 2 });
   const id = core.speechStart();

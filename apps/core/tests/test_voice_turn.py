@@ -6,6 +6,8 @@ import struct
 import unittest
 from unittest.mock import patch
 
+from glance.v1 import common_pb2
+
 from fake_rag import FakeRag
 from glance_core.orchestration.rag_port import TextDelta
 from glance_core.orchestration.sessions import SessionStore
@@ -120,6 +122,8 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
                 "code": "RATE_LIMIT",
                 "message": "호출 한도 초과",
                 "retryable": True,
+                "stage": "stt",
+                "artwork_id": None,
             },
         )
 
@@ -245,11 +249,36 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
         event = self.out[-1][1]
         self.assertEqual(event["type"], "error")
         self.assertEqual(event["payload"]["code"], "INTERNAL_ERROR")
+        self.assertEqual(event["payload"]["stage"], "rag")
         self.assertEqual(event["payload"]["turn_id"], turn_id)
         self.assertEqual(event["payload"]["client_utterance_id"], "U9")
         self.assertFalse(event["payload"]["retryable"])
         self.assertNotIn("boom", event["payload"]["message"])
         self.assertEqual([m.text for m in self.session.history.snapshot()], ["이 유물은 무엇인가요?"])
+
+    async def test_unexpected_errors_report_the_failed_stage_and_artwork_without_private_details(self):
+        async def broken(*args):
+            raise RuntimeError("private-provider-detail")
+
+        for stage in ("stt", "tts", "send"):
+            with self.subTest(stage=stage):
+                self.out.clear()
+                self.session.artwork.current = common_pb2.ArtworkRef(artwork_id="art-a")
+                turn_id = self.session.start_turn("U-stage")
+                voice = FakeVoice(transcribe_error=RuntimeError("private-provider-detail") if stage == "stt" else None)
+                if stage == "tts":
+                    voice.on_synthesize = broken
+                with self.assertLogs("glance_core.orchestration.voice_turn", level="WARNING") as logs:
+                    await run_voice_turn(
+                        self.session, turn_id, PCM, voice, FakeRag(), self.send_event,
+                        broken if stage == "send" else self.send_binary,
+                    )
+                payload = self.out[-1][1]["payload"]
+                self.assertEqual(payload["code"], "INTERNAL_ERROR")
+                self.assertEqual(payload["stage"], stage)
+                self.assertEqual(payload["artwork_id"], "art-a")
+                self.assertNotIn("private-provider-detail", json.dumps(payload))
+                self.assertIn(f"session_id={self.session.session_id}", logs.output[-1])
 
     async def test_new_turn_cancels_previous_task_without_late_output(self):
         gate = asyncio.Event()

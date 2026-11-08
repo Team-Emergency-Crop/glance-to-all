@@ -100,6 +100,8 @@ export function createVadOptions(
 export type VadState = "idle" | "loading" | "listening" | "speaking" | "error";
 
 interface VadSessionCallbacks extends VadCallbacks {
+  /** 후보 시작 시 한 번 판단하며, 수집 도중 허용돼도 이 발화를 승격하지 않는다. */
+  canStartSpeech?(): boolean;
   onSpeechDiscarded?(): void;
   onState(state: VadState, message: string): void;
   onProbability(probability: number): void;
@@ -112,6 +114,7 @@ interface VadRun {
   acceptingEvents: boolean;
   discardPending: boolean;
   speaking: boolean;
+  accepted: boolean;
   confirmed: boolean;
   speechSamples: number;
   frameSamples: number;
@@ -161,7 +164,7 @@ export class VadSession {
   async start(input: VadInput): Promise<void> {
     if (this.disposed || this.run) return;
     const run: VadRun = {
-      engine: null, acceptingEvents: false, discardPending: false, speaking: false, confirmed: false, speechSamples: 0, frameSamples: 0,
+      engine: null, acceptingEvents: false, discardPending: false, speaking: false, accepted: false, confirmed: false, speechSamples: 0, frameSamples: 0,
     };
     this.run = run;
     this.callbacks.onState("loading", "모델·오디오 처리기를 준비 중입니다. 로딩 중에도 종료할 수 있습니다.");
@@ -170,13 +173,14 @@ export class VadSession {
       onSpeechStart: () => {
         if (!this.isAccepting(run) || run.speaking) return;
         run.speaking = true;
+        run.accepted = this.callbacks.canStartSpeech?.() ?? true;
         run.confirmed = false;
         run.speechSamples = VAD_TUNING.preSpeechPadMs * VAD_SAMPLE_RATE / 1000 + run.frameSamples;
         this.callbacks.onState("speaking", "말 시작 감지. 아직 유효한 발화로 확정된 것은 아닙니다.");
         if (this.isAccepting(run)) this.callbacks.onSpeechStart();
       },
       onSpeechRealStart: () => {
-        if (!this.isAccepting(run) || !run.speaking || run.confirmed) return;
+        if (!this.isAccepting(run) || !run.speaking || !run.accepted || run.confirmed) return;
         run.confirmed = true;
         this.callbacks.onState("speaking", "최소 발화 조건 충족. 음성 입력을 시작합니다.");
         if (this.isAccepting(run)) this.callbacks.onSpeechRealStart();
