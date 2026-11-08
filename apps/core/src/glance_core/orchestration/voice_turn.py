@@ -4,7 +4,7 @@ import json
 import logging
 import struct
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import aclosing
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from time import monotonic
@@ -37,6 +37,17 @@ AUTO_COMMENTARY_QUESTION = "이 작품에 대해 설명해 주세요."
 UNKNOWN_ARTWORK_MESSAGE = "식별할 수 없습니다."
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _at_stage(stage: str):
+    """생성·합성이 겹쳐도 실제 실패한 경계에 단계를 붙이고 원인은 서버에만 남긴다."""
+    try:
+        yield
+    except VoiceError:
+        raise
+    except Exception as error:
+        raise VoiceError("INTERNAL_ERROR", stage, "음성 응답을 만드는 중 내부 오류가 발생했습니다.") from error
 
 
 @dataclass
@@ -164,10 +175,15 @@ async def _guarded_turn(
     async def emit(payload: BaseModel) -> bool:
         if not session.is_current(turn_id):
             return False
-        await send_event(build_server_event(session.session_id, session.next_event_seq(), payload))
+        with _at_stage("send"):
+            await send_event(build_server_event(session.session_id, session.next_event_seq(), payload))
         return True
 
-    async def fail(code: str, message: str, retryable: bool) -> TurnOutcome:
+    async def fail(code: str, message: str, retryable: bool, stage: str) -> TurnOutcome:
+        logger.warning(
+            "turn error: session_id=%s turn_id=%s artwork_id=%s stage=%s code=%s retryable=%s",
+            session.session_id, turn_id, trace.artwork_id, stage, code, retryable,
+        )
         sent = await emit(
             ErrorPayload(
                 turn_id=turn_id,
@@ -175,6 +191,8 @@ async def _guarded_turn(
                 code=code,
                 message=message,
                 retryable=retryable,
+                stage=stage,
+                artwork_id=trace.artwork_id,
                 timings=timings.snapshot(),
             )
         )
@@ -188,12 +206,14 @@ async def _guarded_turn(
             completed = await work(emit)
             outcome = TurnOutcome.COMPLETED if completed else TurnOutcome.CANCELLED
         except VoiceError as error:
+            if error.__cause__ is not None:
+                logger.exception("voice turn failed: turn_id=%s stage=%s", turn_id, error.stage)
             trace.error_code = error.code
-            outcome = await fail(error.code, str(error), error.retryable)
+            outcome = await fail(error.code, str(error), error.retryable, error.stage)
         except Exception:
             logger.exception("voice turn failed: turn_id=%s", turn_id)
             trace.error_code = "INTERNAL_ERROR"
-            outcome = await fail("INTERNAL_ERROR", "음성 응답을 만드는 중 내부 오류가 발생했습니다.", False)
+            outcome = await fail("INTERNAL_ERROR", "음성 응답을 만드는 중 내부 오류가 발생했습니다.", False, "turn")
         return outcome
     finally:
         _record_turn(recorder, session, turn_id, outcome, trace, timings)
@@ -214,14 +234,15 @@ async def _deliver(
     answer = trace.answer  # 취소·오류로 끝나도 부분 답변이 기록되도록 공유한다.
 
     async def collected() -> AsyncIterator[str]:
-        async with aclosing(deltas) as stream:
-            async for delta in stream:
-                if delta.strip() and timings.first_text_at is None:
-                    timings.first_text_at = monotonic()
-                    if timings.rag_started is not None:
-                        timings.values["rag_first_text_ms"] = timings.elapsed(timings.rag_started)
-                answer.append(delta)
-                yield delta
+        with _at_stage("rag"):
+            async with aclosing(deltas) as stream:
+                async for delta in stream:
+                    if delta.strip() and timings.first_text_at is None:
+                        timings.first_text_at = monotonic()
+                        if timings.rag_started is not None:
+                            timings.values["rag_first_text_ms"] = timings.elapsed(timings.rag_started)
+                    answer.append(delta)
+                    yield delta
 
     async def synthesize(text: str):
         first = "tts_ms" not in timings.values
@@ -229,7 +250,8 @@ async def _deliver(
             timings.values["first_phrase_ms"] = timings.elapsed(timings.first_text_at)
         started = monotonic()
         try:
-            return await voice.synthesize(text)
+            with _at_stage("tts"):
+                return await voice.synthesize(text)
         finally:
             duration = timings.elapsed(started)
             timings.values["tts_ms"] = round(timings.values.get("tts_ms", 0) + duration, 1)
@@ -245,7 +267,8 @@ async def _deliver(
             # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
             if chunks == 0:
                 timings.values["server_first_audio_ms"] = timings.elapsed()
-            await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
+            with _at_stage("send"):
+                await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
             chunks += 1
     # turn_end는 서버 전송이 끝났다는 뜻이며 Web 재생 완료가 아니다.
     if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks, timings=timings.snapshot())):
@@ -279,7 +302,8 @@ async def run_voice_turn(
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
         started = monotonic()
         try:
-            transcript = await voice.transcribe(AudioPayload(data=pcm, sample_rate_hz=INPUT_SAMPLE_RATE_HZ))
+            with _at_stage("stt"):
+                transcript = await voice.transcribe(AudioPayload(data=pcm, sample_rate_hz=INPUT_SAMPLE_RATE_HZ))
         finally:
             timings.values["stt_ms"] = timings.elapsed(started)
         text = transcript.text.strip()

@@ -77,6 +77,7 @@ const uploader = new FrameUploader({ log });
 const coreLabels = { idle: "미연결", connecting: "연결 중", ready: "연결됨", error: "연결 오류" };
 const core = new CoreAudioSocket(receiver, {
   onTimings: renderTimings,
+  onLog: log,
   onState(state, message) {
     setText("core-state", coreLabels[state]);
     setText("core-message", message);
@@ -96,13 +97,14 @@ const core = new CoreAudioSocket(receiver, {
 let firstRecognized = false;
 let starting = false;
 const vad = new VadSession({
+  canStartSpeech: () => firstRecognized,
   onState(state, message) {
     visit.observeVadState(state, message);
     log(`VAD · ${state} · ${message}`);
   },
   onProbability() {},
   onSpeechStart() {
-    log("발화 후보 감지 · 해설 유지");
+    log(firstRecognized ? "발화 후보 감지 · 해설 유지" : "인식 전 발화 후보 · 이 발화는 질문으로 전송하지 않음");
   },
   onSpeechRealStart() {
     if (!firstRecognized) return;
@@ -401,7 +403,9 @@ function report(result: UploadResult, bytes: number) {
   const kb = `${(bytes / 1024).toFixed(0)} KB`;
   switch (result.status) {
     case "sent": {
-      const outcome = (result.body as { outcome?: string } | null)?.outcome;
+      const body = result.body as { outcome?: string; selected_artwork?: { artwork_id?: string } } | null;
+      const outcome = body?.outcome;
+      log(`인식 결과 · 프레임=${result.seq} · 작품=${body?.selected_artwork?.artwork_id ?? "없음"} · ${outcome ?? "결과 없음"}`);
       if (outcome && /^(RECOGNITION_OUTCOME_)?RECOGNIZED$/.test(outcome) && !firstRecognized) {
         firstRecognized = true;
         log("첫 RECOGNIZED 수신 · 이후 발화를 Core로 보냅니다.");
