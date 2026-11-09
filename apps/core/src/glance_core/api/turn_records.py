@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
@@ -26,12 +27,15 @@ _COLUMNS = (
 )
 _HEADERS = {
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    ),
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex, nofollow",
 }
-_STATUS = {"completed": "완료", "cancelled": "취소", "error": "오류"}
+_STATUS = {"completed": "완료", "cancelled": "취소", "error": "실패"}
 _TRIGGER = {"user_speech": "사용자 발화", "auto_commentary": "자동 해설", "fixed_notice": "고정 안내"}
+_RECOGNITION = {"recognized": "작품 인식됨", "unrecognized": "확정 작품 없음"}
 
 
 def _connect(path: str) -> sqlite3.Connection:
@@ -40,15 +44,26 @@ def _connect(path: str) -> sqlite3.Connection:
     return db
 
 
-def _page(path: str, before: int | None) -> list[sqlite3.Row]:
+def _page(path: str, before: int | None, filters: dict[str, str]) -> list[sqlite3.Row]:
+    clauses: list[str] = []
+    params: list[str | int] = []
+    if before is not None:
+        clauses.append("id < ?")
+        params.append(before)
+    for column in ("status", "trigger"):
+        if value := filters.get(column):
+            clauses.append(f"{column} = ?")
+            params.append(value)
+    if recognition := filters.get("recognition"):
+        # A turn stores the confirmed artwork ID, if one was available.
+        operator = "IS NOT NULL" if recognition == "recognized" else "IS NULL"
+        clauses.append(f"NULLIF(artwork_id, '') {operator}")
+
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with closing(_connect(path)) as db:
-        if before is None:
-            return db.execute(
-                f"SELECT {_COLUMNS} FROM turn_records ORDER BY id DESC LIMIT ?", (_PAGE_SIZE + 1,)
-            ).fetchall()
         return db.execute(
-            f"SELECT {_COLUMNS} FROM turn_records WHERE id < ? ORDER BY id DESC LIMIT ?",
-            (before, _PAGE_SIZE + 1),
+            f"SELECT {_COLUMNS} FROM turn_records{where} ORDER BY id DESC LIMIT ?",
+            (*params, _PAGE_SIZE + 1),
         ).fetchall()
 
 
@@ -82,11 +97,13 @@ def _text(value: object) -> str:
 def _card(row: sqlite3.Row) -> str:
     status = row["status"]
     trigger = row["trigger"]
+    recognition = "recognized" if row["artwork_id"] else "unrecognized"
     time = datetime.fromisoformat(row["ts"]).astimezone(_KST).strftime("%Y.%m.%d %H:%M:%S")
     return f"""
     <section class="turn-card">
       <div class="meta">
         <span class="pill {_text(status)}">{_text(_STATUS.get(status, status))}</span>
+        <span class="pill {recognition}">{_RECOGNITION[recognition]}</span>
         <span>{_text(_TRIGGER.get(trigger, trigger))}</span>
         <time datetime="{_text(row['ts'])}">{time} KST</time>
       </div>
@@ -109,14 +126,41 @@ def _card(row: sqlite3.Row) -> str:
     </section>"""
 
 
-def _render(rows: list[sqlite3.Row], before: int | None) -> str:
+def _filter_select(name: str, label: str, choices: dict[str, str], selected: str) -> str:
+    options = []
+    for value, text in {"": "전체", **choices}.items():
+        marker = " selected" if value == selected else ""
+        options.append(f'<option value="{value}"{marker}>{text}</option>')
+    return (
+        f'<label for="filter-{name}">{label}'
+        f'<select id="filter-{name}" name="{name}">{"".join(options)}</select></label>'
+    )
+
+
+def _page_url(filters: dict[str, str], before: int | None = None) -> str:
+    params: dict[str, str | int] = dict(filters)
+    if before is not None:
+        params["before"] = before
+    return f"{_PATH}?{escape(urlencode(params))}" if params else _PATH
+
+
+def _render(rows: list[sqlite3.Row], before: int | None, filters: dict[str, str]) -> str:
     visible = rows[:_PAGE_SIZE]
-    cards = "".join(_card(row) for row in visible) or '<section class="empty">표시할 턴 기록이 없습니다.</section>'
+    empty = "조건에 맞는 턴 기록이 없습니다." if filters else "표시할 턴 기록이 없습니다."
+    cards = "".join(_card(row) for row in visible) or f'<section class="empty">{empty}</section>'
+    selects = "".join(
+        _filter_select(name, label, choices, filters.get(name, ""))
+        for name, label, choices in (
+            ("status", "상태", _STATUS),
+            ("recognition", "작품 인식", _RECOGNITION),
+            ("trigger", "턴 유형", _TRIGGER),
+        )
+    )
     links = []
     if before is not None:
-        links.append(f'<a href="{_PATH}">최신 기록</a>')
+        links.append(f'<a href="{_page_url(filters)}">최신 기록</a>')
     if len(rows) > _PAGE_SIZE:
-        links.append(f'<a href="{_PATH}?before={visible[-1]["id"]}">이전 기록</a>')
+        links.append(f'<a href="{_page_url(filters, visible[-1]["id"])}">이전 기록</a>')
     navigation = f'<nav class="page-links" aria-label="기록 페이지 이동">{"".join(links)}</nav>' if links else ""
     return f"""<!doctype html>
 <html lang="ko">
@@ -139,6 +183,13 @@ def _render(rows: list[sqlite3.Row], before: int | None) -> str:
       </div>
       <a class="button-link" href="{_PATH}?download=1">전체 JSONL 다운로드</a>
     </header>
+    <form class="record-filters" action="{_PATH}" method="get" aria-label="턴 기록 필터">
+      {selects}
+      <div class="filter-actions">
+        <button type="submit">필터 적용</button>
+        <a href="{_PATH}">초기화</a>
+      </div>
+    </form>
     {cards}
     {navigation}
   </main>
@@ -150,13 +201,21 @@ def _render(rows: list[sqlite3.Row], before: int | None) -> str:
 def turn_records(
     before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
     download: bool = False,
+    status: Literal["", "completed", "cancelled", "error"] = "",
+    trigger: Literal["", "user_speech", "auto_commentary", "fixed_notice"] = "",
+    recognition: Literal["", "recognized", "unrecognized"] = "",
 ):
     path = os.environ.get(DB_ENV, "").strip()
     if path:
         try:
             if download:
                 return _download(path)
-            return HTMLResponse(_render(_page(path, before), before), headers=_HEADERS)
+            filters = {
+                name: value
+                for name, value in (("status", status), ("trigger", trigger), ("recognition", recognition))
+                if value
+            }
+            return HTMLResponse(_render(_page(path, before, filters), before, filters), headers=_HEADERS)
         except (sqlite3.Error, OSError, ValueError):
             pass
     return HTMLResponse("턴 기록을 읽을 수 없습니다.", status_code=503, headers=_HEADERS)
