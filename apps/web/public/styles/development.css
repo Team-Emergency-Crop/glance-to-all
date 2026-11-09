@@ -11,7 +11,6 @@ section { margin: 24px 0; padding: 24px; background: #fff; border: 1px solid #dc
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 button, .button-link { padding: 11px 16px; background: #214e41; border: 1px solid #214e41; border-radius: 7px; color: white; font: inherit; cursor: pointer; }
 .button-link { display: inline-block; text-decoration: none; }
-.button-link[hidden] { display: none; }
 .button-link:hover { background: #183b31; }
 .lab-links { margin: 24px 0; }
 button:disabled { background: #e5e8e3; color: #68746e; border-color: #e5e8e3; cursor: default; }
