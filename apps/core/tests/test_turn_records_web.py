@@ -1,4 +1,4 @@
-"""Exercise the public read switch, HTML escaping, and export through the Core router."""
+"""Exercise direct turn record access, HTML escaping, and JSONL export."""
 
 import json
 import os
@@ -31,26 +31,13 @@ class TurnRecordsWebTest(unittest.TestCase):
                 )
         finally:
             recorder.close()
-        self.enterContext(patch.dict(os.environ, {
-            "TURN_RECORD_DB": str(self.db_path),
-            "TURN_RECORD_WEB_ENABLED": "false",
-        }))
+        self.enterContext(patch.dict(os.environ, {"TURN_RECORD_DB": str(self.db_path)}))
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
-    def test_disabled_view_and_download(self):
-        self.assertEqual(self.client.head(PATH).status_code, 404)
-        for url in (PATH, PATH + "?download=1"):
-            with self.subTest(url=url):
-                response = self.client.get(url)
-                self.assertEqual(response.status_code, 404)
-                self.assertNotIn("합성 답변", response.text)
-
-    def test_enabled_html_escapes_records_and_pages_by_id(self):
-        with patch.dict(os.environ, {"TURN_RECORD_WEB_ENABLED": "true"}):
-            self.assertEqual(self.client.head(PATH).status_code, 200)
-            latest = self.client.get(PATH)
-            older = self.client.get(PATH, params={"before": 2})
+    def test_html_escapes_records_and_pages_by_id(self):
+        latest = self.client.get(PATH)
+        older = self.client.get(PATH, params={"before": 2})
         self.assertEqual(latest.status_code, 200)
         self.assertEqual(latest.headers["cache-control"], "no-store")
         self.assertIn("&lt;script&gt;example&lt;/script&gt;", latest.text)
@@ -62,8 +49,7 @@ class TurnRecordsWebTest(unittest.TestCase):
         self.assertNotIn("질문 1", older.text)
 
     def test_download_has_all_rows_and_cli_field_types(self):
-        with patch.dict(os.environ, {"TURN_RECORD_WEB_ENABLED": "true"}):
-            response = self.client.get(PATH, params={"download": 1})
+        response = self.client.get(PATH, params={"download": 1})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-disposition"], 'attachment; filename="turns.jsonl"')
         self.assertEqual(response.headers["cache-control"], "no-store")
@@ -76,7 +62,7 @@ class TurnRecordsWebTest(unittest.TestCase):
 
     def test_missing_database_is_not_created(self):
         missing = self.db_path.with_name("missing.db")
-        with patch.dict(os.environ, {"TURN_RECORD_WEB_ENABLED": "true", "TURN_RECORD_DB": str(missing)}):
+        with patch.dict(os.environ, {"TURN_RECORD_DB": str(missing)}):
             self.assertEqual(self.client.get(PATH).status_code, 503)
             self.assertEqual(self.client.get(PATH + "?download=1").status_code, 503)
         self.assertFalse(missing.exists())

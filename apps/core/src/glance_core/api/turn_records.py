@@ -11,7 +11,7 @@ from tempfile import SpooledTemporaryFile
 from typing import Annotated
 
 from fastapi import APIRouter, Query
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from glance_core.orchestration.turn_record import ENV_NAME as DB_ENV
@@ -146,22 +146,11 @@ def _render(rows: list[sqlite3.Row], before: int | None) -> str:
 </html>"""
 
 
-def _enabled() -> bool:
-    return os.environ.get("TURN_RECORD_WEB_ENABLED", "").strip().lower() == "true"
-
-
-@router.head(_PATH, include_in_schema=False)
-def turn_records_available() -> Response:
-    return Response(status_code=200 if _enabled() else 404, headers=_HEADERS)
-
-
 @router.get(_PATH, include_in_schema=False)
 def turn_records(
     before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
     download: bool = False,
 ):
-    if not _enabled():
-        return HTMLResponse("페이지를 찾을 수 없습니다.", status_code=404, headers=_HEADERS)
     path = os.environ.get(DB_ENV, "").strip()
     if path:
         try:
