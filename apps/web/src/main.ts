@@ -10,6 +10,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     <a class="button-link" href="/visit_lab">카메라 · Core 통합</a>
     <!-- RAG 실험실 이동 링크 -->
     <a class="button-link" href="/rag_lab">RAG 실험실</a>
+    <a class="button-link" id="turn-records-link" href="/team/turn-records" hidden>턴 기록</a>
   </nav>
   <section aria-label="서비스 상태">
     <div class="status"><span>Core API</span><strong id="core">확인 전</strong></div>
@@ -29,6 +30,12 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
 `;
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+void fetch("/team/turn-records", { method: "HEAD" })
+  .then((response) => {
+    if (response.ok) element<HTMLAnchorElement>("turn-records-link").hidden = false;
+  })
+  .catch(() => {});
+
 let socket: WebSocket | null = null;
 const logLines: string[] = [];
 function log(message: unknown) {

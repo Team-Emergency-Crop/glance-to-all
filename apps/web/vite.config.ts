@@ -48,6 +48,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": coreTarget,
+      "/team/turn-records": coreTarget,
       "/ws": { target: coreTarget, ws: true },
     },
   },

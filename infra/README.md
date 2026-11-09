@@ -67,6 +67,12 @@ VAD의 ONNX/WASM 자산은 설치된 npm 패키지에서 빌드 시 복사합니
 Caddy 인증서와 상태는 named volume에 보관합니다. 일반 `down`은 이 데이터를 유지합니다.
 Core의 턴 기록(SQLite)은 `core-data` 볼륨의 `/data/turns.db`에 쌓입니다. `down -v`는 이 기록도 지우므로
 서버에서는 쓰지 않습니다. 내보내기: `docker compose exec -T core python /app/scripts/export_turn_records.py > turns.jsonl`.
+
+웹 열람은 기본적으로 꺼져 있습니다. 활성화하려면 GitHub Actions Variables에
+`TURN_RECORD_WEB_ENABLED=true`를 설정하고 CD를 실행합니다. `/team/turn-records`에서 최신 기록을
+열람하고 전체 JSONL을 내려받을 수 있습니다. 주소에 접속할 수 있는 모든 방문자에게 질문·답변 본문이
+표시되므로 공개 범위를 확정한 뒤 활성화합니다. 값을 `false`로 바꾸고 CD를 실행하면 두 동작이 함께 꺼집니다.
+로컬 Compose에서 테스트할 때는 `apps/core/.env`에 같은 변수를 설정합니다.
 캐시된 빌드의 이미지 식별자를 유지하려고 빌드는 `--provenance=false`를 사용합니다. 빌드 메타데이터의
 시간만 바뀌어 변경 없는 컨테이너까지 재시작하는 일을 막습니다. Compose 파일의 `provenance: false`가
 무시되는 [Docker Compose 버그](https://github.com/docker/compose/issues/14111)도 있어 CLI 옵션을 명시합니다.
