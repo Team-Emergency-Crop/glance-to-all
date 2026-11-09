@@ -48,6 +48,39 @@ class TurnRecordsWebTest(unittest.TestCase):
         self.assertIn("질문 0", older.text)
         self.assertNotIn("질문 1", older.text)
 
+    def test_combined_filters_keep_selection_across_pages(self):
+        recorder = TurnRecorder(str(self.db_path))
+        try:
+            for trigger, status, artwork_id, question in (
+                ("auto_commentary", "completed", None, "자동 해설 예시"),
+                ("user_speech", "cancelled", None, "취소된 발화"),
+                ("user_speech", "completed", "artwork-1", "인식된 발화"),
+            ):
+                recorder.record(
+                    TurnRecord("other-session", question, trigger, status, artwork_id=artwork_id, question=question)
+                )
+        finally:
+            recorder.close()
+
+        filters = {"status": "completed", "trigger": "user_speech", "recognition": "unrecognized"}
+        page = self.client.get(PATH, params=filters)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.text.count('class="turn-card"'), 25)
+        self.assertIn("확정 작품 없음", page.text.split('<section class="turn-card">', 1)[1].split("<details>", 1)[0])
+        for excluded in ("자동 해설 예시", "취소된 발화", "인식된 발화", "질문 0"):
+            self.assertNotIn(excluded, page.text)
+        self.assertIn("status=completed&amp;trigger=user_speech&amp;recognition=unrecognized&amp;before=2", page.text)
+
+        older = self.client.get(PATH, params={**filters, "before": 2})
+        self.assertEqual(older.text.count('class="turn-card"'), 1)
+        self.assertIn("질문 0", older.text)
+        self.assertIn('<option value="unrecognized" selected>', older.text)
+
+        recognized = self.client.get(PATH, params={**filters, "recognition": "recognized"})
+        card = recognized.text.split('<section class="turn-card">', 1)[1].split("<details>", 1)[0]
+        self.assertIn("작품 인식됨", card)
+        self.assertIn("인식된 발화", card)
+
     def test_download_has_all_rows_and_cli_field_types(self):
         response = self.client.get(PATH, params={"download": 1})
         self.assertEqual(response.status_code, 200)
