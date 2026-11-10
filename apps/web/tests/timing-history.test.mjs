@@ -46,7 +46,8 @@ test("CSV contains all timing columns in ms, preserves zero and leaves absent va
   assert.ok(csv.startsWith("\uFEFF"));
   const [header, line] = csv.slice(1).trimEnd().split("\r\n").map(line => line.split(",").map(cell => cell.slice(1, -1)));
   const row = Object.fromEntries(header.map((key, i) => [key, line[i]]));
-  assert.equal(header.length, 17);
+  assert.equal(header.length, 18);
+  assert.equal(row.tts_first_chunk_ms, "");
   assert.equal(row.stt_ms, "0");
   assert.equal(row.first_playback_ms, "850");
   assert.equal(row.artwork_id, "");

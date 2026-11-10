@@ -271,12 +271,12 @@ test("empty, wrong-format and oversized audio cannot consume a sequence number",
 
 test("held audio has count and byte limits, and capacity is released after playback", async () => {
   await scenario(async ({ receiver, players }) => {
-    for (let index = 0; index < 20; index++) assert.equal(receiver.receive(phrase(index)).accepted, true);
-    assert.equal(receiver.receive(phrase(20)).reason, "capacity");
+    for (let index = 0; index < RECEIVER_LIMITS.maxItems; index++) assert.equal(receiver.receive(phrase(index)).accepted, true);
+    assert.equal(receiver.receive(phrase(RECEIVER_LIMITS.maxItems)).reason, "capacity");
     receiver.play();
     players[0].start();
     players[0].finish();
-    assert.equal(receiver.receive(phrase(20)).accepted, true);
+    assert.equal(receiver.receive(phrase(RECEIVER_LIMITS.maxItems)).accepted, true);
     receiver.activate(ref("turn-2"));
     class LargeBlob extends Blob { get size() { return 10 * 1024 * 1024; } }
     const large = new LargeBlob(["large"], { type: "audio/wav" });

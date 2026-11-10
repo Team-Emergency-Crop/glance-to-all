@@ -27,7 +27,7 @@ from glance_core.voice import (
     PhraseSettings,
     SynthesizedPhrase,
     VoiceError,
-    iter_speech,
+    iter_streamed_speech,
 )
 
 INPUT_SAMPLE_RATE_HZ = 16000
@@ -249,17 +249,28 @@ async def _deliver(
         if first and timings.first_text_at is not None:
             timings.values["first_phrase_ms"] = timings.elapsed(timings.first_text_at)
         started = monotonic()
+        previous = timings.values.get("tts_ms", 0)
         try:
-            with _at_stage("tts"):
-                return await voice.synthesize(text)
+            async with aclosing(voice.stream_synthesize(text)) as stream:
+                while True:
+                    with _at_stage("tts"):
+                        try:
+                            audio = await anext(stream)
+                        except StopAsyncIteration:
+                            break
+                    duration = timings.elapsed(started)
+                    timings.values["tts_ms"] = round(previous + duration, 1)
+                    if first and "tts_first_chunk_ms" not in timings.values:
+                        timings.values["tts_first_chunk_ms"] = duration
+                    yield audio
         finally:
             duration = timings.elapsed(started)
-            timings.values["tts_ms"] = round(timings.values.get("tts_ms", 0) + duration, 1)
+            timings.values["tts_ms"] = round(previous + duration, 1)
             if first:
                 timings.values["tts_first_ms"] = duration
 
     chunks = 0
-    speech = iter_speech(collected(), synthesize, phrase_settings)
+    speech = iter_streamed_speech(collected(), synthesize, phrase_settings)
     async with aclosing(speech) as phrases:
         async for phrase in phrases:
             if not session.is_current(turn_id):

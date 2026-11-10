@@ -17,6 +17,9 @@ PCM = b"\x00\x00" * 160
 
 
 class FakeVoice:
+    async def stream_synthesize(self, text):
+        yield await self.synthesize(text)
+
     def __init__(self, block_synthesis=False):
         self.block_synthesis = block_synthesis
         self.synthesis_started = threading.Event()

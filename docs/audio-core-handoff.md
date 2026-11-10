@@ -66,6 +66,8 @@ JSON 헤더는 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_h
 출력 레이트는 헤더와 WAV에 선언된 값을 유지하며 입력의 16kHz로 다시 변환하지 않는다.
 
 현재 `chunk_seq`는 턴별 완성 WAV 번호 0, 1, 2, …이고 `turn_end.total_chunks`는 그 WAV 개수다.
+Core는 `stream=True`로 받은 24kHz 모노 PCM16을 1초 분량 WAV로 묶어 즉시 전송한다. 마지막 조각은 1초보다 짧을 수 있고, 구절 하나가 여러 WAV가 된다.
+기존 WAV 프레임 형식과 취소 정책을 유지한다. Web은 첫 WAV부터 재생하며, 파일 교체 사이의 틈은 실기기에서 확인해야 한다.
 완성 Blob 한 개씩 `AudioReceiver.receive`에 넣고 재생을 요청한다. 중복은 무시하고 번호 누락·용량 초과는 턴을 취소한다.
 `turn_end`는 **서버 전송 종료**다. 개수를 대조한 뒤 마지막 `ended`까지 확인해야 Web에서 재생 완료다.
 빈 전사는 오디오 없이 `total_chunks: 0`으로 끝난다. 정상 완료는 아래 [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)의 `playback_end`로 알린다.
@@ -93,7 +95,8 @@ Core의 입력 오류는 `client_utterance_id`·`turn_id`로 연결한다. `VOIC
 탭 숨김·페이지 이탈·HMR·로컬 파일 분석·모의 실험·녹음 다시 듣기로 전환해도 실제 연결을 정리한다.
 `main.ts`의 개발용 ping 화면은 binary를 JSON으로 해석하지 않고 크기만 표시한다. 음성 재생은 오디오 실험실을 쓴다.
 
-입력 15초, 출력 WAV당 10MiB, Web 현재·대기 합계 20개·32MiB는 서로 다른 제한이다.
+입력 15초, TTS 요청당 출력 PCM 10MiB, Web 현재·대기 합계 256개·32MiB는 서로 다른 제한이다.
+짧은 WAV 청크로 항목 수가 늘어나므로 Web의 개수 상한만 확장하고 바이트 상한은 유지한다.
 Web의 검사만으로 서버 WS의 수신 전 최대 메시지 크기를 보장하지 않는다. Core 배포 실행에서 별도로 정한다.
 
 ## 자동 해설 정책

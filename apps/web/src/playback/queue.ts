@@ -32,9 +32,10 @@ interface ActivePlayback {
 }
 
 // 대기 항목과 재생 중 항목의 합계. 호출부가 별도로 보관하는 데이터는 포함하지 않는다.
-const MAX_ITEMS = 20;
+export const MAX_PLAYBACK_ITEMS = 256;
 const MAX_BYTES = 32 * 1024 * 1024;
 
+// shortcut: WAV 교체 사이에 틈이 생길 수 있다. 실기기에서 거슬리면 PCM 예약 재생으로 바꾼다.
 /** 완성된 음성을 하나씩 재생한다. 세션·턴 유효성은 호출부가 판단한다. */
 export class PlaybackQueue {
   private player: HTMLAudioElement | null = null;
@@ -79,7 +80,7 @@ export class PlaybackQueue {
     const held = [...this.pending, ...(this.active ? [this.active.item] : [])];
     const ids = new Set(held.map((item) => item.id));
     let bytes = held.reduce((sum, item) => sum + item.audio.size, 0);
-    if (held.length + items.length > MAX_ITEMS) throw new Error("음성은 한 번에 20개까지 담을 수 있습니다.");
+    if (held.length + items.length > MAX_PLAYBACK_ITEMS) throw new Error(`음성은 한 번에 ${MAX_PLAYBACK_ITEMS}개까지 담을 수 있습니다.`);
     for (const item of items) {
       if (!item.id || ids.has(item.id)) throw new Error("음성 식별자가 비어 있거나 중복됐습니다.");
       if (!item.audio.size) throw new Error("빈 음성 파일은 재생할 수 없습니다.");

@@ -1,4 +1,5 @@
 import type { PlaybackInfo, PlaybackItem, PlaybackSnapshot } from "./queue.ts";
+import { MAX_PLAYBACK_ITEMS } from "./queue.ts";
 
 /** Core가 확정한 상태의 사본. 네트워크 메시지나 JSON Schema 정의가 아니다. */
 export interface AudioTurnRef {
@@ -73,7 +74,7 @@ interface PendingPhrase {
 }
 
 export const RECEIVER_LIMITS = {
-  maxItems: 20,
+  maxItems: MAX_PLAYBACK_ITEMS,
   maxBytes: 32 * 1024 * 1024,
   maxPhraseBytes: 10 * 1024 * 1024,
   historySize: 50,

@@ -7,6 +7,7 @@ const serverLabels = {
   rag_first_text_ms: "RAG → 첫 텍스트",
   first_phrase_ms: "첫 텍스트 → 첫 구절 준비",
   tts_first_ms: "첫 구절 TTS",
+  tts_first_chunk_ms: "TTS 첫 청크",
   tts_ms: "TTS 합성 누적",
   server_first_audio_ms: "서버 처리 시작 → 첫 WAV 준비",
   server_elapsed_ms: "서버 처리 경과",

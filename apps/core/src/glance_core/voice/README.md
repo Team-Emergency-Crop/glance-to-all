@@ -7,7 +7,10 @@
 TTS 음질·지연의 정량 평가와 STT의 정량 정확도·첫음절/말끝·지연은 추가 검증이 필요합니다.
 텍스트 스트림을 구절로 묶는 `PhraseSplitter`·`iter_phrases`와 구절 생산자·TTS 소비자를 연결하는 `iter_speech`를 제공합니다.
 파이프라인은 모의 TTS로 검증했고, 고정 한국어 텍스트의 실제 구절별 TTS 호출·WAV 생성·사용자 청취도 확인했습니다.
-실제 RAG·Web 전송·재생·턴 관리와 공급자 오디오 청크 스트리밍은 아직 연결하지 않았습니다.
+Core의 RAG·턴 관리·Web 전송은 `iter_streamed_speech(deltas, voice.stream_synthesize, ...)`로 연결합니다.
+`stream_synthesize`는 Interactions API의 `stream=True`와 `audio/l16`을 사용하고, 24kHz 모노 PCM16을 1초 WAV 조각으로 묶어 전달합니다.
+첫 WAV부터 기존 Web 큐로 재생하며 마지막 조각은 더 짧을 수 있습니다. iOS의 파일 사이 재생 간격은 실기기 검증이 필요합니다.
+취소·입력 오류에는 진행 중 HTTP 스트림을 닫고, 일부 오디오를 전달한 뒤에는 키를 바꿔 같은 구절을 다시 합성하지 않습니다.
 
 ## 키와 환경 설정
 
@@ -142,7 +145,7 @@ asyncio.run(main())
 
 ## 구절 생산자·TTS 소비자
 
-`iter_speech`는 `pipeline.py`에서 구절 생산자를 별도 비동기 task로 실행합니다.
+`iter_streamed_speech`는 `pipeline.py`에서 구절 생산자를 별도 비동기 task로 실행합니다.
 생산자는 입력을 읽고 `iter_phrases`로 확정한 구절을 큐에 넣습니다. 소비자는 큐에서 하나씩 꺼내 합성합니다.
 한 구절의 TTS 응답을 기다리는 동안 생산자는 다음 텍스트를 읽고 구절화할 수 있습니다.
 
@@ -150,8 +153,8 @@ asyncio.run(main())
 flowchart LR
     Input["텍스트 delta"] --> Producer["생산자 · iter_phrases"]
     Producer --> Queue["대기 구절 큐 · 기본 2개"]
-    Queue --> TTS["소비자 · 단발 TTS 하나씩"]
-    TTS --> Output["구절별 완성 WAV 반환"]
+    Queue --> TTS["소비자 · 구절별 스트리밍 TTS 하나씩"]
+    TTS --> Output["1초 WAV 청크 반환"]
 ```
 
 `queue_size`는 1 이상의 정수이며, 기본값 2는 대기 구절 수의 상한입니다. 큐가 차면 생산자가 삽입을 기다립니다.
@@ -159,23 +162,23 @@ flowchart LR
 완성 오디오를 쌓는 별도 큐는 두지 않으며, 호출부가 다음 결과를 요청해야 다음 구절의 합성을 시작합니다.
 
 각 결과는 `SynthesizedPhrase(index, text, audio)`이며, `audio`는 기존 `AudioFileResult`와 같은 완성 WAV입니다.
-`index`는 iterator마다 0부터 시작하는 구절 번호입니다. WebSocket 청크 번호나 Core의 턴 ID와 연결하는 일은 통합 단계에서 정합니다.
-현재 방식은 구절별 단발 합성을 이어 주는 것으로, 한 번의 TTS 요청에서 생성 중인 오디오 청크를 받는 기능은 아닙니다.
+`index`는 iterator마다 0부터 시작하는 오디오 청크 번호입니다. Core는 현재 턴인지 확인한 후 별도 `chunk_seq`로 Web에 전송합니다.
+`iter_speech`는 구절별 단발 합성을 유지하는 호환 경로입니다. Core의 `iter_streamed_speech`는 구절별 요청 안에서도 완성 WAV 청크를 받을 때마다 전달하며, `index`는 구절 수가 아닌 오디오 청크 순서입니다.
 
 정상 입력 종료는 마지막 짧은 구절과 큐의 구절까지 순서대로 합성합니다.
 입력 오류·TTS 오류·취소를 관찰하면 남은 구절을 버리고 진행 중 입력 읽기·합성을 정리한 뒤 오류를 전달합니다.
 중간에 반복을 끝낼 때도 `aclosing`으로 닫아야 합니다. 주입한 TTS 클라이언트의 종료는 호출부가 관리합니다.
 
 아래는 실제 TTS를 사용하는 호출부 예시입니다. `consume_audio`에는 Core가 제공하는 전송 또는 저장 함수를 넘깁니다.
-고정 텍스트로 이 호출 경계의 구절별 음성 생성을 확인했으며, 실제 RAG 입력과 Web 전송 연결은 별도 작업입니다.
+Core는 같은 경계에서 RAG 텍스트와 현재 턴의 Web 전송을 연결합니다.
 
 ```python
 from contextlib import aclosing
-from glance_core.voice import GeminiVoice, PhraseSettings, VoiceSettings, iter_speech
+from glance_core.voice import GeminiVoice, PhraseSettings, VoiceSettings, iter_streamed_speech
 
 async def generate_answer_audio(deltas, consume_audio):
     async with GeminiVoice(VoiceSettings.from_env()) as voice:
-        stream = iter_speech(deltas, voice.synthesize, PhraseSettings(), queue_size=2)
+        stream = iter_streamed_speech(deltas, voice.stream_synthesize, PhraseSettings(), queue_size=2)
         async with aclosing(stream) as speech:
             async for result in speech:
                 await consume_audio(result)

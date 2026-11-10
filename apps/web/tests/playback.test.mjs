@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { PlaybackQueue } from "../src/playback/queue.ts";
+import { MAX_PLAYBACK_ITEMS, PlaybackQueue } from "../src/playback/queue.ts";
 
 function deferred() {
   let resolve;
@@ -266,7 +266,7 @@ test("invalid batches are rejected without partially adding files or interruptin
     for (const batch of [
       [clip("002"), clip("001")],
       [clip("002"), clip("empty", new Blob())],
-      Array.from({ length: 20 }, (_, index) => clip(`extra-${index}`)),
+        Array.from({ length: MAX_PLAYBACK_ITEMS }, (_, index) => clip(`extra-${index}`)),
     ]) {
       assert.throws(() => queue.enqueue(batch));
       assert.equal(queue.snapshot.current.id, "001");
