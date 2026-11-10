@@ -384,7 +384,7 @@ receiverFiles.addEventListener("change", () => {
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   if (files.length > RECEIVER_LIMITS.maxItems || totalBytes > RECEIVER_LIMITS.maxBytes
     || files.some(file => !file.size || file.size > RECEIVER_LIMITS.maxPhraseBytes || !/\.wav$/i.test(file.name))) {
-    element("receiver-files-info").textContent = "빈 파일이 아닌 WAV를 선택하세요. 파일당 10 MiB, 합계 20개·32 MiB까지 사용할 수 있습니다. 기존 선택은 유지합니다.";
+    element("receiver-files-info").textContent = `빈 파일이 아닌 WAV를 선택하세요. 파일당 10 MiB, 합계 ${RECEIVER_LIMITS.maxItems}개·32 MiB까지 사용할 수 있습니다. 기존 선택은 유지합니다.`;
     return;
   }
   stopOutput();

@@ -16,7 +16,7 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export const SERVER_TIMING_KEYS = ["stt_ms", "rag_first_text_ms", "first_phrase_ms", "tts_first_ms", "tts_ms", "server_first_audio_ms", "server_elapsed_ms"] as const;
+export const SERVER_TIMING_KEYS = ["stt_ms", "rag_first_text_ms", "first_phrase_ms", "tts_first_ms", "tts_first_chunk_ms", "tts_ms", "server_first_audio_ms", "server_elapsed_ms"] as const;
 export type ServerTimings = Partial<Record<typeof SERVER_TIMING_KEYS[number], number>>;
 
 function readTimings(value: unknown): ServerTimings {
@@ -268,7 +268,7 @@ export class CoreAudioSocket {
       const receivedAt = performance.now();
       const phrase = decodeCoreAudioFrame(data);
       if (phrase.sessionId !== this.sessionId || !this.currentTurn(phrase.turnId)) return;
-      const result = this.receiver.receive({ ...phrase, ref: this.ref!, label: `응답 구절 ${phrase.index + 1}` });
+      const result = this.receiver.receive({ ...phrase, ref: this.ref!, label: `응답 오디오 ${phrase.index + 1}` });
       if (result.accepted) {
         if (this.timings && this.timings.firstAudioMs === undefined) {
           this.timings.firstAudioMs = Math.max(0, receivedAt - this.timingStartedAt);

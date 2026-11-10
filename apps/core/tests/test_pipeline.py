@@ -5,7 +5,7 @@ from contextlib import aclosing
 import unittest
 
 from glance_core.voice import (
-    AudioFileResult, AudioPayload, PhraseSettings, VoiceError, iter_speech,
+    AudioFileResult, AudioPayload, PhraseSettings, VoiceError, iter_speech, iter_streamed_speech,
 )
 
 
@@ -33,6 +33,35 @@ async def cancel_task(task):
 
 
 class SpeechPipelineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_streamed_chunks_keep_order_and_close_provider_when_input_fails(self):
+        fail = asyncio.Event()
+        waiting = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def source():
+            yield "첫 구절입니다.\n"
+            await fail.wait()
+            raise RuntimeError("input failed")
+
+        async def synthesize(text):
+            try:
+                yield make_audio(text)
+                yield make_audio(text)
+                waiting.set()
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        async with aclosing(iter_streamed_speech(source(), synthesize, self.settings)) as stream:
+            self.assertEqual((await anext(stream)).index, 0)
+            self.assertEqual((await anext(stream)).index, 1)
+            pending = self.start(anext(stream))
+            await asyncio.wait_for(waiting.wait(), 2)
+            fail.set()
+            with self.assertRaisesRegex(RuntimeError, "input failed"):
+                await asyncio.wait_for(pending, 2)
+        self.assertTrue(closed.is_set())
+
     def setUp(self):
         self.settings = PhraseSettings(min_chars=1, max_wait_seconds=10)
 

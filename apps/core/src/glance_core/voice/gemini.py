@@ -3,7 +3,7 @@
 import asyncio
 import base64
 import binascii
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 import logging
 import time
 
@@ -18,6 +18,39 @@ logger = logging.getLogger(__name__)
 
 MAX_TTS_CHARACTERS = 1000
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
+TTS_SAMPLE_RATE = 24000
+TTS_CHUNK_BYTES = TTS_SAMPLE_RATE * 2  # 1초 PCM16. API의 작은 조각을 WAV마다 재생하지 않는다.
+
+
+def _tts_body(text: str, settings: VoiceSettings, mime_type: str) -> dict:
+    if not isinstance(text, str):
+        raise VoiceError("INVALID_TEXT", "tts", "낭독 텍스트는 문자열로 전달하세요.")
+    text = text.strip()
+    if not text or len(text) > MAX_TTS_CHARACTERS:
+        raise VoiceError("INVALID_TEXT", "tts", "낭독 텍스트는 1~1,000자로 전달하세요.")
+    return {
+        "model": settings.tts_model,
+        "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
+        # delivery 옵션은 실제 TTS API에서 HTTP 400으로 거부된다.
+        "response_format": {"type": "audio", "mime_type": mime_type},
+        "generation_config": {"speech_config": [{"voice": settings.tts_voice}]},
+    }
+
+
+def _provider_failure(error: object, stage: str) -> VoiceError:
+    # SDK 오류 원문에는 요청/키/음성이 포함될 수 있으므로 공개 오류로 복사하지 않는다.
+    status = getattr(error, "status_code", None) or getattr(error, "code", None)
+    if isinstance(error, TimeoutError) or type(error).__name__ == "APITimeoutError":
+        return VoiceError(f"{stage.upper()}_TIMEOUT", stage, "음성 API 응답 대기 시간이 초과됐습니다.", retryable=True)
+    if type(error).__name__ == "APIConnectionError":
+        return VoiceError("NETWORK_ERROR", stage, "음성 API 연결을 확인한 뒤 다시 시도하세요.", retryable=True)
+    if status in (429, "RESOURCE_EXHAUSTED") or getattr(error, "status", None) == "RESOURCE_EXHAUSTED":
+        return VoiceError("RATE_LIMIT", stage, "API 사용 한도에 도달했습니다. 한도를 확인한 뒤 다시 시도하세요.", retryable=True)
+    if status in (401, 403):
+        return VoiceError("API_ACCESS_DENIED", stage, "API 키와 프로젝트의 모델 접근 권한을 확인하세요.")
+    if status == 404:
+        return VoiceError("MODEL_UNAVAILABLE", stage, "모델 이름과 계정의 모델 지원 여부를 확인하세요.")
+    return VoiceError("PROVIDER_ERROR", stage, "음성 API 요청을 완료하지 못했습니다.", retryable=isinstance(status, int) and status >= 500)
 
 
 class _KeySlot:
@@ -84,24 +117,8 @@ class GeminiVoice:
                 result = await slot.interactions.create(
                     **body, store=False, stream=False,
                 )
-        except TimeoutError:
-            raise VoiceError(f"{stage.upper()}_TIMEOUT", stage, "음성 API 응답 대기 시간이 초과됐습니다.", retryable=True) from None
         except Exception as error:
-            # SDK 오류 원문에는 요청/키/음성이 포함될 수 있으므로 공개 오류로 복사하지 않는다.
-            status = getattr(error, "status_code", None) or getattr(error, "code", None)
-            if type(error).__name__ == "APITimeoutError":
-                failure = VoiceError(f"{stage.upper()}_TIMEOUT", stage, "음성 API 응답 대기 시간이 초과됐습니다.", retryable=True)
-            elif type(error).__name__ == "APIConnectionError":
-                failure = VoiceError("NETWORK_ERROR", stage, "음성 API 연결을 확인한 뒤 다시 시도하세요.", retryable=True)
-            elif status == 429 or getattr(error, "status", None) == "RESOURCE_EXHAUSTED":
-                failure = VoiceError("RATE_LIMIT", stage, "API 사용 한도에 도달했습니다. 한도를 확인한 뒤 다시 시도하세요.", retryable=True)
-            elif status in (401, 403):
-                failure = VoiceError("API_ACCESS_DENIED", stage, "API 키와 프로젝트의 모델 접근 권한을 확인하세요.")
-            elif status == 404:
-                failure = VoiceError("MODEL_UNAVAILABLE", stage, "모델 이름과 계정의 모델 지원 여부를 확인하세요.")
-            else:
-                failure = VoiceError("PROVIDER_ERROR", stage, "음성 API 요청을 완료하지 못했습니다.", retryable=isinstance(status, int) and status >= 500)
-            raise failure from None
+            raise _provider_failure(error, stage) from None
         # CancelledError는 BaseException이므로 위에서 삼키지 않고 호출자에게 전달된다.
         if result.status != "completed":
             raise VoiceError("PROVIDER_RESPONSE_INVALID", stage, "음성 API가 정상 완료 결과를 반환하지 않았습니다.")
@@ -155,19 +172,7 @@ class GeminiVoice:
         )
 
     async def synthesize(self, text: str) -> AudioFileResult:
-        if not isinstance(text, str):
-            raise VoiceError("INVALID_TEXT", "tts", "낭독 텍스트는 문자열로 전달하세요.")
-        text = text.strip()
-        if not text or len(text) > MAX_TTS_CHARACTERS:
-            raise VoiceError("INVALID_TEXT", "tts", "낭독 텍스트는 1~1,000자로 전달하세요.")
-        result = await self._request(
-            "tts",
-            model=self.settings.tts_model,
-            input=[{"type": "user_input", "content": [{"type": "text", "text": text}]}],
-            # delivery 옵션은 실제 TTS API에서 HTTP 400으로 거부하므로 생략한다.
-            response_format={"type": "audio", "mime_type": "audio/wav"},
-            generation_config={"speech_config": [{"voice": self.settings.tts_voice}]},
-        )
+        result = await self._request("tts", **_tts_body(text, self.settings, "audio/wav"))
         audio = result.output_audio
         if audio is None or audio.mime_type != "audio/wav" or not audio.data:
             raise VoiceError("AUDIO_FORMAT_MISMATCH", "tts", "TTS가 WAV 음성을 반환하지 않았습니다.")
@@ -188,4 +193,85 @@ class GeminiVoice:
             channels=channels,
             sample_count=count,
             provider_interaction_id=result.id or None,
+        )
+
+    async def stream_synthesize(self, text: str) -> AsyncIterator[AudioFileResult]:
+        """PCM 스트림을 1초 WAV로 전달한다. 전달 후에는 키를 바꿔 중복 낭독하지 않는다."""
+        body = _tts_body(text, self.settings, "audio/l16")
+        body["response_format"]["sample_rate"] = TTS_SAMPLE_RATE
+        if self._closed:
+            raise VoiceError("VOICE_CLOSED", "tts", "음성 어댑터가 종료됐습니다.")
+        last = None
+        for offset in range(len(self._slots)):
+            slot_index = (self._current + offset) % len(self._slots)
+            slot = self._slots[slot_index]
+            if slot.cooldown_until > self._clock():
+                continue
+            emitted = False
+            try:
+                deadline = time.monotonic() + self.settings.timeout_seconds
+                stream = await asyncio.wait_for(
+                    slot.interactions.create(**body, store=False, stream=True),
+                    timeout=self.settings.timeout_seconds,
+                )
+                buffer = bytearray()
+                total = 0
+                completed = False
+                async with stream:
+                    while True:
+                        try:
+                            event = await asyncio.wait_for(anext(stream), timeout=max(0, deadline - time.monotonic()))
+                        except StopAsyncIteration:
+                            break
+                        if event.event_type == "error":
+                            raise _provider_failure(event.error or Exception(), "tts")
+                        if event.event_type == "interaction.completed":
+                            completed = event.interaction.status == "completed"
+                            break
+                        if event.event_type != "step.delta" or event.delta.type != "audio":
+                            continue
+                        audio = event.delta
+                        if audio.mime_type not in (None, "audio/l16") or audio.sample_rate not in (None, TTS_SAMPLE_RATE) or audio.channels not in (None, 1):
+                            raise VoiceError("AUDIO_FORMAT_MISMATCH", "tts", "TTS 스트림은 24kHz 모노 PCM16이어야 합니다.")
+                        if not audio.data:
+                            continue
+                        if len(audio.data) > 4 * ((MAX_OUTPUT_BYTES - total + 2) // 3):
+                            raise VoiceError("AUDIO_TOO_LARGE", "tts", "TTS 결과가 출력 상한을 초과했습니다.")
+                        try:
+                            data = base64.b64decode(audio.data, validate=True)
+                        except (ValueError, binascii.Error):
+                            raise VoiceError("AUDIO_FORMAT_MISMATCH", "tts", "TTS 음성 인코딩이 유효하지 않습니다.") from None
+                        total += len(data)
+                        if total > MAX_OUTPUT_BYTES:
+                            raise VoiceError("AUDIO_TOO_LARGE", "tts", "TTS 결과가 출력 상한을 초과했습니다.")
+                        buffer.extend(data)
+                        while len(buffer) >= TTS_CHUNK_BYTES:
+                            pcm = bytes(buffer[:TTS_CHUNK_BYTES])
+                            del buffer[:TTS_CHUNK_BYTES]
+                            emitted = True
+                            self._current = slot_index
+                            yield self._wav_chunk(pcm)
+                if not completed or not total or len(buffer) % 2:
+                    raise VoiceError("PROVIDER_RESPONSE_INVALID", "tts", "TTS 스트림이 정상 완료되지 않았습니다.")
+                if buffer:
+                    emitted = True
+                    yield self._wav_chunk(bytes(buffer))
+                self._current = slot_index
+                return
+            except Exception as error:
+                failure = error if isinstance(error, VoiceError) else _provider_failure(error, "tts")
+                if failure.code != "RATE_LIMIT":
+                    raise failure from None
+                slot.cooldown_until = self._clock() + self.settings.key_cooldown_seconds
+                if emitted:
+                    raise failure from None
+                logger.warning("Gemini 키 #%d 스트림 한도 도달, 다음 가용 키로 전환", slot.number)
+                last = failure
+        raise last or VoiceError("RATE_LIMIT", "tts", "API 사용 한도에 도달했습니다. 잠시 후 다시 시도하세요.", retryable=True)
+
+    @staticmethod
+    def _wav_chunk(pcm: bytes) -> AudioFileResult:
+        return AudioFileResult(
+            data=AudioPayload(pcm, TTS_SAMPLE_RATE).to_wav(),
+            sample_rate_hz=TTS_SAMPLE_RATE, channels=1, sample_count=len(pcm) // 2,
         )

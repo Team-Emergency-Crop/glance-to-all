@@ -31,6 +31,9 @@ PCM = b"\x00\x00" * 160
 
 
 class FakeVoice:
+    async def stream_synthesize(self, text):
+        yield await self.synthesize(text)
+
     def __init__(self, fail_times=0, block=False):
         self.fail_times = fail_times
         self.gate = asyncio.Event() if block else None
@@ -337,6 +340,9 @@ class FakeVision:
 
 
 class WsVoice:
+    async def stream_synthesize(self, text):
+        yield await self.synthesize(text)
+
     def __init__(self):
         self.synthesis_started = asyncio.Event()
 

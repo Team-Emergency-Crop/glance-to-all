@@ -1,4 +1,4 @@
-"""텍스트 수신·구절화와 단발 TTS 합성을 유한 큐로 연결한다."""
+"""텍스트 수신·구절화와 TTS 오디오 수신을 유한 큐로 연결한다."""
 
 import asyncio
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
@@ -12,7 +12,7 @@ from .phrases import PhraseSettings, iter_phrases
 
 @dataclass(frozen=True)
 class SynthesizedPhrase:
-    """한 구절의 완성 WAV. index는 이 iterator 안에서 0부터 시작한다."""
+    """한 구절 또는 구절 일부의 완성 WAV. index는 0부터 연속 증가한다."""
 
     index: int
     text: str
@@ -47,6 +47,22 @@ async def iter_speech(
     *,
     queue_size: int = 2,
 ) -> AsyncIterator[SynthesizedPhrase]:
+    """완성 WAV를 반환하는 기존 호출부를 위한 구절 파이프라인."""
+    async def stream(text: str) -> AsyncIterator[AudioFileResult]:
+        yield await synthesize(text)
+
+    async with aclosing(iter_streamed_speech(deltas, stream, settings, queue_size=queue_size)) as speech:
+        async for phrase in speech:
+            yield phrase
+
+
+async def iter_streamed_speech(
+    deltas: AsyncIterable[str],
+    synthesize: Callable[[str], AsyncIterator[AudioFileResult]],
+    settings: PhraseSettings | None = None,
+    *,
+    queue_size: int = 2,
+) -> AsyncIterator[SynthesizedPhrase]:
     """구절 생산자와 TTS 소비자를 겹쳐 실행하고, 완성 WAV를 순서대로 반환한다.
 
     queue_size는 대기 구절 수의 상한이다. 합성 중 구절과 생산자 내부의 현재
@@ -76,9 +92,14 @@ async def iter_speech(
             if phrase is None:
                 await producer
                 return
-            audio = await _await_with_producer(synthesize(phrase), producer)
-            yield SynthesizedPhrase(index=index, text=phrase, audio=audio)
-            index += 1
+            async with aclosing(synthesize(phrase)) as audio_stream:
+                while True:
+                    try:
+                        audio = await _await_with_producer(anext(audio_stream), producer)
+                    except StopAsyncIteration:
+                        break
+                    yield SynthesizedPhrase(index=index, text=phrase, audio=audio)
+                    index += 1
     finally:
         producer.cancel()
         await asyncio.gather(producer, return_exceptions=True)

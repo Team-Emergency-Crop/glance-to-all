@@ -11,7 +11,7 @@ from glance.v1 import common_pb2
 from fake_rag import FakeRag
 from glance_core.orchestration.rag_port import TextDelta
 from glance_core.orchestration.sessions import SessionStore
-from glance_core.orchestration.voice_turn import INSUFFICIENT_EVIDENCE_MESSAGE, run_auto_turn, run_voice_turn
+from glance_core.orchestration.voice_turn import INSUFFICIENT_EVIDENCE_MESSAGE, run_auto_turn, run_fixed_speech_turn, run_voice_turn
 from glance_core.voice import AudioFileResult, AudioPayload, PhraseSettings, TranscriptResult, VoiceError
 
 PCM = b"\x00\x00" * 160
@@ -23,6 +23,9 @@ def wav_result() -> AudioFileResult:
 
 
 class FakeVoice:
+    async def stream_synthesize(self, text):
+        yield await self.synthesize(text)
+
     def __init__(self, text="이 유물은 무엇인가요?", transcribe_error=None):
         self.text = text
         self.transcribe_error = transcribe_error
@@ -47,6 +50,44 @@ def unpack(frame: bytes):
 
 
 class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
+    async def test_sends_first_chunk_before_tts_finishes_and_counts_audio_chunks(self):
+        release = asyncio.Event()
+        waiting = asyncio.Event()
+        clock = [100.0]
+
+        class StreamingVoice(FakeVoice):
+            async def stream_synthesize(self, text):
+                clock[0] += 0.1
+                yield wav_result()
+                waiting.set()
+                await release.wait()
+                clock[0] += 0.3
+                yield wav_result()
+                clock[0] += 0.2
+
+        turn_id = self.session.start_turn()
+        with patch("glance_core.orchestration.voice_turn.monotonic", side_effect=lambda: clock[0]):
+            task = asyncio.create_task(run_fixed_speech_turn(
+                self.session, turn_id, "고정 문장입니다.", StreamingVoice(), self.send_event, self.send_binary,
+            ))
+            try:
+                await asyncio.wait_for(waiting.wait(), 2)
+                self.assertFalse(task.done())
+                self.assertEqual([kind for kind, _ in self.out], ["binary"])
+                header, _ = unpack(self.out[0][1])
+                self.assertEqual(header["timings"]["tts_first_chunk_ms"], 100)
+                self.assertNotIn("tts_first_ms", header["timings"])
+                release.set()
+                await asyncio.wait_for(task, 2)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual([unpack(data)[0]["chunk_seq"] for kind, data in self.out if kind == "binary"], [0, 1])
+        payload = self.out[-1][1]["payload"]
+        self.assertEqual(payload["total_chunks"], 2)
+        self.assertEqual(payload["timings"]["tts_first_ms"], 600)
+        self.assertEqual(payload["timings"]["tts_first_chunk_ms"], 100)
+
     def setUp(self):
         self.session = SessionStore().create()
         self.out: list[tuple[str, object]] = []
@@ -154,11 +195,11 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
             )
             expected = {
                 "stt_ms": 120, "rag_first_text_ms": 250, "first_phrase_ms": 80,
-                "tts_first_ms": 400, "tts_ms": 400,
+                "tts_first_ms": 400, "tts_first_chunk_ms": 400, "tts_ms": 400,
                 "server_first_audio_ms": 850, "server_elapsed_ms": 850,
             }
             header, _ = unpack(next(data for kind, data in self.out if kind == "binary"))
-            self.assertEqual(header["timings"], expected)
+            self.assertEqual(header["timings"], {key: value for key, value in expected.items() if key != "tts_first_ms"})
             self.assertEqual(self.out[-1][1]["payload"]["timings"], expected)
 
             self.out.clear()

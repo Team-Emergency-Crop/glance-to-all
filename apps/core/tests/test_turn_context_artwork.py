@@ -30,6 +30,9 @@ class RecordingRag(FakeRag):
 
 
 class FakeVoice:
+    async def stream_synthesize(self, text):
+        yield await self.synthesize(text)
+
     async def transcribe(self, audio):
         return TranscriptResult(text="이 작품은 무엇인가요?")
 
