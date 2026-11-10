@@ -258,25 +258,27 @@ export class AudioReceiver {
     if (this.disposed) return;
     this.playbackError = snapshot.error;
     const timing = snapshot.current ? this.pending.get(snapshot.current.id)?.timing : null;
-    if (timing && snapshot.state === "starting" && timing.playRequestedAt === null) {
-      timing.playRequestedAt = this.now();
+    // 현재 청크가 되기 전에 미리 디코딩했을 수 있으므로 큐가 저장한 준비 시작 시각을 쓴다.
+    if (timing && timing.playRequestedAt === null && (snapshot.playRequestedAt != null || snapshot.state === "starting")) {
+      timing.playRequestedAt = snapshot.playRequestedAt ?? this.now();
       this.notify();
     }
   }
 
-  observePlaybackEvent(type: "started" | "ended" | "stopped" | "error", item: PlaybackInfo | null): void {
+  /** UI 콜백 지연이 청크 사이 공백으로 측정되지 않도록 큐의 오디오 시각 추정값을 받는다. */
+  observePlaybackEvent(type: "started" | "ended" | "stopped" | "error", item: PlaybackInfo | null, at = this.now()): void {
     if (this.disposed || !item || !["receiving", "draining"].includes(this.state)) return;
     const pending = this.pending.get(item.id);
     if (!pending) return;
     const timing = pending.timing;
     if (type === "started" && timing.startedAt === null) {
-      timing.startedAt = this.now();
+      timing.startedAt = at;
       timing.state = "playing";
       timing.receivedToStartMs = timing.startedAt - timing.receivedAt;
       timing.playRequestToStartMs = timing.playRequestedAt === null ? null : timing.startedAt - timing.playRequestedAt;
       timing.gapMs = this.lastEndedAt === null ? null : timing.startedAt - this.lastEndedAt;
     } else if (type === "ended") {
-      timing.endedAt = this.now();
+      timing.endedAt = at;
       timing.state = "ended";
       this.lastEndedAt = timing.endedAt;
       this.completedCount++;

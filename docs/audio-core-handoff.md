@@ -67,7 +67,7 @@ JSON 헤더는 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_h
 
 현재 `chunk_seq`는 턴별 완성 WAV 번호 0, 1, 2, …이고 `turn_end.total_chunks`는 그 WAV 개수다.
 Core는 `stream=True`로 받은 24kHz 모노 PCM16을 1초 분량 WAV로 묶어 즉시 전송한다. 마지막 조각은 1초보다 짧을 수 있고, 구절 하나가 여러 WAV가 된다.
-기존 WAV 프레임 형식과 취소 정책을 유지한다. Web은 첫 WAV부터 재생하며, 파일 교체 사이의 틈은 실기기에서 확인해야 한다.
+기존 WAV 프레임 형식과 취소 정책을 유지한다. Web은 최대 3개 WAV를 미리 디코딩해 24kHz `AudioContext`의 인접 시각에 예약하며, 취소 시 현재·미래 노드를 모두 중단한다. 첫 시작·버퍼 부족 후 재개에만 30ms 여유를 두고, 청크 사이에는 추가 간격을 넣지 않는다. Core와 컨텍스트의 레이트를 맞춰 청크별 리샘플링 경계 왜곡을 피한다. 실기기 청취와 버퍼 부족 시의 동작은 별도 확인한다.
 완성 Blob 한 개씩 `AudioReceiver.receive`에 넣고 재생을 요청한다. 중복은 무시하고 번호 누락·용량 초과는 턴을 취소한다.
 `turn_end`는 **서버 전송 종료**다. 개수를 대조한 뒤 마지막 `ended`까지 확인해야 Web에서 재생 완료다.
 빈 전사는 오디오 없이 `total_chunks: 0`으로 끝난다. 정상 완료는 아래 [자동 해설 이벤트 계약](#자동-해설-이벤트-계약)의 `playback_end`로 알린다.
