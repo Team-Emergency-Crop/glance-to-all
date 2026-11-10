@@ -35,7 +35,7 @@ export function setupTimingPanel(anchor: HTMLElement): (snapshot: TurnTimingSnap
     <p class="note">RAG는 검색을 포함한 첫 텍스트까지의 시간입니다. TTS는 합성 호출의 대기 시간을 포함합니다.
     텍스트 생성과 합성은 겹쳐 진행되므로 각 시간을 단순 합산하지 않습니다. —는 미실행·아직 결과 없음·이전 Core 버전입니다.</p>
     <p class="note">클라이언트 기준은 질문의 PCM·종료 제출 시점, 자동 해설은 턴 시작 수신 시점입니다.
-    서버와 클라이언트는 각각의 시계로 측정합니다. VAD 말끝 대기·이미지 인식·Bluetooth 소리 도착 시간은 포함하지 않습니다.</p>`;
+    서버와 클라이언트는 각각의 시계로 측정합니다. 재생 시작은 오디오 시계 기준 추정값이며 VAD 말끝 대기·이미지 인식·Bluetooth 소리 도착 시간은 포함하지 않습니다.</p>`;
   const status = section.querySelector("p")!;
   const details = section.querySelector("dl")!;
   const historyStatus = section.querySelector<HTMLElement>("[data-timing-history]")!;

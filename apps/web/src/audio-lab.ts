@@ -75,8 +75,8 @@ const playback = new PlaybackQueue({
         : snapshot.completedCount ? "담은 음성을 모두 재생했습니다."
         : "WAV 파일을 선택하면 재생할 목록이 나타납니다.");
   },
-  onEvent(type, item) {
-    receiver?.observePlaybackEvent(type, item);
+  onEvent(type, item, at) {
+    receiver?.observePlaybackEvent(type, item, at);
     if (type === "error" && core.ready) {
       core.cancel();
       element("core-message").textContent = "응답을 재생하지 못해 재생을 중단했습니다. 재생 오류를 확인한 뒤 다시 질문하세요.";

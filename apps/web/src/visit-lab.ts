@@ -61,8 +61,8 @@ const playback = new PlaybackQueue({
     audioResumeButton.disabled = snapshot.state !== "blocked";
     setText("audio-message", snapshot.error ?? (snapshot.state === "playing" ? "음성 재생 중" : ""));
   },
-  onEvent(type, item) {
-    receiver?.observePlaybackEvent(type, item);
+  onEvent(type, item, at) {
+    receiver?.observePlaybackEvent(type, item, at);
     const labels = { started: "시작", ended: "완료", stopped: "중단", error: "오류" };
     log(`음성 재생 ${labels[type]}${item ? ` · ${item.label}` : ""}`);
   },
