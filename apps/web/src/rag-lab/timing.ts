@@ -1,6 +1,6 @@
 /** 서버 단계 시간과 화면의 진행 중 추정 시간을 분리합니다. 시계는 실행 ID별로 보관합니다. */
 import type { LabEvent, LabRun } from "./client";
-import { runRetrievalMode } from "./client.ts";
+import { isPrecomputedIntro, runRetrievalMode } from "./client.ts";
 
 export type StageName = "routing" | "rewriting" | "retrieval" | "embedding" | "dense_search"
   | "bm25_tokenization" | "bm25_search" | "fusion" | "generation";
@@ -84,6 +84,7 @@ export class RunClock {
   }
 
   stage(run: LabRun, stage: StageName): StageTiming {
+    if (isPrecomputedIntro(run)) return { status: "skipped" };
     const end = terminal(run);
     const policy = stage === "routing" ? run.events.find(event => event.type === "decision")
       : stage === "rewriting" ? run.events.find(event => event.type === "rewrite") : undefined;

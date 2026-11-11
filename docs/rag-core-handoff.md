@@ -90,8 +90,9 @@ Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략�
 `RAG_REWRITE_MODEL`을 호출하며, 재작성은 `RAG_LLM_API_KEY`를 공유합니다. Core 호출부 변경은 필요 없습니다.
 이 설정은 자동 해설과 후속 질의응답에 공통 적용되며, 재작성된 질문은 검색에만 사용하고
 생성기는 원래 질문·이력을 받습니다. 같은 설정·질문·작품 문맥에서 RAG 실행 경로는 실험실과 같습니다.
-실험실의 자동 해설은 작품명을 넣은 질문과 `always/off` 프리셋을 사용하므로, Core 자동 해설의
-입력 문구·정책까지 자동으로 같아지는 것은 아닙니다. 세션·턴·자동 해설 시작과 이력 저장은 Core가 소유합니다.
+실험실의 자동 해설은 `is_auto_commentary=True`로 사전 문안을 먼저 사용하며, 미적중 시 작품명을 넣은
+질문과 `always/off` 프리셋으로 돌아갑니다. Core 자동 해설의 입력 문구·정책까지 자동으로 같아지는 것은
+아닙니다. 세션·턴·자동 해설 시작과 이력 저장은 Core가 소유합니다.
 기동 시에는 키·컬렉션만 검사하고 판단·재작성 모델은 실제 턴에서 호출합니다.
 
 실험실은 검색 방식과 판단·재작성 프리셋을 독립적으로 선택하며 재정렬은 끔을 사용합니다.
@@ -177,10 +178,15 @@ async with open_rag(artwork_to_record_ids) as rag:
 
 ## 호출·history·취소 계약
 
+아래는 RAG 구현체가 제공하는 호출 형태입니다. Core의 `orchestration/rag_port.py` 계약 선언과
+호출부는 아직 기존 두 인자 형태이며, 해당 파일과 호출부의 수정은 Core 담당자가 진행합니다.
+
 ```python
 def stream_answer(
     context: common_pb2.TurnContext,
     question: str,
+    *,
+    is_auto_commentary: bool = False,
 ) -> AsyncIterator[RagEvent]: ...
 ```
 
@@ -188,12 +194,27 @@ Core는 반환 스트림을 순회하며 `await stream_answer(...)`로 호출하
 현재 [voice_turn.py](../apps/core/src/glance_core/orchestration/voice_turn.py)는 이 계약으로
 RAG 이벤트를 받아 신규 텍스트 조각을 TTS에 전달합니다. 인스턴스를 바꾸더라도 기본 호출 형태는 같습니다.
 
+`is_auto_commentary`는 keyword-only boolean이며 기본값은 `False`입니다. 현재 Core 호출부는
+기존 두 인자 호출을 유지하므로 자동 해설도 실시간 RAG를 사용합니다. 후속 Core 통합에서는
+`run_auto_turn()` → `_answer()` → `rag.stream_answer(..., is_auto_commentary=True)`로 전달하고,
+사용자 질문은 기본값을 유지하면 됩니다. 질문 문자열이 같은지는 플래그 선택 기준이 아닙니다.
+이 인자는 Core 내부 Python 계약이며 `.proto`·WebSocket 변경을 요구하지 않습니다.
+Core 담당자는 새 keyword를 전달하기 전에 `RagAnswerer` 계약 선언과 Core 테스트의 RAG 대역·래퍼에도 인자를 맞춥니다.
+RAG 실험실은 `kind=intro`에만 이미 `True`를 전달합니다. 이는 정식 Core 자동 해설 호출부와 독립적입니다.
+
+`True` 요청은 RAG 패키지의 `auto_commentaries.jsonl`에서 작품·언어와 현재 KB 매핑이 맞는 문안을
+찾으면 출처와 `TextDelta`로 바로 반환합니다. 16점의 `ko-KR` 문안이 있고 `760_29938`은 KB 근거가 없어
+제외했습니다. 미적중은 기존 실시간 RAG로 돌아가며 해당 경로의 오류·취소 정책을 유지합니다.
+정상적인 기존 호출은 파일을 읽지 않고, 첫 유효한 자동 해설 호출부터 자료를 읽어 재사용합니다.
+기동 시 DB·키 요구와 TTS 경로는 그대로이며, 사전 해설도 기존 history·취소·재생 경로로 소비합니다.
+자료 형식·버전·관찰 이벤트는 [RAG 안내](../apps/core/src/glance_core/rag/README.md#사전-자동-해설)를 참고합니다.
+
 - `TurnContext`에는 Core가 발급·확정한 세션·요청·턴 ID, 작품과 문맥 버전, 언어, 이전 대화를 넣습니다.
 - 현재 질문은 `question`에 별도로 전달하며 `recent_dialogue`에 중복으로 넣지 않습니다.
   문맥 사본을 만든 뒤 사용자 질문을 Core history에 추가하는 기존 순서를 유지합니다.
 - `TextDelta.text`는 신규 조각입니다. 누적 완성 본문을 매번 다시 읽지 않습니다.
-- `SourcesFound`는 검색 근거가 있을 때 텍스트보다 먼저 전달합니다. 현재 Core의 `text_deltas()`는
-  출처 이벤트를 무시하므로, Web 출처 표시가 필요하면 별도 전달 경로를 연결합니다.
+- `SourcesFound`는 검색 또는 사전 문안의 작성 근거가 있을 때 텍스트보다 먼저 전달합니다.
+  현재 Core의 `text_deltas()`는 출처를 턴 기록에 전달하며 음성 본문에는 넣지 않습니다.
 - `InsufficientEvidence`는 계약에 남아 있지만 현재 `RagService`의 정상 경로에서는 발생시키지 않습니다.
   근거 부족·작품 미확정·매핑 누락 안내도 생성한 `TextDelta`로 전달합니다.
 - 빈 질문은 모델·검색 호출 없이 끝납니다. 미확정·미매핑 작품에서는 검색을 하지 않으며
