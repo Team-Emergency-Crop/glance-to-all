@@ -5,6 +5,7 @@ import { AudioReceiver } from "../src/playback/receiver.ts";
 import { encodeMonoWav } from "../src/vad/wav.ts";
 import { VisitSession } from "../src/visit-session.ts";
 import { VadSession } from "../src/vad/vad.ts";
+import { SpeechInput } from "../src/playback/speech-input.ts";
 
 function audioFrame(overrides = {}, wav = encodeMonoWav(new ArrayBuffer(320), 16000)) {
   const header = new TextEncoder().encode(JSON.stringify({
@@ -60,8 +61,9 @@ async function scenario(run) {
   let plays = 0;
   const receiver = new AudioReceiver({
     enqueue(entries) { items.push(...entries); }, play() { plays++; }, stop() { items.length = 0; },
+    pause() {}, resume() {},
   }, {
-    onChange(snapshot) { core.observeReceiverState(snapshot); },
+    onChange(snapshot) { core.observeReceiverState(snapshot); speech.observeReceiverState(snapshot); },
   });
   const core = new CoreAudioSocket(receiver, {
     onState: state => states.push(state), onError: message => errors.push(message),
@@ -69,12 +71,13 @@ async function scenario(run) {
     onTimings: snapshot => timings.push(snapshot),
     onLog: message => logs.push(message),
   });
+  const speech = new SpeechInput(core, receiver);
   core.connect("ws://local/ws/session");
   const ws = sockets[0];
   ws.message({ type: "session.created", session_id: "s1" });
   let seq = 0;
   const emit = (type, payload, session_id = "s1") => ws.message({ type, payload, session_id, seq: seq++ });
-  try { await run({ core, ws, sockets, receiver, items, states, errors, transcripts, timings, logs, emit, plays: () => plays }); }
+  try { await run({ core, speech, ws, sockets, receiver, items, states, errors, transcripts, timings, logs, emit, plays: () => plays }); }
   finally {
     core.dispose();
     if (original) Object.defineProperty(globalThis, "WebSocket", original);
@@ -82,6 +85,41 @@ async function scenario(run) {
   }
 }
 const segment = (audio = new Float32Array([0.5, -0.5, 0])) => ({ audio, sampleRate: 16000, durationMs: audio.length / 16 });
+
+test("review receives EOF silently and rejection completes the original Core turn after playback", () => scenario(({ speech, ws, emit, receiver, items }) => {
+  emit("turn_start", { turn_id: "t1", artwork_id: "art-a" }); ws.message(audioFrame());
+  speech.start(true); speech.end(segment());
+  const reviewId = speech.snapshot.id;
+  emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+  assert.equal(receiver.snapshot.state, "draining");
+  assert.equal(ws.sent.length, 0);
+  assert.equal(speech.resolve(reviewId, false), true);
+  receiver.observePlaybackEvent("started", items[0]);
+  receiver.observePlaybackEvent("ended", items[0]);
+  assert.deepEqual(ws.sent.map(JSON.parse), [{ type: "playback_end", turn_id: "t1" }]);
+}));
+
+test("review acceptance sends the legacy start, PCM and end only after the verdict", () => scenario(({ speech, ws, emit, receiver, items }) => {
+  emit("turn_start", { turn_id: "t1", artwork_id: "art-a" }); ws.message(audioFrame());
+  speech.start(true); speech.end(segment()); emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+  assert.equal(ws.sent.length, 0);
+  assert.equal(speech.resolve(speech.snapshot.id, true), true);
+  assert.equal(JSON.parse(ws.sent[0]).type, "speech_start");
+  assert.ok(ws.sent[1] instanceof ArrayBuffer);
+  assert.equal(JSON.parse(ws.sent[2]).type, "speech_end");
+  assert.equal(items.length, 0);
+  assert.equal(receiver.snapshot.state, "cancelled");
+}));
+
+test("a Core cancellation invalidates a pending manual verdict", () => scenario(({ speech, ws, emit }) => {
+  emit("turn_start", { turn_id: "t1" }); ws.message(audioFrame()); speech.start(true); speech.end(segment());
+  const id = speech.snapshot.id;
+  emit("turn_cancel", { turn_id: "t1", reason: "artwork_changed" });
+  assert.equal(speech.snapshot.state, "idle");
+  assert.equal(speech.resolve(id, false), false);
+  assert.equal(speech.resolve(id, true), false);
+  assert.equal(ws.sent.length, 0);
+}));
 
 test("a candidate begun before recognition never interrupts narration after recognition", () => scenario(async ({ core, ws, emit, receiver, items }) => {
   let recognized = false;

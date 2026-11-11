@@ -13,6 +13,7 @@ import { MicrophoneSession } from "./vad/microphone";
 import { VadSession } from "./vad/vad";
 import { VisitSession } from "./visit-session";
 import { setupTimingPanel } from "./playback/timing-panel";
+import { SpeechInput } from "./playback/speech-input";
 
 // 정지 캡처 설정입니다. s1-lab.ts와 같은 값입니다.
 const ROI_FRACTION = 0.5;
@@ -51,25 +52,24 @@ function log(message: string) {
   setText("events", logLines.join("\n"));
 }
 
-// ---------------------------------------------------------------- Core 연결 (기존 playback 코드를 읽기 전용으로 사용)
-// receiver는 큐보다 나중에 만들어지므로 먼저 선언합니다. 재생 상태·이벤트를 receiver에 전달해야 playback_end가 나갑니다.
-let receiver: AudioReceiver | null = null;
+// ---------------------------------------------------------------- Core 연결
 const playback = new PlaybackQueue({
   onChange(snapshot) {
-    receiver?.observePlaybackState(snapshot);
+    receiver.observePlaybackState(snapshot);
     audioResumeButton.hidden = snapshot.state !== "blocked";
     audioResumeButton.disabled = snapshot.state !== "blocked";
     setText("audio-message", snapshot.error ?? (snapshot.state === "playing" ? "음성 재생 중" : ""));
   },
   onEvent(type, item, at) {
-    receiver?.observePlaybackEvent(type, item, at);
+    receiver.observePlaybackEvent(type, item, at);
     const labels = { started: "시작", ended: "완료", stopped: "중단", error: "오류" };
     log(`음성 재생 ${labels[type]}${item ? ` · ${item.label}` : ""}`);
   },
 });
-receiver = new AudioReceiver(playback, {
+const receiver = new AudioReceiver(playback, {
   onChange(snapshot) {
     core.observeReceiverState(snapshot);
+    speech.observeReceiverState(snapshot);
   },
 });
 const uploader = new FrameUploader({ log });
@@ -91,6 +91,7 @@ const core = new CoreAudioSocket(receiver, {
     log(`Core 오류 · ${message}`);
   },
 });
+const speech = new SpeechInput(core, receiver);
 
 // ---------------------------------------------------------------- 마이크·VAD (audio-lab.ts와 같은 구성)
 // 이 페이지에서 첫 RECOGNIZED 응답을 받기 전의 발화는 Core에 보내지 않습니다. 한번 받으면 이후에는 막지 않습니다.
@@ -109,18 +110,17 @@ const vad = new VadSession({
   onSpeechRealStart() {
     if (!firstRecognized) return;
     log("최소 발화 조건 충족 · 출력 중단 후 Core 입력 시작");
-    if (core.ready) core.speechStart();
-    else receiver?.speechStart(crypto.randomUUID());
+    speech.start();
   },
   onSpeechEnd(segment) {
     if (!firstRecognized) return;
-    core.speechEnd(segment);
+    speech.end(segment);
   },
   onVADMisfire() {
     log("짧은 오탐 폐기 · 해설 유지 · Core 입력 없음");
   },
   onSpeechDiscarded() {
-    if (firstRecognized) core.discardSpeech();
+    if (firstRecognized) speech.discard();
   },
   onError(message) {
     log(`VAD 오류 · ${message}`);
@@ -453,7 +453,7 @@ if (import.meta.hot) {
     void vad.dispose();
     void microphone.dispose();
     uploader.setSession(null);
-    receiver?.dispose();
+    receiver.dispose();
     playback.dispose();
   });
 }
