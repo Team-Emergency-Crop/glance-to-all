@@ -1,7 +1,7 @@
 import type { RealTimeVADOptions } from "@ricky0123/vad-web";
 import { createVadEngine } from "./vad-engine.ts";
 import type { VadEngine, VadEngineFactory } from "./vad-engine.ts";
-import { MAX_UTTERANCE_MS, VAD_MODEL, VAD_SAMPLE_RATE, VAD_TUNING } from "./settings.ts";
+import { MAX_UTTERANCE_MS, VAD_FRAME_SAMPLES, VAD_MODEL, VAD_SAMPLE_RATE, VAD_TUNING } from "./settings.ts";
 
 // VAD에 전달할 설정과 이벤트 처리 방식 생성
 // 공식 API: https://docs.vad.ricky0123.com/user-guide/api/
@@ -161,8 +161,15 @@ export class VadSession {
     await this.release(run);
   }
 
-  async start(input: VadInput): Promise<void> {
+  async start(input: VadInput, redemptionMs = VAD_TUNING.redemptionMs, minSpeechMs = VAD_TUNING.minSpeechMs): Promise<void> {
     if (this.disposed || this.run) return;
+    if (!Number.isFinite(redemptionMs) || redemptionMs < 0 || redemptionMs > MAX_UTTERANCE_MS) {
+      throw new Error("VAD 말끝 대기는 0~15,000ms 범위여야 합니다.");
+    }
+    const frameMs = VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE * 1000;
+    if (!Number.isFinite(minSpeechMs) || minSpeechMs < frameMs || minSpeechMs > MAX_UTTERANCE_MS) {
+      throw new Error(`VAD 최소 발화는 ${frameMs}~15,000ms 범위여야 합니다.`);
+    }
     const run: VadRun = {
       engine: null, acceptingEvents: false, discardPending: false, speaking: false, accepted: false, confirmed: false, speechSamples: 0, frameSamples: 0,
     };
@@ -227,6 +234,8 @@ export class VadSession {
       }
     };
 
+    options.redemptionMs = redemptionMs;
+    options.minSpeechMs = minSpeechMs;
     try {
       run.engine = await this.factory(options, (error) => void this.fail(run, error));
       if (!this.isCurrent(run)) {
