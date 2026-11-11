@@ -5,16 +5,24 @@
 검색 여부와 관계없이 하나의 공통 LLM 생성기로 답변합니다. 설정별 실행 흐름은 구현되어 있으며,
 Qdrant·Embedding·Jev·Luna는 `adapters.py`의 비동기 HTTP 어댑터로 연결합니다.
 Core RAG 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공통 조립 함수를 재사용합니다.
+`stream_answer(..., is_auto_commentary=True)`는 작품·언어가 일치하는 사전 해설을 먼저 사용합니다.
+플래그 기본값은 `False`이며 기존 Core 호출은 계속 실시간 RAG를 사용합니다.
+실험실은 자동 해설(`kind=intro`)에만 `True`를 전달하고 일반 질문은 실시간 RAG를 사용합니다.
 BM25는 Kiwi 토큰화와 Qdrant 1.20의 영속 full-text 색인으로 연결합니다. Hybrid는 기존 RRF로
 Dense·BM25 결과를 결합합니다. 실제 reranker 어댑터는 후속 작업입니다.
 [RAG 실험실](lab/README.md)은 같은 서비스를 기존 Web·Core에서 호출하고 단계별 실제 입력·결과를 표시합니다.
 
 ## Core와의 계약
 
+아래는 RAG 구현체가 제공하는 호출 형태입니다. Core의 `orchestration/rag_port.py` 계약 선언과
+호출부는 기존 두 인자 형태를 유지합니다. 자동 해설 플래그의 계약 선언·전달은 Core 담당자의 후속 작업입니다.
+
 ```python
 def stream_answer(
     context: common_pb2.TurnContext,
     question: str,
+    *,
+    is_auto_commentary: bool = False,
 ) -> AsyncIterator[RagEvent]: ...
 ```
 
@@ -25,9 +33,9 @@ def stream_answer(
   `InsufficientEvidence`입니다. 별도 이름만 같은 이벤트 클래스를 정의하지 않습니다.
 - `TextDelta.text`는 새로 생성된 조각입니다. 완성된 누적 본문을 반복하지 않습니다.
 - `SourcesFound.sources`는 기존 `list[str]` 계약에 맞춰 출처명·제목·선택 URL·문서/청크 ID를 담습니다.
-  실제 검색 근거가 있는 경우에만 텍스트보다 먼저 반환합니다. 검색 생략·근거 없음·검색 불가에는
-  반환하지 않습니다. 이는 검색 근거 목록이며 문장별 인용 판정은 아닙니다.
-  현재 Core의 `text_deltas()`는 출처 이벤트를 버리므로 음성 Web 경로의 출처 표시는 후속 통합입니다.
+  실시간 검색 근거 또는 사전 해설의 작성 근거가 있을 때 텍스트보다 먼저 반환합니다.
+  검색 생략·근거 없음·검색 불가에는 반환하지 않습니다. 이는 근거 목록이며 문장별 인용 판정은 아닙니다.
+  현재 Core의 `text_deltas()`는 출처를 턴 기록 콜백에 전달하며 음성 본문에는 넣지 않습니다.
   RAG 실험실은 별도 HTTP 스트림으로 출처와 실제 검색 근거를 표시합니다.
 - `InsufficientEvidence` 타입은 기존 계약과의 호환성을 위해 export를 유지하지만, 이 서비스의
   정상 응답에서는 발생시키지 않습니다. Core가 이 이벤트를 고정 안내문으로 대체하고 종료하기 때문입니다.
@@ -37,6 +45,38 @@ def stream_answer(
 
 자동 해설 시작·재방문·재생 중단은 Core 담당입니다. 후속 Core가 확정 문맥과 명시적인 해설 질문을
 같은 호출 계약으로 전달하면 검색 흐름을 재사용할 수 있습니다. 별도 자동 해설 이벤트는 구현하지 않았습니다.
+
+### 사전 자동 해설
+
+[auto_commentaries.jsonl](auto_commentaries.jsonl)은 KB 근거가 있는 카탈로그 16점의 한국어 소개문입니다.
+각 행은 `schema_version`, `artwork_id`, `language`, `intro_version`, `text`, `sources`, `kb_version`을 담습니다.
+`sources`에는 작성에 사용한 청크의 ID·부모 문서 ID·제목·출처·선택 URL·`record_ids`·본문 해시를 보존합니다.
+작품·언어당 활성 문안 하나만 허용하며, `intro_version`은 해당 문안의 버전입니다.
+이 초판은 기존 KB 본문·제목을 대조해 작성한 편집 문안으로, 별도 모델 API 생성이나 음성 검증 완료본은 아닙니다.
+`preparation`, `prepared_on`에 작성 방식을 기록하고, 사용하지 않은 `generation_model`·`prompt_sha256`은 `null`입니다.
+촉각 전시물 2점은 원작과 현재 전시물을 구분합니다. 자료가 없는 새모양 토기 `760_29938`은 포함하지 않습니다.
+
+```python
+# Core가 자동 해설을 시작할 때 명시적으로 전달할 인자입니다.
+stream = rag.stream_answer(context, question, is_auto_commentary=True)
+```
+
+- 기본 호출·명시적인 `False`는 저장 파일을 읽지 않고 기존 RAG를 실행합니다. 질문 문구·history로 자동 여부를 추정하지 않습니다.
+- `True`이면 현재 작품의 명시적 KB 매핑을 확인하고 작품 ID·언어가 같은 문안을 조회합니다.
+  적중하면 `SourcesFound`와 전체 소개문을 담은 `TextDelta` 하나로 끝내며 Jev·재작성·전시실 조회·임베딩·검색·LLM을 호출하지 않습니다.
+  기존 Voice 구절 분리기를 그대로 사용할 수 있습니다. Core의 history·턴·취소 상태는 RAG가 변경하지 않습니다.
+- 미준비 작품·언어 불일치·KB 매핑 변경은 기존 실시간 RAG로 돌아갑니다. UNKNOWN·미확정·미매핑 작품은 캐시를 제공하지 않고 기존 안내 경로를 유지합니다.
+  따라서 `760_29938`의 원래 KB 누락 오류를 해결하는 기능은 아닙니다. 자료 부족·오류 답변을 파일에 자동 저장하지도 않습니다.
+- 첫 유효한 자동 해설 요청에서 패키지 자료를 읽고 불변 저장소를 재사용합니다. 작업 디렉터리에 의존하지 않으며 파일 갱신은 앱 재시작 후 반영됩니다.
+  손상된 JSONL·중복 작품/언어·빈 본문·출처 누락은 설정 오류로 전파합니다. 실제 KB 해시를 매 턴 재조회하지 않으므로 KB가 바뀌면 관련 문안을 검토하고 버전을 갱신해야 합니다.
+- 선택적 관찰자에는 `auto_commentary` 이벤트로 `hit`/`miss`, 문안 버전 또는 fallback 사유를 전달합니다.
+  적중 시 출처는 **사전 문안 작성 당시 근거**이며 이번 턴의 검색 실행으로 기록하지 않습니다.
+- Core의 `run_auto_turn()` 호출부 연결은 Core 담당자의 후속 작업입니다.
+  랩은 `kind=intro`에만 `True`를 전달해 사전 해설을 사용하고 실제 반환한 본문을 assistant history에 남깁니다.
+  일반 질문은 `False`이며 실시간 RAG를 사용합니다. 랩의 키·DB 준비 조건과 실행 전 collection 확인은 유지됩니다.
+- `open_rag()`의 필수 키·기동 시 Qdrant 검사와 TTS 호출은 유지합니다. 캐시 적중 턴의 검색·생성 생략이 외부 서비스 없이 기동하거나 오디오까지 캐시한다는 뜻은 아닙니다.
+
+저장소·서비스 검사는 `tests/test_auto_commentary.py`, 공통 runtime 연결 검사는 `tests/test_runtime.py`에 있습니다.
 
 ```mermaid
 flowchart TD

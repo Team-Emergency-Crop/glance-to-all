@@ -115,6 +115,22 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(service.rewriter)
         self.assertTrue(self.client.is_closed)
 
+    async def test_public_runtime_serves_packaged_intro_without_turn_http_calls(self):
+        # 기동 시 collection 검사는 유지하고, 적중한 턴에서만 외부 호출을 생략합니다.
+        mapping = {"760_27001": ("760_27001",)}
+        async with open_rag(mapping, settings=self.settings) as service:
+            self.assertEqual([request.method for request in self.requests], ["GET"])
+            self.requests.clear()
+            events = [event async for event in service.stream_answer(
+                make_context("760_27001"), "이 작품에 대해 설명해 주세요.", is_auto_commentary=True,
+            )]
+            self.assertIs(type(events[0]), SourcesFound)
+            self.assertIn("exhibit:760_27001:description", events[0].sources[0])
+            self.assertTrue(all(type(event) is TextDelta for event in events[1:]))
+            self.assertIn("가야", "".join(event.text for event in events[1:]))
+            self.assertEqual(self.requests, [])
+        self.assertTrue(self.client.is_closed)
+
     async def test_public_runtime_rejects_unimplemented_reranking_and_closes_owned_client(self):
         with self.assertRaisesRegex(RagConfigurationError, "재정렬"):
             async with self.open(rerank_enabled=True, reranker_model="unused"):

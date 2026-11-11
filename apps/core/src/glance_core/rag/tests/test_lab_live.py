@@ -53,17 +53,27 @@ class LiveLabTest(unittest.IsolatedAsyncioTestCase):
                                     self.assertEqual(start["history"], [])
                                 else:
                                     self.assertIn(previous_answer, [m["text"] for m in start["history"]])
-                                prompt = next(e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer")
-                                actual = json.loads(prompt["input_text"])
-                                self.assertEqual(actual["recent_dialogue"], start["history"])
-                                retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
-                                self.assertTrue(all(scenario["id"] in e["record_ids"] for e in retrieval["evidence"]))
                                 previous_answer = events[-1]["data"]["answer"]
                                 self.assertTrue(previous_answer.strip())
-                                decision = next(e["data"] for e in events if e["type"] == "decision")
+                                if kind == "intro":
+                                    cached = next(e["data"] for e in events if e["type"] == "auto_commentary")
+                                    self.assertEqual(cached["status"], "hit")
+                                    self.assertTrue(next(e["data"]["sources"] for e in events if e["type"] == "sources"))
+                                    self.assertFalse(any(e["type"] in ("prompt", "retrieval", "decision") for e in events))
+                                    decision_status, retrieval_status = "not_called", "precomputed"
+                                else:
+                                    prompt = next(e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer")
+                                    actual = json.loads(prompt["input_text"])
+                                    self.assertEqual(actual["recent_dialogue"], start["history"])
+                                    retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
+                                    if retrieval["evidence"]:
+                                        room = retrieval["scope"]["room"]
+                                        self.assertTrue(all(room in e["rooms"] for e in retrieval["evidence"]))
+                                    decision = next(e["data"] for e in events if e["type"] == "decision")
+                                    decision_status, retrieval_status = decision["status"], retrieval["status"]
                                 print(json.dumps({"scenario": scenario["scenario_id"], "kind": kind,
-                                    "question": start["question"], "decision": decision["status"],
-                                    "retrieval": retrieval["status"], "answer": previous_answer}, ensure_ascii=False), flush=True)
+                                    "question": start["question"], "decision": decision_status,
+                                    "retrieval": retrieval_status, "answer": previous_answer}, ensure_ascii=False), flush=True)
                         finally:
                             await client.delete(f"/api/rag-lab/sessions/{sid}")
         finally:

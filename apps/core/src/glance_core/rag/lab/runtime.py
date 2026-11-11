@@ -304,7 +304,7 @@ class LabRuntime:
             mode = RetrievalMode(retrieval_mode)
         except ValueError as error:
             raise LabError(422, "검색 방식은 dense, bm25, hybrid 중 하나여야 합니다.") from error
-        # 작품 ID 필터는 BM25 검색어를 보완하지 않으므로 첫 해설에는 제목을 넣습니다.
+        # 사전 해설 미적중 시 실시간 검색에 사용할 질문에는 작품 제목을 넣습니다.
         question = (INTRO_QUESTION_TEMPLATE.format(title=BY_ID[session.artwork_id]["title"])
                     if kind == "intro" else question.strip())
         if not question or len(question) > self.limits.max_question_chars:
@@ -355,7 +355,9 @@ class LabRuntime:
                 collection = await self._check_collections(settings.retrieval_mode)
                 observer("collection", {"collection": settings.qdrant_collection, "info": collection})
                 service = self.service_factory(settings, observer)
-                async with aclosing(service.stream_answer(context, question)) as stream:
+                async with aclosing(service.stream_answer(
+                    context, question, is_auto_commentary=(kind == "intro"),
+                )) as stream:
                     async for event in stream:
                         if isinstance(event, TextDelta):
                             length += len(event.text)
