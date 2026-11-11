@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LabApiError, MAX_EVENT_BYTES, RunLog, compareCandidates, createRun, exportRuns, modeReadiness,
+import { LabApiError, MAX_EVENT_BYTES, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
   parseLabEvent, readLabEvents, requestJson, runRetrievalMode, streamRun } from "../src/rag-lab/client.ts";
 import { RunClock, formatStageTiming } from "../src/rag-lab/timing.ts";
 
@@ -302,6 +302,44 @@ function timedRun(maxBytes = 5 * 1024 * 1024) {
     },
   };
 }
+
+test("precomputed intro preserves provenance and sources without inventing search or generation times", () => {
+  const t = timedRun();
+  t.current().kind = "intro";
+  t.send("run_started", 0, { settings: { retrieval_mode: "hybrid" } });
+  t.send("auto_commentary", 15, { status: "hit", origin: "precomputed", intro_version: "v1", kb_version: "a".repeat(64) });
+  assert.equal(isPrecomputedIntro(t.current()), true);
+  for (const stage of ["routing", "rewriting", "retrieval", "generation", "embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"]) {
+    assert.deepEqual(t.clock.stage(t.current(), stage), { status: "skipped" });
+  }
+  assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "skipped" });
+  t.send("sources", 16, { sources: ["박물관 · 뿔잔 [doc-1; chunk-1]"] });
+  t.send("text_delta", 17, { text: "저장된 소개문입니다." });
+  t.send("run_finished", 20, { answer: "저장된 소개문입니다.", first_text_ms: 17, timings: {} });
+  t.log.confirmStreamEnd("run-1");
+  const saved = JSON.parse(exportRuns(t.log.runs));
+  assert.equal(saved.status, "completed");
+  assert.equal(saved.answer, "저장된 소개문입니다.");
+  assert.equal(saved.events.find(e => e.type === "auto_commentary").data.intro_version, "v1");
+  assert.deepEqual(saved.events.find(e => e.type === "sources").data.sources, ["박물관 · 뿔잔 [doc-1; chunk-1]"]);
+  assert.deepEqual(compareCandidates(saved), []);
+  assert.deepEqual(t.clock.stage(saved, "generation"), { status: "skipped" });
+});
+
+test("intro kind and cache miss retain live or legacy stage timing behavior", () => {
+  const t = timedRun();
+  t.current().kind = "intro";
+  t.send("run_started", 0);
+  assert.equal(isPrecomputedIntro(t.current()), false);
+  assert.equal(t.clock.stage(t.current(), "retrieval").status, "waiting");
+  t.send("auto_commentary", 10, { status: "miss", fallback: "live_rag" });
+  t.send("stage_started", 20, { stage: "retrieval" });
+  t.tick(40);
+  assert.equal(isPrecomputedIntro(t.current()), false);
+  assert.deepEqual(t.clock.stage(t.current(), "retrieval"), { status: "running", durationMs: 40, estimated: true });
+  t.send("stage_finished", 60, { stage: "retrieval", status: "completed", duration_ms: 40 });
+  assert.deepEqual(t.clock.stage(t.current(), "retrieval"), { status: "completed", durationMs: 40 });
+});
 
 test("stage timers exclude routing and rewriting, then freeze at server durations", () => {
   const t = timedRun();

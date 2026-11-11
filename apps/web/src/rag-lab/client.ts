@@ -174,6 +174,11 @@ export function runRetrievalMode(run: LabRun): RetrievalMode {
   return mode === "bm25" || mode === "hybrid" ? mode : "dense";
 }
 
+/** intro 요청도 미적중이면 실시간 RAG를 쓰므로 실제 적중 이벤트로만 구분합니다. */
+export function isPrecomputedIntro(run: LabRun): boolean {
+  return [...run.events].reverse().find(event => event.type === "auto_commentary")?.data.status === "hit";
+}
+
 export type CandidateRank = { rank: number; score?: number };
 export type CandidateComparison = {
   chunkId: string; evidence: Record<string, unknown>; selected: boolean;

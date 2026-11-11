@@ -11,6 +11,7 @@ from unittest.mock import patch
 import httpx
 from fastapi import FastAPI
 
+from glance_core.rag.auto_commentary import load_precomputed_intros
 from glance_core.rag.config import RagSettings
 from glance_core.rag.lab.api import LabStreamResponse, router
 from glance_core.rag.lab.runtime import LabError, LabLimits, LabRun, LabRuntime, history_data
@@ -31,13 +32,15 @@ class Store:
 class Answerer:
     def __init__(self):
         self.calls = []
+        self.auto_flags = []
         self.closed = 0
         self.started = asyncio.Event()
         self.block = False
         self.error = False
 
-    async def stream_answer(self, context, question):
+    async def stream_answer(self, context, question, *, is_auto_commentary=False):
         self.calls.append((context, question))
+        self.auto_flags.append(is_auto_commentary)
         self.started.set()
         try:
             yield TextDelta("실제 테스트 ")
@@ -80,6 +83,19 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                                     llm_api_key="llm", decision_api_key="decision"), client=client)
         try:
             sid = lab.create_session("760_27001")["session_id"]
+            intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline")
+            intro_events = [event async for event in lab.events(intro_run)]
+            intro = load_precomputed_intros().get("760_27001", "ko-KR")
+            self.assertEqual(intro_events[-1]["type"], "run_finished")
+            self.assertEqual(intro_events[-1]["data"]["answer"], intro.text)
+            self.assertEqual(intro_events[-1]["data"]["timings"], {})
+            cached = next(event["data"] for event in intro_events if event["type"] == "auto_commentary")
+            self.assertEqual((cached["status"], cached["intro_version"]), ("hit", intro.intro_version))
+            self.assertEqual(next(event["data"]["sources"] for event in intro_events if event["type"] == "sources"),
+                             [source.label() for source in intro.sources])
+            self.assertFalse(any(event["type"] in ("decision", "retrieval", "prompt") for event in intro_events))
+            # Lab은 실행 전 collection 확인을 유지하되, 적중한 해설의 검색·모델 POST는 없습니다.
+            self.assertEqual([request.method for request in requests], ["GET"])
             for index, preset in enumerate(("baseline", "conditional")):
                 run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?", preset=preset)
                 events = [event async for event in lab.events(run)]
@@ -89,7 +105,9 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 prompts = [e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer"]
                 self.assertEqual(len(prompts), 1)
                 actual = json.loads(prompts[0]["input_text"])
-                self.assertEqual(len(actual["recent_dialogue"]), index * 2)
+                self.assertEqual(len(actual["recent_dialogue"]), 1 + index * 2)
+                self.assertEqual(actual["recent_dialogue"][0], {"role": "assistant", "text": intro.text})
+                self.assertFalse(any(event["type"] == "auto_commentary" for event in events))
                 self.assertTrue(actual["evidence"])
                 retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
                 self.assertEqual(retrieval["evidence"][0]["record_ids"], ("760_27001",))
@@ -107,7 +125,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([e["seq"] for e in events], list(range(len(events))))
                 self.assertFalse(client.is_closed)
             self.assertEqual(sum(r.url.host == "api.typesafe.ai" for r in requests), 1)
-            self.assertEqual(len(history_data(lab.get_session(sid).history)), 4)
+            self.assertEqual(len(history_data(lab.get_session(sid).history)), 5)
         finally:
             await lab.aclose()
         self.assertTrue(client.is_closed)
@@ -149,6 +167,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["seq"] for e in events], list(range(len(events))))
         self.assertEqual(events[0]["data"]["history"], [])
         self.assertEqual(len(history_data(self.lab.get_session(self.sid).history)), 2)
+        self.assertFalse(self.answerer.auto_flags[-1])
         self.assertIsNone(self.lab.get_session(self.sid).active)
         self.assertNotIn("dummy-", response.text)
 
@@ -168,6 +187,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                     context, question = self.answerer.calls[-1]
                     self.assertEqual(context.artwork.artwork_id, artwork_id)
                     self.assertEqual(question, expected_question)
+                    self.assertTrue(self.answerer.auto_flags[-1])
                     self.assertEqual(events[0]["data"]["question"], question)
                     self.assertEqual(self.settings_seen[-1].retrieval_mode.value, mode)
                     self.assertEqual(self.settings_seen[-1].retrieval_policy.value, "always")
@@ -405,7 +425,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             def __init__(self, observer):
                 self.observer = observer
 
-            async def stream_answer(self, context, question):
+            async def stream_answer(self, context, question, *, is_auto_commentary=False):
                 with observe_stage(self.observer, "generation"):
                     yield TextDelta("부분 답변")
                     started.set()
