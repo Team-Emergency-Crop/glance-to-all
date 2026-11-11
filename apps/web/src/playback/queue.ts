@@ -4,7 +4,7 @@ export interface PlaybackItem {
   audio: Blob;
 }
 
-export type PlaybackState = "idle" | "starting" | "playing" | "blocked" | "error";
+export type PlaybackState = "idle" | "starting" | "playing" | "paused" | "blocked" | "error";
 export type PlaybackInfo = Pick<PlaybackItem, "id" | "label">;
 
 export interface PlaybackSnapshot {
@@ -62,6 +62,7 @@ export class PlaybackQueue {
   private completedCount = 0;
   private underrunCount = 0;
   private enabled = false;
+  private paused = false;
   private generation = 0;
   private disposed = false;
   private callbacks: PlaybackCallbacks;
@@ -95,7 +96,7 @@ export class PlaybackQueue {
 
   /** 관람 시작 클릭에서 출력용 컨텍스트를 열어 늦게 오는 응답의 재생을 준비한다. */
   prepare(): void {
-    if (!this.disposed && !this.enabled) this.resume();
+    if (!this.disposed && !this.enabled && !this.paused) this.resumeContext();
   }
 
   enqueue(items: readonly PlaybackItem[]): void {
@@ -123,14 +124,47 @@ export class PlaybackQueue {
     this.enabled = true;
     this.completedCount = 0;
     this.underrunCount = 0;
-    this.state = "starting";
+    this.state = this.paused ? "paused" : "starting";
     this.notify();
-    if (this.enabled) this.resume();
+    if (this.enabled && !this.paused) this.resumeContext();
   }
 
   /** 사용자 클릭에서 재개하며, 받은 음성을 재요청하거나 다시 합성하지 않는다. */
   retry(): void {
-    if (!this.disposed && this.enabled && this.state === "blocked") this.resume();
+    if (!this.disposed && this.enabled && !this.paused && this.state === "blocked") this.resumeContext();
+  }
+
+  /** 출력 전용 시계를 멈춰 현재 위치와 미래 예약을 보존한다. 마이크 입력은 계속된다. */
+  pause(): void {
+    if (this.disposed || this.paused) return;
+    const generation = this.generation;
+    this.observe();
+    if (this.disposed || generation !== this.generation) return;
+    this.paused = true;
+    this.state = "paused";
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    this.frame = null;
+    this.notify();
+    const context = this.context;
+    if (!context || context.state === "closed") return;
+    try {
+      void context.suspend().then(() => {
+        // 늦은 suspend가 새 턴이나 재개 요청을 멈추면 출력 컨텍스트를 다시 연다.
+        if (!this.disposed && !this.paused && this.enabled && this.context === context) this.resumeContext();
+      }).catch(() => {
+        if (!this.disposed && this.paused && generation === this.generation) this.fail("음성을 일시정지하지 못해 재생을 중단했습니다.");
+      });
+    } catch {
+      if (this.paused && generation === this.generation) this.fail("음성을 일시정지하지 못해 재생을 중단했습니다.");
+    }
+  }
+
+  resume(): void {
+    if (this.disposed || !this.paused) return;
+    this.paused = false;
+    this.state = this.enabled ? "starting" : "idle";
+    this.notify();
+    if (this.enabled) this.resumeContext();
   }
 
   stop(): void {
@@ -165,6 +199,7 @@ export class PlaybackQueue {
     // 이전 비동기 작업이 늦게 끝나도 새 턴의 출력으로 되살아나지 않게 한다.
     this.generation++;
     this.enabled = false;
+    this.paused = false;
     this.pending = [];
     this.nextStartAt = 0;
     if (this.frame !== null) cancelAnimationFrame(this.frame);
@@ -187,7 +222,7 @@ export class PlaybackQueue {
     this.callbacks.onEvent?.("error", item);
   }
 
-  private resume(): void {
+  private resumeContext(): void {
     const generation = this.generation;
     try {
       if (!this.context || this.context.state === "closed") {
@@ -220,6 +255,9 @@ export class PlaybackQueue {
     if (this.disposed || !this.enabled || !this.context) return;
     if (this.context.state === "closed") {
       this.fail("음성 출력 장치가 종료됐습니다. 관람을 다시 시작하세요.");
+    } else if (this.paused) {
+      this.state = "paused";
+      this.notify();
     } else if (this.context.state !== "running") {
       this.block();
     } else {
@@ -231,7 +269,7 @@ export class PlaybackQueue {
 
   private pump(): void {
     // 앞 청크의 종료 콜백을 기다리지 않고, 재생과 다음 청크 준비를 겹친다.
-    if (!this.enabled || this.disposed || this.decoding || this.context?.state !== "running"
+    if (!this.enabled || this.paused || this.disposed || this.decoding || this.context?.state !== "running"
       || this.scheduled.length >= MAX_SCHEDULED || !this.pending.length) return;
     const job = { item: this.pending.shift()!, generation: this.generation, requestedAt: performance.now() };
     this.decoding = job;
@@ -281,11 +319,11 @@ export class PlaybackQueue {
 
   private observe(): void {
     const context = this.context;
-    if (!this.enabled || this.disposed || context?.state !== "running") return;
+    if (!this.enabled || this.paused || this.disposed || context?.state !== "running") return;
     const generation = this.generation;
     const now = context.currentTime;
     const observedAt = performance.now();
-    const valid = () => this.enabled && generation === this.generation && !this.disposed;
+    const valid = () => this.enabled && !this.paused && generation === this.generation && !this.disposed;
     // 미래 예약을 재생 완료로 세지 않도록, 오디오 시계가 경계를 지난 뒤에만 알린다.
     while (this.scheduled.length && valid()) {
       const entry = this.scheduled[0];

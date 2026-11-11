@@ -16,6 +16,64 @@ async function scenario(run, change = () => {}) {
   finally { queue.dispose(); await flushAudio(); audio.restore(); }
 }
 
+test("pause preserves the current audio position, future reservations and newly received audio", () => scenario(async ({ queue, contexts, control, events, advance }) => {
+  queue.enqueue([clip("a"), clip("b"), clip("c")]); queue.play(); await flushAudio(); await advance(0.4);
+  const context = contexts[0];
+  const sources = [...context.sources];
+  queue.pause(); await flushAudio();
+  control.now += 5000;
+  queue.enqueue([clip("d")]); queue.play(); queue.retry(); await flushAudio();
+  assert.equal(context.state, "suspended");
+  assert.equal(context.currentTime, 0.4);
+  assert.equal(queue.snapshot.state, "paused");
+  assert.equal(context.sources.length, 3);
+  assert.ok(sources.every(source => !source.stopped));
+  assert.equal(queue.snapshot.completedCount, 0);
+  queue.resume(); await flushAudio();
+  assert.deepEqual(context.sources, sources);
+  assert.equal(queue.snapshot.state, "playing");
+  for (const end of [1.03, 2.03, 3.0300000000000002, 4.03]) await advance(end);
+  assert.equal(queue.snapshot.completedCount, 4);
+  assert.equal(events.filter(event => event.type === "started" && event.id === "a").length, 1);
+}));
+
+test("pause before the first chunk prevents automatic playback until explicit resume", () => scenario(async ({ queue, contexts, advance }) => {
+  queue.pause(); queue.enqueue([clip("a")]); queue.play(); await flushAudio();
+  assert.equal(contexts.length, 0);
+  assert.equal(queue.snapshot.state, "paused");
+  queue.resume(); await flushAudio(); await advance(0.03);
+  assert.equal(queue.snapshot.state, "playing");
+}));
+
+test("a decode finishing during pause stays silent and stop discards it permanently", () => scenario(async ({ queue, contexts, control }) => {
+  const gate = deferred(); control.decodeGate = gate;
+  queue.enqueue([clip("a")]); queue.play(); await flushAudio(); queue.pause();
+  gate.resolve(); await flushAudio();
+  assert.equal(queue.snapshot.state, "paused");
+  assert.equal(contexts[0].state, "suspended");
+  queue.stop(); queue.resume(); await flushAudio();
+  assert.equal(queue.snapshot.state, "idle");
+  assert.ok(contexts[0].sources.every(source => source.stopped));
+}));
+
+test("a delayed suspend cannot freeze the replacement turn", () => scenario(async ({ queue, contexts, control, advance }) => {
+  queue.enqueue([clip("old")]); queue.play(); await flushAudio(); await advance(0.2);
+  const gate = deferred(); control.suspendGate = gate;
+  queue.pause(); queue.stop(); queue.enqueue([clip("new")]); queue.play(); await flushAudio();
+  gate.resolve(); await flushAudio();
+  assert.equal(contexts[0].state, "running");
+  assert.equal(queue.snapshot.current.id, "new");
+  assert.equal(contexts[0].sources[0].stopped, true);
+}));
+
+test("pause failure discards queued audio instead of pretending it is silent", () => scenario(async ({ queue, contexts, control }) => {
+  queue.enqueue([clip("a")]); queue.play(); await flushAudio();
+  control.suspendError = new Error("device lost"); queue.pause(); await flushAudio();
+  assert.equal(queue.snapshot.state, "error");
+  assert.equal(queue.snapshot.pending.length, 0);
+  assert.ok(contexts[0].sources.every(source => source.stopped));
+}));
+
 test("chunks are prepared before the previous end and share exact adjacent audio-clock boundaries", () => scenario(async ({ queue, contexts, events, advance }) => {
   queue.enqueue([clip("a"), clip("b"), clip("c")]);
   assert.equal(contexts.length, 0);
