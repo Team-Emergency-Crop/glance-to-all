@@ -6,7 +6,7 @@ import { Message } from "@ricky0123/vad-web/dist/messages.js";
 import { VadSession } from "../src/vad/vad.ts";
 import { VAD_FRAME_SAMPLES as FRAME, VAD_TUNING } from "../src/vad/settings.ts";
 
-async function setup(t) {
+async function setup(t, minSpeechMs = VAD_TUNING.minSpeechMs) {
   const location = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { href: "http://localhost/" } });
   const env = { states: [], segments: [], errors: [], resets: [], frames: [], candidates: [], confirmed: [], misfires: [], processed: 0, releases: 0, creations: 0 };
@@ -20,7 +20,7 @@ async function setup(t) {
   t.mock.method(MicVAD, "new", async (options) => {
     env.creations++;
     const processor = new FrameProcessor(model.process, model.reset_state, {
-      ...VAD_TUNING, submitUserSpeechOnPause: false,
+      ...VAD_TUNING, ...options, submitUserSpeechOnPause: false,
     }, FRAME / 16);
     env.detector = {
       frameProcessor: processor,
@@ -53,7 +53,7 @@ async function setup(t) {
   await env.session.start({
     stream: { getAudioTracks: () => [{ readyState: "live", muted: false }] },
     audioContext: { state: "running" },
-  });
+  }, VAD_TUNING.redemptionMs, minSpeechMs);
   env.frame = (probability) => {
     const frame = new Float32Array(FRAME).fill(probability);
     env.frames.push(frame);
@@ -68,6 +68,24 @@ async function setup(t) {
     return audio;
   };
   return env;
+}
+
+for (const minimum of [400, 200, 100]) {
+  test(`minimum ${minimum}ms ${minimum === 400 ? "discards" : "accepts"} a 192ms speech candidate while discarding 64ms noise`, async t => {
+    const env = await setup(t, minimum);
+    await env.feed(2, 0.9);
+    await env.feed(43, 0);
+    assert.equal(env.confirmed.length, 0);
+    assert.equal(env.segments.length, 0);
+    assert.equal(env.misfires.length, 1);
+    await env.feed(6, 0.9);
+    await env.feed(43, 0);
+    const accepted = minimum === 400 ? 0 : 1;
+    assert.equal(env.confirmed.length, accepted);
+    assert.equal(env.segments.length, accepted);
+    assert.equal(env.misfires.length, 2 - accepted);
+    assert.deepEqual(env.errors, []);
+  });
 }
 
 test("the live engine resets V5 buffers and model state after repeated limits without recreation", async (t) => {

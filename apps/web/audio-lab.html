@@ -123,8 +123,33 @@
         <p class="note">선택한 WAV는 페이지 안에서만 사용합니다. 모의 수신을 시작하면 실제 Core 연결을 종료합니다. 위 수신 상태와 시간 표시는 실제 Core 대화에서도 함께 사용합니다.</p>
       </section>
 
+      <section aria-labelledby="speech-review-heading">
+        <h2 id="speech-review-heading">해설 보류·복귀 · 판별 모의 실험</h2>
+        <label><input id="speech-review-enabled" type="checkbox" /> 발화가 확인되면 해설을 일시정지하고 판별 결과 직접 선택</label>
+        <p id="speech-review-message" role="status">모의 판별을 켜고 마이크 시작 → 모의 수신 시작 순서로 실행한 뒤 끼어들어 보세요.</p>
+        <div class="actions">
+          <button id="speech-review-accept" type="button" disabled>요청 O · 해설 취소</button>
+          <button id="speech-review-reject" type="button" disabled>요청 X · 해설 이어 듣기</button>
+        </div>
+        <p class="note">실제 의도 인식 기능은 아닙니다. 보류 중 받은 음성과 재생 위치를 보존하며, 요청 X에서는 같은 턴만 이어 듣습니다. 모의 수신에 해설 WAV를 선택하면 Core 없이 시험할 수 있습니다. Core 연결 중에는 요청 O를 선택한 뒤에만 수집한 질문을 전송합니다. 작품·턴 교체나 중단·오류가 발생하면 이전 판별을 폐기합니다.</p>
+      </section>
+
       <section aria-labelledby="microphone-heading">
         <h2 id="microphone-heading">마이크 단독 실험</h2>
+        <label class="playback-file-label" for="vad-min-speech">실시간 마이크 최소 발화 · 시작 전에 선택</label>
+        <select id="vad-min-speech">
+          <option value="400">400ms · 기존 기준</option>
+          <option value="200" selected>200ms · 짧은 요청 비교</option>
+          <option value="100">100ms · 더 민감하게</option>
+        </select>
+        <p class="note">짧은 요청이 누락되면 최소 발화를 낮춰 비교하세요. 짧은 잡음도 발화로 받아들여 해설을 중단하거나 보류할 수 있습니다. 관람 시작·통합 화면·파일 분석은 기존 400ms를 사용합니다.</p>
+        <label class="playback-file-label" for="vad-end-wait">실시간 마이크 말끝 대기 · 시작 전에 선택</label>
+        <select id="vad-end-wait">
+          <option value="1400">1,400ms · 기존 기준</option>
+          <option value="1000">1,000ms</option>
+          <option value="700">700ms</option>
+        </select>
+        <p class="note">마이크 단독 실험에만 적용합니다. 관람 시작과 녹음 파일 분석은 기존 1,400ms 설정을 사용합니다. 값을 바꾸려면 마이크를 종료한 뒤 다시 시작하세요.</p>
         <div class="status">
           <span>입력 상태</span>
           <strong id="mic-status" role="status">미연결</strong>
@@ -162,7 +187,7 @@
           <div><dt>마지막 완료 오디오 길이</dt><dd id="segment-duration">수집 전</dd></div>
           <div><dt>발화 결과 포맷</dt><dd>16,000 Hz · Float32Array</dd></div>
         </dl>
-        <p class="note">감지 준비 후 문장을 말하고 잠시 기다려 보세요. 기본 종료 대기는 비음성 약 1.4초분이며, 오디오 길이에는 앞뒤 여유 구간이 포함됩니다.</p>
+        <p class="note">감지 준비 후 문장을 말하고 잠시 기다려 보세요. 기본 종료 대기는 비음성 약 1.4초분이며, 마이크 단독 실험에서는 위 선택값을 사용합니다. 오디오 길이에는 앞뒤 여유 구간이 포함됩니다.</p>
         <p class="note">오탐은 완료 발화로 세지 않습니다. 발화 수집이 최대 15초에 도달하면 해당 결과를 버리고 다음 말을 기다립니다. 종료하려면 마이크 종료 버튼을 누르세요.</p>
       </section>
 

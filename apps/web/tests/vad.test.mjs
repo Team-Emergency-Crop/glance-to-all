@@ -74,6 +74,34 @@ test("passes the existing stream/context and delivers 16kHz speech metadata", as
   assert.equal(detector.disposals, 1);
 });
 
+test("standalone end-wait overrides apply per start without changing the shared default", async () => {
+  const waits = [];
+  const env = harness(async settings => { waits.push(settings.redemptionMs); return engine(); });
+  for (const wait of [700, 1000, 1400]) {
+    await env.session.start(input(), wait);
+    await env.session.stop();
+  }
+  await env.session.start(input()); await env.session.stop();
+  assert.deepEqual(waits, [700, 1000, 1400, 1400]);
+  for (const wait of [-1, NaN, Infinity, 15001]) await assert.rejects(env.session.start(input(), wait), /말끝 대기/);
+  assert.equal(waits.length, 4);
+});
+
+test("standalone minimum speech applies per start and rejects settings shorter than one V5 frame", async () => {
+  const minimums = [];
+  const env = harness(async settings => { minimums.push(settings.minSpeechMs); return engine(); });
+  for (const minimum of [100, 200, 400]) {
+    await env.session.start(input(), 700, minimum);
+    await env.session.stop();
+  }
+  await env.session.start(input()); await env.session.stop();
+  assert.deepEqual(minimums, [100, 200, 400, 400]);
+  for (const minimum of [-1, 0, 31, NaN, Infinity, 15001]) {
+    await assert.rejects(env.session.start(input(), 700, minimum), /최소 발화/);
+  }
+  assert.equal(minimums.length, 4);
+});
+
 test("misfires and stopped partial speech do not produce completed segments", async () => {
   let options;
   const env = harness(async (settings) => { options = settings; return engine(); });

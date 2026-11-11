@@ -36,6 +36,29 @@ async function scenario(run, options = {}) {
   } finally { receiver.dispose(); queue.dispose(); await flushAudio(); audio.restore(); }
 }
 
+test("paused reception keeps accepting chunks and EOF but completes only after resume", () => scenario(async ({ receiver, queue, contexts, play, finish }) => {
+  assert.equal(receiver.pause(), true);
+  receiver.receive(phrase(0)); await play(); receiver.receive(phrase(1)); receiver.finish(ref(), 2);
+  assert.equal(receiver.snapshot.state, "draining");
+  assert.equal(receiver.snapshot.paused, true);
+  assert.equal(contexts.length, 0);
+  assert.equal(queue.snapshot.state, "paused");
+  assert.equal(receiver.resume(), true);
+  await finish(); await finish();
+  assert.equal(receiver.snapshot.state, "completed");
+  assert.equal(receiver.snapshot.completedCount, 2);
+}));
+
+test("EOF with no remaining audio waits for a pending review and cancellation invalidates resume", () => scenario(async ({ receiver, queue }) => {
+  receiver.pause(); receiver.finish(ref(), 0);
+  assert.equal(receiver.snapshot.state, "draining");
+  receiver.resume();
+  assert.equal(receiver.snapshot.state, "completed");
+  receiver.activate(ref("turn-2")); receiver.pause(); receiver.cancel(ref("turn-2"));
+  assert.equal(receiver.resume(), false);
+  assert.equal(queue.snapshot.state, "idle");
+}));
+
 test("EOF counts scheduled audio only after its audio-clock end, and a drain before EOF is not completion", () => scenario(async ({ receiver, queue, play, finish }) => {
   receiver.receive(phrase(0)); await play();
   assert.equal(receiver.snapshot.completedCount, 0);
