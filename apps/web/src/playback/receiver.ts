@@ -35,6 +35,7 @@ export interface PhraseTiming {
 }
 
 export interface ReceiverSnapshot {
+  paused: boolean;
   sessionId: string | null;
   ref: AudioTurnRef | null;
   state: ReceiverState;
@@ -59,6 +60,8 @@ interface PlaybackSink {
   enqueue(items: readonly PlaybackItem[]): void;
   play(): void;
   stop(): void;
+  pause?(): void;
+  resume?(): void;
 }
 
 interface ReceiverOptions {
@@ -115,6 +118,7 @@ export class AudioReceiver {
   private lastEndedAt: number | null = null;
   private playbackError: string | null = null;
   private disposed = false;
+  private paused = false;
 
   constructor(playback: PlaybackSink, options: ReceiverOptions = {}) {
     this.playback = playback;
@@ -124,6 +128,7 @@ export class AudioReceiver {
 
   get snapshot(): ReceiverSnapshot {
     return {
+      paused: this.paused,
       sessionId: this.sessionId, ref: this.ref ? { ...this.ref } : null, state: this.state,
       receivedCount: this.receivedCount, completedCount: this.completedCount,
       totalPhrases: this.totalPhrases, heldBytes: this.heldBytes,
@@ -234,8 +239,27 @@ export class AudioReceiver {
     return notice;
   }
 
+  pause(): boolean {
+    if (this.disposed || !["receiving", "draining"].includes(this.state)
+      || !this.playback.pause || !this.playback.resume) return false;
+    this.paused = true;
+    this.playback.pause();
+    this.notify();
+    return true;
+  }
+
+  resume(): boolean {
+    if (this.disposed || !this.paused || !["receiving", "draining"].includes(this.state)) return false;
+    this.paused = false;
+    this.playback.resume!();
+    this.checkCompletion();
+    this.notify();
+    return true;
+  }
+
   stop(): void {
     if (this.disposed) return;
+    this.paused = false;
     const beganAt = this.now();
     if (["receiving", "draining"].includes(this.state)) this.state = "cancelled";
     this.archivePending("stopped");
@@ -315,7 +339,7 @@ export class AudioReceiver {
     return { accepted: false, reason };
   }
   private checkCompletion(): void {
-    if (this.state === "draining" && this.totalPhrases === this.completedCount) this.state = "completed";
+    if (!this.paused && this.state === "draining" && this.totalPhrases === this.completedCount) this.state = "completed";
   }
   private remember(timing: PhraseTiming): void {
     this.history.push(timing);

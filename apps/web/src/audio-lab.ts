@@ -15,11 +15,17 @@ import { setupFileVadLab } from "./file-vad-lab";
 import { CoreAudioSocket } from "./playback/core-socket";
 import { VisitSession } from "./visit-session";
 import { setupTimingPanel } from "./playback/timing-panel";
+import { SpeechInput } from "./playback/speech-input";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const renderTimings = setupTimingPanel(element("events-heading").parentElement!);
 const startButton = element<HTMLButtonElement>("mic-start");
 const stopButton = element<HTMLButtonElement>("mic-stop");
+const endWait = element<HTMLSelectElement>("vad-end-wait");
+const minSpeech = element<HTMLSelectElement>("vad-min-speech");
+const reviewEnabled = element<HTMLInputElement>("speech-review-enabled");
+const reviewAccept = element<HTMLButtonElement>("speech-review-accept");
+const reviewReject = element<HTMLButtonElement>("speech-review-reject");
 const levelMeter = element<HTMLMeterElement>("mic-level");
 const probabilityMeter = element<HTMLMeterElement>("vad-probability");
 const previewPlayer = element<HTMLAudioElement>("recording-preview");
@@ -49,15 +55,14 @@ const playbackStop = element<HTMLButtonElement>("playback-stop");
 const receiverFiles = element<HTMLInputElement>("receiver-files");
 const receiverStart = element<HTMLButtonElement>("receiver-start");
 const receiverStop = element<HTMLButtonElement>("receiver-stop");
-let receiver: AudioReceiver | null = null;
 let mockController: AbortController | null = null;
 let mockClips: MockClip[] | null = null;
 const playbackLabels: Record<PlaybackState, string> = {
-  idle: "대기", starting: "재생 준비 중", playing: "재생 중", blocked: "음성 재생 버튼 대기", error: "재생 실패",
+  idle: "대기", starting: "재생 준비 중", playing: "재생 중", paused: "판별 대기 · 일시정지", blocked: "음성 재생 버튼 대기", error: "재생 실패",
 };
 const playback = new PlaybackQueue({
   onChange(snapshot) {
-    receiver?.observePlaybackState(snapshot);
+    receiver.observePlaybackState(snapshot);
     element("playback-status").textContent = playbackLabels[snapshot.state];
     element("playback-current").textContent = snapshot.current?.label ?? "없음";
     element("playback-pending").textContent = String(snapshot.pending.length);
@@ -76,7 +81,7 @@ const playback = new PlaybackQueue({
         : "WAV 파일을 선택하면 재생할 목록이 나타납니다.");
   },
   onEvent(type, item, at) {
-    receiver?.observePlaybackEvent(type, item, at);
+    receiver.observePlaybackEvent(type, item, at);
     if (type === "error" && core.ready) {
       core.cancel();
       element("core-message").textContent = "응답을 재생하지 못해 재생을 중단했습니다. 재생 오류를 확인한 뒤 다시 질문하세요.";
@@ -92,7 +97,7 @@ const receiverLabels: Record<ReceiverState, string> = {
 };
 function renderReceiver(snapshot: ReceiverSnapshot) {
   if (disposed) return;
-  element("receiver-state").textContent = receiverLabels[snapshot.state];
+  element("receiver-state").textContent = `${snapshot.paused ? "판별 대기 · " : ""}${receiverLabels[snapshot.state]}`;
   element("receiver-turn").textContent = snapshot.ref
     ? `${snapshot.ref.turnId} / ${snapshot.ref.artworkContextVersion}` : "없음";
   element("receiver-counts").textContent = `${snapshot.receivedCount} / ${snapshot.completedCount} / ${snapshot.totalPhrases ?? "미정"}`;
@@ -120,10 +125,11 @@ function renderReceiver(snapshot: ReceiverSnapshot) {
   }));
 }
 
-receiver = new AudioReceiver(playback, {
+const receiver = new AudioReceiver(playback, {
   onChange(snapshot) {
     renderReceiver(snapshot);
     core.observeReceiverState(snapshot);
+    speech.observeReceiverState(snapshot);
   },
   onSpeechStart(notice) {
     log(`로컬 출력 중단 · 발화 ${notice.clientUtteranceId} · 이전 턴 ${notice.interruptedTurn?.turnId ?? "없음"}`);
@@ -141,6 +147,8 @@ function renderStartControls() {
   inputRetry.disabled = visit?.state !== "input-error";
   startButton.disabled = visiting || !["idle", "error"].includes(microphoneState);
   stopButton.disabled = visiting || !["starting", "running"].includes(microphoneState);
+  endWait.disabled = visiting || !["idle", "error"].includes(microphoneState);
+  minSpeech.disabled = endWait.disabled;
 }
 
 const core = new CoreAudioSocket(receiver, {
@@ -166,15 +174,29 @@ const core = new CoreAudioSocket(receiver, {
   },
 });
 
+const speech = new SpeechInput(core, receiver, snapshot => {
+  reviewEnabled.disabled = snapshot.state !== "idle";
+  reviewAccept.disabled = snapshot.state !== "ready";
+  reviewReject.disabled = snapshot.state === "idle";
+  const messages = {
+    idle: "모의 판별을 켜고 마이크 시작 → 모의 수신 시작 순서로 실행한 뒤 끼어들어 보세요.",
+    recording: "해설 위치를 보존하고 발화를 수집합니다. Core에는 아직 질문을 보내지 않습니다.",
+    ready: `발화 ${((snapshot.durationMs ?? 0) / 1000).toFixed(2)}초 수집 완료. 요청으로 처리할지, 해설을 이어 들을지 선택하세요.`,
+    discarded: "입력을 폐기해 요청으로 처리할 수 없습니다. 해설 이어 듣기를 선택하거나 재생을 중단하세요.",
+  };
+  element("speech-review-message").textContent = messages[snapshot.state];
+  log(`판별 모의 실험 · ${snapshot.state}`);
+});
+
 function stopOutput() {
   mockController?.abort();
   mockController = null;
   if (core.ready) core.cancel();
-  else receiver?.stop();
+  else receiver.stop();
 }
 
 function startMock() {
-  if (disposed || document.visibilityState !== "visible" || !receiver) return;
+  if (disposed || document.visibilityState !== "visible") return;
   visit?.stop("모의 수신을 시작해 관람 연결을 종료했습니다.");
   fileVadLab.pause();
   stopOutput();
@@ -188,13 +210,13 @@ function startMock() {
   let sourceError: string | null = null;
   void source.catch((error: unknown) => {
     if (mockController !== controller || controller.signal.aborted || disposed) return;
-    receiver?.stop();
+    receiver.stop();
     sourceError = error instanceof Error ? error.message : "모의 수신을 실행하지 못했습니다.";
     log(`모의 수신 실패 · ${sourceError}`);
   }).finally(() => {
     if (mockController !== controller || disposed) return;
     mockController = null;
-    if (receiver) renderReceiver(receiver.snapshot);
+    renderReceiver(receiver.snapshot);
     if (sourceError) element("receiver-message").textContent = sourceError;
   });
 }
@@ -241,6 +263,8 @@ const vadLabels: Record<VadState, string> = {
 
 const vad = new VadSession({
   onState(state, message) {
+    endWait.disabled = !["idle", "error"].includes(state) || !!visit?.active;
+    minSpeech.disabled = endWait.disabled;
     element("vad-status").textContent = vadLabels[state];
     element("vad-message").textContent = message;
     visit?.observeVadState(state, message);
@@ -255,11 +279,9 @@ const vad = new VadSession({
   },
   onSpeechRealStart() {
     previewPlayer.pause();
-    if (core.ready) {
-      core.speechStart();
-      element("core-transcript").textContent = "질문 전사 대기 중";
-    } else receiver?.speechStart(crypto.randomUUID());
-    log("최소 발화 조건 충족 · 출력 중단 후 음성 입력 시작");
+    speech.start(reviewEnabled.checked);
+    if (core.ready && speech.snapshot.state === "idle") element("core-transcript").textContent = "질문 전사 대기 중";
+    log(speech.snapshot.state === "idle" ? "최소 발화 조건 충족 · 출력 중단 후 음성 입력 시작" : "최소 발화 조건 충족 · 해설 보류 후 판별 대기");
   },
   onSpeechEnd(segment) {
     segmentCount++;
@@ -267,7 +289,7 @@ const vad = new VadSession({
     element("segment-samples").textContent = segment.audio.length.toLocaleString("ko-KR");
     element("segment-duration").textContent = `${(segment.durationMs / 1000).toFixed(2)}초`;
     log(`발화 완료 #${segmentCount} · ${segment.audio.length} samples · ${segment.sampleRate} Hz · ${segment.durationMs.toFixed(0)} ms`);
-    core.speechEnd(segment);
+    speech.end(segment);
     showPreview(segment);
   },
   onVADMisfire() {
@@ -276,8 +298,8 @@ const vad = new VadSession({
     log("짧은 오탐 폐기 · 출력 유지 · Core 입력 없음");
   },
   onSpeechDiscarded() {
-    core.discardSpeech();
-    log("15초 상한 폐기 · Core 입력을 닫고 다음 발화를 계속 감지");
+    speech.discard();
+    log("15초 상한 폐기 · 다음 발화를 계속 감지");
   },
   onError(message) {
     // 추론 오류에서는 마이크 입력도 정리. 발화 상한은 VAD 내부에서 폐기 후 계속 감지한다.
@@ -340,7 +362,10 @@ async function start() {
   await microphone.start();
   if (disposed || currentGeneration !== generation) return;
   const input = microphone.getInput();
-  if (input) await vad.start(input);
+  if (input) {
+    log(`VAD 설정 · 최소 발화 ${minSpeech.value}ms · 말끝 대기 ${endWait.value}ms`);
+    await vad.start(input, Number(endWait.value), Number(minSpeech.value));
+  }
 }
 
 function stop(message?: string) {
@@ -360,6 +385,14 @@ const fileVadLab = setupFileVadLab(() => {
 
 const listeners = new AbortController();
 const options = { signal: listeners.signal };
+for (const [button, accepted] of [[reviewAccept, true], [reviewReject, false]] as const) {
+  button.addEventListener("click", () => {
+    const id = speech.snapshot.id;
+    if (id && document.visibilityState === "visible" && speech.resolve(id, accepted)) {
+      log(accepted ? "모의 판별: 요청 O · 기존 해설 취소" : "모의 판별: 요청 X · 보존한 해설 이어 듣기");
+    }
+  }, options);
+}
 coreConnect.addEventListener("click", () => {
   if (document.visibilityState !== "visible" || visit?.active || !["idle", "error"].includes(microphoneState)) return;
   stopOutput();
@@ -469,7 +502,7 @@ if (import.meta.hot) {
     mockController = null;
     visit?.stop();
     core.dispose();
-    receiver?.dispose();
+    receiver.dispose();
     playback.dispose();
     fileVadLab.dispose();
     clearPreview();

@@ -1,5 +1,7 @@
 # 오디오–Core 연동
 
+2026-11-11 Web의 [해설 보류·복귀 모의 실험과 Core 전달 사항](audio-intent-handoff.md)을 추가했다. 수동 판별 실험은 기존 Core 이벤트를 요청 O 선택 뒤에만 전송한다. 아래 기본 즉시 취소·제공 처리 정책은 유지하며, 실제 의도 판별 연결에 필요한 변경은 전달 문서에서 구분한다.
+
 Web은 [Core PR #6](https://github.com/Team-Emergency-Crop/glance-to-all/pull/6)의 `/ws/session`에 맞춰 연결한다.
 2026-10-31 검증 대상 Core는 `9ce972c`였으며, 당시 미병합 코드 실행은 `.runtime/core-voice-ws-qa` worktree로 분리했다.
 2026-11-02 작업 브랜치에 `origin/main`의 `bd28496`을 merge했다. Core 음성 턴·작품 문맥·RAG 호출 연결이 포함되며, 기본 RAG 구현은 아직 FakeRag다.

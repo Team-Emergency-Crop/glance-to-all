@@ -11,7 +11,7 @@ export function installAudioContext() {
   const contexts = [];
   const frames = new Map();
   let serial = 0;
-  const control = { now: 0, resumeError: null, resumeGate: null, decodeError: null, decodeGate: null,
+  const control = { now: 0, resumeError: null, resumeGate: null, suspendError: null, suspendGate: null, decodeError: null, decodeGate: null,
     startError: null, duration: 1, channels: 1, rate: 24000, stopCost: 0 };
   class Context {
     currentTime = 0;
@@ -28,6 +28,12 @@ export function installAudioContext() {
       if (control.resumeError) return Promise.reject(control.resumeError);
       if (control.resumeGate) return control.resumeGate.promise.then(() => this.setState("running"));
       this.setState("running");
+      return Promise.resolve();
+    }
+    suspend() {
+      if (control.suspendError) return Promise.reject(control.suspendError);
+      if (control.suspendGate) return control.suspendGate.promise.then(() => this.setState("suspended"));
+      this.setState("suspended");
       return Promise.resolve();
     }
     setState(state) { this.state = state; this.onstatechange?.(); }
