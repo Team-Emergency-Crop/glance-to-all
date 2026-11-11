@@ -1,7 +1,7 @@
 import "./style.css";
 import "./rag-lab.css";
 import {
-  LAB_API, RETRIEVAL_LABELS, RunLog, compareCandidates, createRun, exportRuns, modeReadiness,
+  LAB_API, RETRIEVAL_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
   requestJson, runRetrievalMode, streamRun,
   type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type RetrievalMode,
 } from "./rag-lab/client";
@@ -124,7 +124,7 @@ function renderConversation(): void {
     const select = node("button", "", "turn-select");
     select.type = "button";
     select.setAttribute("aria-pressed", String(run.run_id === selectedRunId));
-    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${RETRIEVAL_LABELS[runRetrievalMode(run)]}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
+    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${isPrecomputedIntro(run) ? "사전 해설" : RETRIEVAL_LABELS[runRetrievalMode(run)]}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
     select.onclick = () => { selectedRunId = run.run_id; scheduleRender(); };
     heading.append(select, badge(statusLabel(run), run.status));
     item.append(heading, node("p", run.answer || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
@@ -167,12 +167,19 @@ function details(label: string, value: unknown): HTMLDetailsElement {
   return d;
 }
 function renderProcess(target: HTMLElement, run: LabRun): void {
+  const cached = latest(run, "auto_commentary");
+  if (cached) {
+    const section = card(isPrecomputedIntro(run) ? "사전 자동 해설 · 저장 문안 사용" : "사전 자동 해설 · 실시간 RAG로 전환");
+    section.append(jsonBlock(cached.data));
+    target.append(section);
+  }
   const labels: [string, string][] = [["decision", "Routing · 검색과 재작성 판단"], ["rewrite", "Rewriting · 실제 검색 질의"], ["retrieval", "Retrieval · 검색 상태와 선택 근거"]];
   for (const [type, title] of labels) {
     const section = card(title);
     const event = latest(run, type);
     if (event) section.append(jsonBlock(event.data));
-    else section.append(node("p", run.status === "running" ? "해당 단계의 결과를 기다리고 있습니다." : "이 실행에서는 해당 단계의 결과가 전달되지 않았습니다.", "note"));
+    else section.append(node("p", isPrecomputedIntro(run) ? "사전 해설을 사용하여 이 단계는 실행하지 않았습니다."
+      : run.status === "running" ? "해당 단계의 결과를 기다리고 있습니다." : "이 실행에서는 해당 단계의 결과가 전달되지 않았습니다.", "note"));
     target.append(section);
   }
   for (const [type, title] of [["bm25_query", "BM25 · 토큰화한 검색 질의"], ["retrieval_fusion", "Hybrid · 순위 결합"]]) {
@@ -191,6 +198,18 @@ function renderProcess(target: HTMLElement, run: LabRun): void {
   target.append(node("p", "Jev confidence와 검색 점수는 답변의 정답 확률이 아닙니다. found 상태여도 질문에 충분한 근거인지 별도로 확인하세요.", "note"));
 }
 function renderEvidence(target: HTMLElement, run: LabRun): void {
+  if (isPrecomputedIntro(run)) {
+    target.append(node("p", "사전 문안을 작성할 때 사용한 출처입니다. 이번 실행에서는 검색하지 않았으므로 순위·점수는 없습니다.", "note"));
+    const sources = latest(run, "sources")?.data.sources;
+    if (Array.isArray(sources)) {
+      const entries = node("ul");
+      for (const source of sources) if (typeof source === "string") entries.append(node("li", source));
+      target.append(entries);
+    } else addEmpty(target, run.status === "running"
+      ? "사전 해설의 출처를 기다리고 있습니다."
+      : "이 실행 기록에는 사전 해설의 출처가 수신되지 않았습니다.");
+    return;
+  }
   const retrieval = latest(run, "retrieval");
   const candidates = compareCandidates(run), mode = runRetrievalMode(run);
   if (retrieval) target.append(node("p", `검색 상태: ${text(retrieval.data.status)}${retrieval.data.reason ? ` · ${text(retrieval.data.reason)}` : ""}`, "note"));
@@ -231,7 +250,12 @@ function renderEvidence(target: HTMLElement, run: LabRun): void {
 }
 function renderPrompts(target: HTMLElement, run: LabRun): void {
   const prompts = run.events.filter(event => event.type === "prompt");
-  if (!prompts.length) { addEmpty(target, "실제 모델 호출의 프롬프트가 아직 없습니다."); return; }
+  if (!prompts.length) {
+    addEmpty(target, isPrecomputedIntro(run)
+      ? "사전 해설을 사용하여 이번 실행에는 모델 호출과 생성 프롬프트가 없습니다."
+      : "실제 모델 호출의 프롬프트가 아직 없습니다.");
+    return;
+  }
   for (const event of prompts) {
     const section = card(event.data.purpose === "rewrite" ? "질의 재작성 요청" : "답변 생성 요청");
     section.append(node("p", "실제 모델에 전달한 instructions와 input_text입니다. 화면에서 다시 구성한 값이 아닙니다.", "note"));
@@ -258,7 +282,7 @@ function renderInspector(): void {
   const state = element("run-state");
   state.textContent = run ? statusLabel(run) : "실행 전";
   state.dataset.state = run?.status ?? "";
-  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
+  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${isPrecomputedIntro(run) ? "사전 해설" : RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
   renderTiming();
   if (!run) { addEmpty(target, "실행 결과가 여기에 표시됩니다."); return; }
   if (selectedTab === "process") renderProcess(target, run);
@@ -427,7 +451,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
-  notice(kind === "intro" ? "작품의 근거를 검색해 해설을 생성합니다." : "질문과 이전 대화를 사용해 실행합니다.");
+  notice(kind === "intro" ? "저장된 자동 해설을 조회합니다. 없으면 선택한 검색 방식으로 생성합니다." : "질문과 이전 대화를 사용해 실행합니다.");
   if (kind === "question") questionInput.value = "";
   scheduleRender();
   updateControls();
@@ -446,7 +470,9 @@ async function execute(kind: "intro" | "question"): Promise<void> {
     if (active === current) {
       log.confirmStreamEnd(current.id);
       const finished = log.find(current.id);
-      if (finished?.status === "completed") notice("실행이 완료됐습니다. 검색 근거와 실제 프롬프트를 확인하세요.");
+      if (finished?.status === "completed") notice(isPrecomputedIntro(finished)
+        ? "사전 해설을 불러왔습니다. 실행 과정에서 문안 버전을, 검색 근거 탭에서 작성 당시 출처를 확인하세요."
+        : "실행이 완료됐습니다. 검색 근거와 실제 프롬프트를 확인하세요.");
       else if (finished?.status === "error") notice(text(latest(finished, "run_error")?.data.message, "실행 중 오류가 발생했습니다."), true);
       else notice("실행이 중단됐습니다.");
     }

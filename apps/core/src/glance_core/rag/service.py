@@ -15,6 +15,7 @@ from dataclasses import asdict
 
 from glance.v1 import common_pb2
 
+from .auto_commentary import PrecomputedIntro, PrecomputedIntroStore, load_precomputed_intros
 from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode
 from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever, RoomScopeResolver
 from .llm import close_stream
@@ -35,6 +36,7 @@ class RagService:
         rewriter: QueryRewriter | None = None,
         observer: TraceObserver | None = None,
         room_resolver: RoomScopeResolver | None = None,
+        intro_store: PrecomputedIntroStore | None = None,
     ) -> None:
         """
         선택한 기능에 필요한 어댑터를 시작 시 확인합니다.
@@ -48,6 +50,7 @@ class RagService:
         self.rewriter = rewriter
         self.observer = observer
         self.room_resolver = room_resolver
+        self.intro_store = intro_store
         if settings.requires_decision and decision_model is None:
             raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
         if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
@@ -231,19 +234,55 @@ class RagService:
                 query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
         return result
 
-    async def stream_answer(self, context: common_pb2.TurnContext, question: str) -> AsyncIterator[RagEvent]:
+    def _precomputed_intro(self, request: RagRequest) -> PrecomputedIntro | None:
+        """실제 작품 매핑과 언어가 일치할 때만 저장 문안을 사용합니다."""
+        reason = "unconfirmed_artwork"
+        if request.artwork_id and request.artwork_id.upper() != "UNKNOWN":
+            scope = self.resolver.resolve(request.artwork_id)
+            reason = "unmapped_artwork"
+            if scope is not None:
+                if scope.artwork_id != request.artwork_id:
+                    raise RagAdapterError("작품 resolver가 다른 작품의 범위를 반환했습니다")
+                store = self.intro_store if self.intro_store is not None else load_precomputed_intros()
+                intro = store.get(request.artwork_id, request.language)
+                reason = "not_prepared_for_artwork_or_language"
+                if intro is not None:
+                    if all(set(scope.record_ids).intersection(source.record_ids) for source in intro.sources):
+                        observe(self.observer, "auto_commentary", status="hit", artwork_id=request.artwork_id,
+                                language=request.language, intro_version=intro.intro_version,
+                                kb_version=intro.kb_version, origin="precomputed")
+                        return intro
+                    reason = "record_mapping_changed"
+        observe(self.observer, "auto_commentary", status="miss", artwork_id=request.artwork_id,
+                language=request.language, reason=reason, fallback="live_rag")
+        return None
+
+    async def stream_answer(
+        self, context: common_pb2.TurnContext, question: str, *, is_auto_commentary: bool = False,
+    ) -> AsyncIterator[RagEvent]:
         """
-        Core 입력/출력 타입을 유지하며 모든 정상 답변을 공통 생성기로 전달합니다.
+        기본 호출은 기존 RAG를 사용하고 명시적인 자동 해설 요청만 사전 문안을 조회합니다.
 
         InsufficientEvidence는 Core에서 고정 안내문으로 대체되므로 발생시키지 않습니다.
         근거 부족도 LLM이 설명한 TextDelta로 반환합니다. 빈 질문은 무호출로 끝내고,
         CancelledError와 검색/생성 오류는 기존처럼 예외로 전파합니다.
+        사전 문안 미존재·언어/매핑 불일치는 기존 RAG로 돌아갑니다. JSONL 손상은 오류입니다.
         """
+        if type(is_auto_commentary) is not bool:
+            raise TypeError("is_auto_commentary는 boolean이어야 합니다")
         request = RagRequest.from_core(context, question)
         if not request.question:
             return
         if not request.session_id or not request.turn_id:
             raise ValueError("Core의 session_id와 turn_id가 필요합니다")
+
+        if is_auto_commentary:
+            intro = self._precomputed_intro(request)
+            if intro is not None:
+                # 출처는 이번 요청의 검색 결과가 아니라 저장 문안을 작성할 때 사용한 근거입니다.
+                yield SourcesFound([source.label() for source in intro.sources])
+                yield TextDelta(intro.text)
+                return
 
         needs_retrieval, rewrite = await self._decisions(request)
         if needs_retrieval:
