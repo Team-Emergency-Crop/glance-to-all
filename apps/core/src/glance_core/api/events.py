@@ -44,8 +44,36 @@ class PlaybackEndEvent(BaseModel):
     turn_id: str = Field(min_length=1, max_length=128)
 
 
+# 후보 발화: 해설 턴을 유지한 채 요청 여부를 판별받는 입력. 아직 Core가 처리하지 않는다(UNSUPPORTED_EVENT).
+class CandidateStartEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["candidate_start"]
+    client_utterance_id: str = Field(min_length=1, max_length=128)
+    held_turn_id: str | None = Field(default=None, min_length=1, max_length=128)  # 보류한 해설 턴
+
+
+class CandidateEndEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["candidate_end"]
+    client_utterance_id: str = Field(min_length=1, max_length=128)
+    byte_length: int = Field(gt=0, le=MAX_SPEECH_BYTES)
+
+
+class CandidateCancelEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["candidate_cancel"]
+    client_utterance_id: str = Field(min_length=1, max_length=128)
+
+
 ClientEvent = Annotated[
-    PingEvent | SpeechStartEvent | SpeechEndEvent | SpeechMisfireEvent | PlaybackEndEvent,
+    PingEvent
+    | SpeechStartEvent
+    | SpeechEndEvent
+    | SpeechMisfireEvent
+    | PlaybackEndEvent
+    | CandidateStartEvent
+    | CandidateEndEvent
+    | CandidateCancelEvent,
     Field(discriminator="type"),
 ]
 client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -88,6 +116,30 @@ class ErrorPayload(BaseModel):
     timings: TimingValues | None = None
 
 
+class CandidateResultPayload(BaseModel):
+    client_utterance_id: str
+    held_turn_id: str | None = None
+    result: Literal["request", "ignore", "uncertain", "error"]
+    reason: str | None = None  # uncertain·error일 때 사유
+    timings: TimingValues | None = None
+
+
+class Capabilities(BaseModel):
+    candidate_input: bool = False
+
+
+class SessionCreatedEvent(BaseModel):
+    """연결 직후의 평문 이벤트(ServerEvent 봉투 없음). capabilities가 없으면 모든 선택 기능이 미지원이다."""
+
+    type: Literal["session.created"] = "session.created"
+    session_id: str
+    mode: str = "scaffold"
+    capabilities: Capabilities | None = None
+
+    def to_wire(self) -> dict:
+        return self.model_dump(exclude_none=True)
+
+
 class ServerEvent(BaseModel):
     """Vision 설계서 5절 공통 필드 형식의 서버 이벤트 봉투."""
 
@@ -99,6 +151,7 @@ class ServerEvent(BaseModel):
         "transcript",
         "turn_end",
         "turn_cancel",
+        "candidate_result",
         "error",
     ]
     ts: str
@@ -110,6 +163,7 @@ _PAYLOAD_TYPES: dict[str, type[BaseModel]] = {
     "transcript": TranscriptPayload,
     "turn_end": TurnEndPayload,
     "turn_cancel": TurnCancelPayload,
+    "candidate_result": CandidateResultPayload,
     "error": ErrorPayload,
 }
 
