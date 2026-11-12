@@ -23,6 +23,25 @@ from .service import RagService
 from .trace import TraceObserver
 
 
+def build_retriever(settings: RagSettings, *, client: httpx.AsyncClient,
+                    observer: TraceObserver | None = None, lexical_processor=None) -> ConfigurableRetriever:
+    """운영·평가가 공유하는 검색기. 검색 전용 실행은 생성·판단 키를 요구하지 않습니다."""
+    if settings.rerank_enabled:
+        raise RagConfigurationError("실제 검색 조립은 재정렬 끔만 지원합니다")
+    if client.is_closed:
+        raise RagConfigurationError("검색 조립에는 열린 HTTP 클라이언트가 필요합니다")
+    dense = settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID)
+    bm25 = settings.retrieval_mode in (RetrievalMode.BM25, RetrievalMode.HYBRID)
+    if dense and not settings.embedding_api_key.strip():
+        raise RagConfigurationError("필수 RAG 설정 누락: RAG_EMBEDDING_API_KEY")
+    return ConfigurableRetriever(
+        settings, embedder=OpenAIQueryEmbedder(settings, client, observer=observer) if dense else None,
+        dense_store=QdrantDenseStore(settings, client) if dense else None,
+        bm25_store=QdrantBM25Store(settings, client, lexical_processor=lexical_processor, observer=observer) if bm25 else None,
+        observer=observer,
+    )
+
+
 def build_rag_service(
     settings: RagSettings,
     *,
@@ -43,7 +62,6 @@ def build_rag_service(
         raise RagConfigurationError("확정한 작품과 KB record_ids의 매핑이 필요합니다")
     resolver = StaticArtworkResolver(artwork_to_record_ids)
     dense = settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID)
-    bm25 = settings.retrieval_mode in (RetrievalMode.BM25, RetrievalMode.HYBRID)
     required = {"RAG_LLM_API_KEY": settings.llm_api_key}
 
     if dense:
@@ -57,12 +75,8 @@ def build_rag_service(
     if client.is_closed:
         raise RagConfigurationError("RAG 조립에는 열린 HTTP 클라이언트가 필요합니다")
 
-    retriever = ConfigurableRetriever(
-        settings, embedder=OpenAIQueryEmbedder(settings, client, observer=observer) if dense else None,
-        dense_store=QdrantDenseStore(settings, client) if dense else None,
-        bm25_store=QdrantBM25Store(settings, client, lexical_processor=lexical_processor, observer=observer) if bm25 else None,
-        observer=observer,
-    )
+    retriever = build_retriever(settings, client=client, observer=observer,
+                                lexical_processor=lexical_processor)
     return RagService(
         settings, resolver=resolver, retriever=retriever,
         room_resolver=QdrantRoomScopeResolver(settings, client),
