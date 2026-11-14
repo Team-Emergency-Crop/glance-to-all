@@ -44,6 +44,10 @@ export interface TurnTimingSnapshot {
   firstAudioMs?: number;
   firstPlaybackMs?: number;
   receiveToPlayMs?: number;
+  /** 수신해 재생 큐에 넣은 WAV 수. */
+  wavCount?: number;
+  /** 청크 사이 최대 공백. 버퍼 부족으로 재개하면 시작 여유 30ms 이상으로 나타난다. */
+  maxGapMs?: number;
 }
 
 /** Core PR #6: [uint32 big-endian JSON 길이][UTF-8 JSON][완성 WAV]. */
@@ -192,12 +196,23 @@ export class CoreAudioSocket {
     if (!ref || ref.sessionId !== this.sessionId
       || !this.currentTurn(ref.turnId) || ref.artworkContextVersion !== this.ref!.artworkContextVersion) return;
     if (this.timings?.turnId === ref.turnId && this.timings.status === "running") {
+      let changed = false;
       const first = snapshot.timings.find(timing => timing.index === 0);
       if (first?.startedAt != null && this.timings.firstPlaybackMs === undefined) {
         this.timings.firstPlaybackMs = Math.max(0, first.startedAt - this.timingStartedAt);
         this.timings.receiveToPlayMs = first.receivedToStartMs ?? undefined;
-        this.notifyTimings();
+        changed = true;
       }
+      // 수신부 기록은 최근 50개만 남으므로 턴 동안의 최댓값을 누적한다. 시계 추정 오차의 음수는 0으로 본다.
+      const gaps = snapshot.timings.flatMap(timing => timing.gapMs === null ? [] : [timing.gapMs]);
+      if (gaps.length) {
+        const maxGapMs = Math.max(this.timings.maxGapMs ?? 0, ...gaps);
+        if (maxGapMs !== this.timings.maxGapMs) {
+          this.timings.maxGapMs = maxGapMs;
+          changed = true;
+        }
+      }
+      if (changed) this.notifyTimings();
       if (snapshot.state === "error") this.finishTimings("error");
       else if (snapshot.state === "cancelled") this.finishTimings("cancelled");
     }
@@ -273,6 +288,7 @@ export class CoreAudioSocket {
         if (this.timings && this.timings.firstAudioMs === undefined) {
           this.timings.firstAudioMs = Math.max(0, receivedAt - this.timingStartedAt);
         }
+        if (this.timings?.status === "running") this.timings.wavCount = (this.timings.wavCount ?? 0) + 1;
         this.observeTimings(phrase.timings);
         this.receiver.play();
       }
