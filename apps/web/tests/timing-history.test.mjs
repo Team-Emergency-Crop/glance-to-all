@@ -33,6 +33,7 @@ test("history restores terminal records chronologically and keeps session identi
 test("invalid saved data is rejected without deleting or rewriting it", () => {
   for (const data of ["{", JSON.stringify(record({ status: "running" })),
     JSON.stringify(record({ server: { stt_ms: -1 } })), JSON.stringify(record({ firstAudioMs: "2" })),
+    JSON.stringify(record({ maxGapMs: -1 })), JSON.stringify(record({ wavCount: "3" })),
     JSON.stringify(record({ turnId: "another-turn" })), JSON.stringify(record({ savedAt: "invalid" }))]) {
     const key = timingRecordKey(record());
     const store = storage([[key, data]]);
@@ -42,11 +43,14 @@ test("invalid saved data is rejected without deleting or rewriting it", () => {
 });
 
 test("CSV contains all timing columns in ms, preserves zero and leaves absent values blank", () => {
-  const csv = timingHistoryCsv([record({ artworkId: null, status: "error", server: { stt_ms: 0 } })]);
+  const csv = timingHistoryCsv([record({ artworkId: null, status: "error", server: { stt_ms: 0 }, wavCount: 3, maxGapMs: 0 })]);
   assert.ok(csv.startsWith("\uFEFF"));
   const [header, line] = csv.slice(1).trimEnd().split("\r\n").map(line => line.split(",").map(cell => cell.slice(1, -1)));
   const row = Object.fromEntries(header.map((key, i) => [key, line[i]]));
-  assert.equal(header.length, 18);
+  assert.equal(header.length, 20);
+  assert.equal(row.wav_count, "3");
+  assert.equal(row.max_gap_ms, "0");
+  assert.equal(row.receive_to_play_ms, "");
   assert.equal(row.tts_first_chunk_ms, "");
   assert.equal(row.stt_ms, "0");
   assert.equal(row.first_playback_ms, "850");

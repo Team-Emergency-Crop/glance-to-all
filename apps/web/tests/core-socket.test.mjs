@@ -286,6 +286,27 @@ test("automatic and legacy server latency uses turn receipt and resets previous 
   });
 });
 
+test("turn timings count received WAVs and keep the largest gap between chunks", () => scenario(({ ws, emit, receiver, items, timings }) => {
+  emit("turn_start", { turn_id: "t1" });
+  for (const chunk_seq of [0, 1, 2]) ws.message(audioFrame({ chunk_seq }));
+  assert.equal(timings.at(-1).wavCount, 3);
+  assert.equal(timings.at(-1).maxGapMs, undefined);
+  receiver.observePlaybackEvent("started", items[0], 100);
+  receiver.observePlaybackEvent("ended", items[0], 110);
+  receiver.observePlaybackEvent("started", items[1], 109.99);
+  assert.equal(timings.at(-1).maxGapMs, 0);
+  receiver.observePlaybackEvent("ended", items[1], 120);
+  receiver.observePlaybackEvent("started", items[2], 155);
+  emit("turn_end", { turn_id: "t1", total_chunks: 3 });
+  receiver.observePlaybackEvent("ended", items[2], 165);
+  assert.equal(timings.at(-1).status, "completed");
+  assert.equal(timings.at(-1).wavCount, 3);
+  assert.equal(timings.at(-1).maxGapMs, 35);
+  emit("turn_start", { turn_id: "t2" });
+  assert.equal(timings.at(-1).wavCount, undefined);
+  assert.equal(timings.at(-1).maxGapMs, undefined);
+}));
+
 test("a turn acknowledged after question submission keeps the submission timestamp", t => {
   let now = 0;
   t.mock.method(performance, "now", () => now);
