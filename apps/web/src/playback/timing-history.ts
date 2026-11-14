@@ -2,7 +2,7 @@ import { SERVER_TIMING_KEYS } from "./core-socket.ts";
 import type { TurnTimingSnapshot } from "./core-socket.ts";
 
 const STORAGE_PREFIX = "glance.turn-timing.v1:";
-const CLIENT_TIMING_KEYS = ["firstAudioMs", "firstPlaybackMs", "receiveToPlayMs"] as const;
+const CLIENT_TIMING_KEYS = ["firstAudioMs", "firstPlaybackMs", "receiveToPlayMs", "wavCount", "maxGapMs"] as const;
 const TERMINAL_STATES = ["completed", "cancelled", "error", "disconnected"];
 
 export interface SavedTurnTiming extends TurnTimingSnapshot {
@@ -63,7 +63,8 @@ export function csvCell(value: string | number | null | undefined): string {
 
 export function timingHistoryCsv(records: SavedTurnTiming[]): string {
   const header = ["saved_at", "page", "session_id", "turn_id", "artwork_id", "trigger", "status",
-    ...SERVER_TIMING_KEYS, "first_audio_ms", "first_playback_ms", "receive_to_play_ms"];
+    ...SERVER_TIMING_KEYS, "first_audio_ms", "first_playback_ms", "receive_to_play_ms",
+    "wav_count", "max_gap_ms"];
   const rows = records.map(record => [record.savedAt, record.page, record.sessionId, record.turnId,
     record.artworkId, record.trigger, record.status,
     ...SERVER_TIMING_KEYS.map(key => record.server[key]), ...CLIENT_TIMING_KEYS.map(key => record[key])]);
