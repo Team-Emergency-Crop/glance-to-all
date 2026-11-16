@@ -12,6 +12,7 @@ import { CoreAudioSocket } from "./playback/core-socket";
 import { MicrophoneSession } from "./vad/microphone";
 import { VadSession } from "./vad/vad";
 import { VisitSession } from "./visit-session";
+import { createRecognitionLogger, type SelectedArtwork } from "./visit-log";
 import { setupTimingPanel } from "./playback/timing-panel";
 import { SpeechInput } from "./playback/speech-input";
 
@@ -45,6 +46,7 @@ const setText = (id: string, text: string) => {
 const errorText = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error));
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
+const nextRecognitionLog = createRecognitionLogger();
 const logLines: string[] = [];
 function log(message: string) {
   logLines.push(`${new Date().toLocaleTimeString("ko-KR")} · ${message}`);
@@ -289,10 +291,7 @@ function onDeviceMotion(event: DeviceMotionEvent) {
   if (state !== previousState) motionEpoch++;
   // MOVING → STILL이 되는 순간마다 한 번만 캡처합니다.
   if (state === "STILL" && previousState !== "STILL") {
-    log(`정지 진입 · RMS ${gate.rms.toFixed(4)} rad/s`);
     void onStill();
-  } else if (state === "MOVING" && previousState === "STILL") {
-    log("이동 감지");
   }
   previousState = state;
 }
@@ -310,7 +309,7 @@ async function onStill() {
   const sessionId = syncSession();
   if (sessionId === null) return log("Core 세션이 없어 캡처를 건너뜁니다.");
   // 이전 프레임이 처리 중이면 새 정지는 보내지 않습니다.
-  if (!uploader.canSend) return log("이전 프레임을 처리 중이라 이번 정지는 건너뜁니다.");
+  if (!uploader.canSend) return;
   await runBurst(sessionId);
 }
 
@@ -403,9 +402,10 @@ function report(result: UploadResult, bytes: number) {
   const kb = `${(bytes / 1024).toFixed(0)} KB`;
   switch (result.status) {
     case "sent": {
-      const body = result.body as { outcome?: string; selected_artwork?: { artwork_id?: string } } | null;
+      const body = result.body as { outcome?: string; selected_artwork?: SelectedArtwork | null } | null;
       const outcome = body?.outcome;
-      log(`인식 결과 · 프레임=${result.seq} · 작품=${body?.selected_artwork?.artwork_id ?? "없음"} · ${outcome ?? "결과 없음"}`);
+      const recognitionLine = nextRecognitionLog(body?.selected_artwork, outcome);
+      if (recognitionLine) log(recognitionLine);
       if (outcome && /^(RECOGNITION_OUTCOME_)?RECOGNIZED$/.test(outcome) && !firstRecognized) {
         firstRecognized = true;
         log("첫 RECOGNIZED 수신 · 이후 발화를 Core로 보냅니다.");
