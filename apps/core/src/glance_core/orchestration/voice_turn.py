@@ -339,6 +339,8 @@ async def _answer(
     phrase_settings: PhraseSettings | None,
     timings: _Timings,
     trace: _Trace,
+    *,
+    is_auto_commentary: bool = False,
 ) -> bool:
     if rag is None:
         # RAG 시작에 실패한 상태. history를 건드리기 전에 기존 오류 경로(error 이벤트)로 끝낸다.
@@ -358,7 +360,7 @@ async def _answer(
     session.history.add_user(question)
     timings.rag_started = monotonic()
     deltas = text_deltas(
-        rag.stream_answer(context, question),
+        rag.stream_answer(context, question, is_auto_commentary=is_auto_commentary),
         lambda: INSUFFICIENT_EVIDENCE_MESSAGE,
         lambda sources: trace.sources.extend(sources),
     )
@@ -387,7 +389,8 @@ async def run_auto_turn(
 
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
         return await _answer(
-            session, turn_id, AUTO_COMMENTARY_QUESTION, voice, rag, send_binary, emit, phrase_settings, timings, trace
+            session, turn_id, AUTO_COMMENTARY_QUESTION, voice, rag, send_binary, emit, phrase_settings, timings, trace,
+            is_auto_commentary=True,
         )
 
     return await _guarded_turn(session, turn_id, send_event, work, timings, trace, recorder)

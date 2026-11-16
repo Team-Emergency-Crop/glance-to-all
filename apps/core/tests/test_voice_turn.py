@@ -181,7 +181,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
                 return await super().synthesize(text)
 
         class TimedRag:
-            async def stream_answer(self, context, question):
+            async def stream_answer(self, context, question, *, is_auto_commentary=False):
                 clock[0] += 0.25
                 yield TextDelta("첫 ")
                 clock[0] += 0.08
@@ -241,7 +241,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
         seen = []
 
         class SpyRag:
-            async def stream_answer(self, context, question):
+            async def stream_answer(self, context, question, *, is_auto_commentary=False):
                 seen.append((context, question))
                 yield TextDelta("답변입니다.")
 
@@ -281,7 +281,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_unexpected_exception_becomes_internal_error_event(self):
         class BrokenRag:
-            async def stream_answer(self, context, question):
+            async def stream_answer(self, context, question, *, is_auto_commentary=False):
                 raise RuntimeError("boom")
                 yield  # pragma: no cover
 
