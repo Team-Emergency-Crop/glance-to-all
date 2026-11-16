@@ -20,7 +20,7 @@ class FakeRag:
         self.insufficient = insufficient
 
     async def stream_answer(
-        self, context: common_pb2.TurnContext, question: str,
+        self, context: common_pb2.TurnContext, question: str, *, is_auto_commentary: bool = False,
     ) -> AsyncIterator[RagEvent]:
         if self.insufficient:
             yield InsufficientEvidence(reason="fake: 근거 부족")

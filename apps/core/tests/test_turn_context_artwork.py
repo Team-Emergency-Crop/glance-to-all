@@ -21,11 +21,13 @@ class RecordingRag(FakeRag):
         super().__init__()
         self.contexts: list[common_pb2.TurnContext] = []
         self.questions: list[str] = []
+        self.auto_flags: list[bool] = []
 
-    async def stream_answer(self, context, question):
+    async def stream_answer(self, context, question, *, is_auto_commentary=False):
+        self.auto_flags.append(is_auto_commentary)
         self.contexts.append(context)
         self.questions.append(question)
-        async for event in super().stream_answer(context, question):
+        async for event in super().stream_answer(context, question, is_auto_commentary=is_auto_commentary):
             yield event
 
 
@@ -76,6 +78,11 @@ class TurnContextArtworkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context.ref.artwork_context_version, self.session.artwork.context_version)
         self.assertEqual(context.ref.artwork_context_version, 1)
         self.assertEqual(context.ref.metadata.session_id, self.session.session_id)
+
+    async def test_voice_question_turn_is_not_auto_commentary(self):
+        self.confirm("a")
+        await self.ask()
+        self.assertEqual(self.rag.auto_flags, [False])
 
     async def test_no_artwork_before_confirmation(self):
         context = await self.ask()

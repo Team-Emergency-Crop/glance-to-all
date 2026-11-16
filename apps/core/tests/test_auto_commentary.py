@@ -57,10 +57,12 @@ class RecordingRag(FakeRag):
     def __init__(self):
         super().__init__()
         self.questions: list[str] = []
+        self.auto_flags: list[bool] = []
 
-    async def stream_answer(self, context, question):
+    async def stream_answer(self, context, question, *, is_auto_commentary=False):
         self.questions.append(question)
-        async for event in super().stream_answer(context, question):
+        self.auto_flags.append(is_auto_commentary)
+        async for event in super().stream_answer(context, question, is_auto_commentary=is_auto_commentary):
             yield event
 
 
@@ -124,6 +126,7 @@ class AutoCommentaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(end["total_chunks"], len(self.frames))
         self.assertGreater(len(self.frames), 0)
         self.assertEqual(self.rag.questions, [AUTO_COMMENTARY_QUESTION])
+        self.assertEqual(self.rag.auto_flags, [True])
         # 서버 전송이 끝났어도 재생 완료 전에는 완료가 아니다.
         self.assertEqual(self.session.auto_done, set())
 

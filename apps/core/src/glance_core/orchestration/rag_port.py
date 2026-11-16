@@ -35,9 +35,11 @@ RagEvent = TextDelta | SourcesFound | InsufficientEvidence
 
 class RagAnswerer(Protocol):
     def stream_answer(
-        self, context: common_pb2.TurnContext, question: str,
+        self, context: common_pb2.TurnContext, question: str, *, is_auto_commentary: bool = False,
     ) -> AsyncIterator[RagEvent]:
         """질문에 대한 답변 이벤트를 스트리밍한다.
+
+        is_auto_commentary=True면 작품·언어가 일치하는 사전 해설을 먼저 쓸 수 있다(없으면 실시간 RAG).
 
         작업 취소는 asyncio.CancelledError를 그대로 전파하는 방식이다.
         구현체는 이를 삼키거나 다른 예외로 바꾸지 않는다.
