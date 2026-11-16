@@ -1,7 +1,7 @@
 """
 로컬 자료 검증, 실제 시나리오 실행, 저장된 결과의 재채점을 제공하는 CLI입니다.
 
-validate와 score는 외부 API를 호출하지 않고, run만 선택한 검색·생성 서비스를 사용합니다.
+validate와 score는 외부 API를 호출하지 않고, run만 선택한 판단·재작성·검색 서비스를 사용합니다.
 """
 from __future__ import annotations
 
@@ -9,14 +9,17 @@ import argparse
 import asyncio
 import json
 import math
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 import sys
 
+from tqdm import tqdm
+
 from ..config import RagSettings
 from .cases import load_cases, load_corpus
 from .metrics import score_records
-from .runner import LiveBackend, run_suite
+from .runner import EvaluationInputError, LiveBackend, run_suite, validate_execution_cases
 
 DEFAULT_CASES = Path(__file__).resolve().parent / "data/scenario_cases.json"
 DEFAULT_CHUNKS = Path("data/artifacts/knowledge-index/chunks.jsonl")
@@ -63,11 +66,14 @@ def parser():
             q.add_argument("--chunks", type=Path, default=DEFAULT_CHUNKS)
 
         if name == "run":
-            q.add_argument("--mode", choices=("retrieval", "dialogue"), required=True)
+            q.add_argument("--mode", choices=("retrieval", "dialogue"), required=True,
+                           help="retrieval: raw query; dialogue: rewrite-aware retrieval, no answer generation")
             q.add_argument("--retrieval-mode", choices=("dense", "bm25", "hybrid"), default="dense")
             q.add_argument("--retrieval-policy", choices=("always", "conditional"), default="always")
             q.add_argument("--rewrite-mode", choices=("off", "always", "conditional"), default="off")
-            q.add_argument("--case-id", action="append", help="Repeat to select cases; default is all 65")
+            q.add_argument("--case-id", action="append", help="Repeat to select cases; default is all cases in --cases")
+            q.add_argument("--no-progress", action="store_true",
+                           help="Disable progress on stderr (automatically hidden when stderr is not a terminal)")
             q.add_argument("--turn-timeout", type=float, default=120)
             q.add_argument("--output", type=Path, required=True, help="New raw JSONL file")
             q.add_argument("--report", type=Path, help="New summary JSON file; can also score later")
@@ -98,6 +104,7 @@ async def execute(args, dataset, corpus):
         raise ValueError("Unknown or repeated case ID")
     
     selected = [by_id[key] for key in requested] if requested else dataset["cases"]
+    validate_execution_cases(selected, args.mode)
     settings = replace(RagSettings.from_env(), retrieval_mode=args.retrieval_mode,
                        retrieval_policy=args.retrieval_policy, rewrite_mode=args.rewrite_mode)
     
@@ -110,10 +117,26 @@ async def execute(args, dataset, corpus):
     if args.report and args.output.resolve() == args.report.resolve():
         raise ValueError("Raw and summary paths must differ")
     
-    async with LiveBackend(settings, dataset, corpus, args.mode) as backend:
-        with args.output.open("x", encoding="utf-8") as output:
-            await run_suite(dataset, selected, backend, output, mode=args.mode, settings=settings,
-                            turn_timeout=args.turn_timeout)
+    # 진행은 stderr의 터미널에만 표시하며 stdout의 최종 JSON과 결과 JSONL을 보존합니다.
+    # total은 선택한 평가 대상 수이며 선행 턴 수나 성공 수와 구분합니다.
+    counts = Counter()
+    with tqdm(total=len(selected), desc="Preparing evaluation", unit="case", file=sys.stderr,
+              disable=True if getattr(args, "no_progress", False) else None,
+              dynamic_ncols=True) as bar:
+        def progress(case_id, status):
+            if status is not None:
+                counts[status] += 1
+                bar.update(1)
+            processed = sum(counts.values())
+            bar.set_postfix({"case": case_id, "status": status or "running",
+                             "completed": counts["completed"],
+                             "other": processed - counts["completed"]}, refresh=True)
+
+        async with LiveBackend(settings, dataset, corpus, args.mode) as backend:
+            bar.set_description("Evaluating")
+            with args.output.open("x", encoding="utf-8") as output:
+                await run_suite(dataset, selected, backend, output, mode=args.mode, settings=settings,
+                                turn_timeout=args.turn_timeout, progress=progress)
             
     report = score_records(dataset, load_results(args.output))
     if args.report:
@@ -151,7 +174,11 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("Interrupted; completed raw rows can be scored separately.", file=sys.stderr)
         return 130
-    
+
+    except EvaluationInputError as error:
+        print(f"Evaluation input error: {error}", file=sys.stderr)
+        return 2
+
     except (ValueError, KeyError, TypeError, OSError) as error:
         print(f"Evaluation failed ({type(error).__name__}); check paths, labels and corpus.", file=sys.stderr)
         return 2

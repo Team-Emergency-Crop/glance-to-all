@@ -1,4 +1,4 @@
-"""Branch isolation, setup failures, gates, cleanup and CLI, without external requests."""
+"""Independent rewrite/retrieval, no generation, cleanup and historical scoring."""
 import asyncio
 import io
 import json
@@ -6,15 +6,17 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
 from glance_core.rag.config import RagSettings
 from glance_core.rag.evaluation.cases import load_cases
-from glance_core.rag.evaluation.runner import LiveBackend, public_settings, run_case, run_suite
+from glance_core.rag.evaluation.runner import EvaluationInputError, LiveBackend, public_settings, run_case, run_suite
 from glance_core.rag.evaluation.__main__ import main
-from glance_core.rag.runtime import build_retriever, build_rag_service
+from glance_core.rag.runtime import build_retriever, build_rag_service, build_retrieval_workflow
+from glance_core.rag.schemas import Decision
+from glance_core.rag.prompt import REWRITE_INSTRUCTIONS
 from glance_core.rag.tests.test_evaluation_metrics import DATA
 from glance_core.rag.tests.test_adapters import payload, settings, ByteStream, event_bytes
 
@@ -43,30 +45,28 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.data = load_cases(DATA)
         self.cases = {c["id"]: c for c in self.data["cases"]}
 
-    async def test_real_setup_answers_and_fresh_p1_branch(self):
+    async def test_dialogue_runs_one_independent_query_without_answer_history(self):
         backend = FakeBackend()
-        row = await run_case(self.data, self.cases["S01-Q2"], backend, mode="dialogue")
-        self.assertEqual(row["status"], "completed")
-        self.assertEqual(len(backend.calls), 3)
-        self.assertEqual(backend.calls[0][2], [])
-        self.assertTrue(backend.calls[0][3])
-        history = backend.calls[-1][2]
-        self.assertEqual(history[1], self.cases["S01-Q1"]["question"])
-        self.assertTrue(history[2].startswith("왕사 실제답변"))
-        self.assertNotIn(self.cases["S01-Q2"]["question"], history)
-        await run_case(self.data, self.cases["S01-P1"], backend, mode="dialogue")
-        self.assertEqual(backend.calls[3][2], [])
-        self.assertEqual(len(backend.calls[-1][2]), 1)
-
-    async def test_failed_setup_blocks_target_and_gate_is_explicitly_heuristic(self):
-        backend = FakeBackend()
-        backend.fail = self.cases["S01-Q1"]["question"]
-        row = await run_case(self.data, self.cases["S01-Q2"], backend, mode="dialogue")
-        self.assertEqual(row["status"], "blocked")
+        for id in ("S01-Q1", "S01-Q2"):
+            case = {**self.cases[id], "setup": [], "precondition": None}
+            row = await run_case(self.data, case, backend, mode="dialogue")
+            self.assertEqual(row["status"], "completed")
+            self.assertIsNone(row["answer"])
+            self.assertIsNone(row["first_text_ms"])
+            self.assertFalse(row["answer_generation"])
+            self.assertEqual(len(row["steps"]), 1)
         self.assertEqual(len(backend.calls), 2)
-        row = await run_case(self.data, self.cases["S06-Q2"], FakeBackend(), mode="dialogue")
-        self.assertEqual(row["status"], "precondition_unmet")
-        self.assertEqual(row["precondition"]["method"], "lexical_gate_not_semantic_judgment")
+        self.assertTrue(all(call[2:] == ([], False) for call in backend.calls))
+
+    async def test_legacy_dialogue_setup_is_rejected_before_backend_or_output(self):
+        backend, output = FakeBackend(), io.StringIO()
+        with self.assertRaisesRegex(EvaluationInputError, "scenario_cases_v2"):
+            await run_case(self.data, self.cases["S01-Q2"], backend, mode="dialogue")
+        with self.assertRaises(EvaluationInputError):
+            await run_suite(self.data, [self.cases["S01-Q1"]], backend, output,
+                            mode="dialogue", settings=RagSettings())
+        self.assertEqual(backend.calls, [])
+        self.assertEqual(output.getvalue(), "")
 
     async def test_retrieval_has_no_intro_or_history(self):
         backend = FakeBackend()
@@ -75,11 +75,12 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(backend.calls), 1)
         self.assertEqual(backend.calls[0][2:], ([], False))
 
-    async def test_timeout_cleans_task_and_records_blocked_setup(self):
+    async def test_timeout_cleans_task_and_records_target_timeout(self):
         backend = FakeBackend()
         backend.block = True
-        row = await run_case(self.data, self.cases["S01-Q1"], backend, mode="dialogue", turn_timeout=.01)
-        self.assertEqual(row["status"], "blocked")
+        case = {**self.cases["S01-Q1"], "setup": [], "precondition": None}
+        row = await run_case(self.data, case, backend, mode="dialogue", turn_timeout=.01)
+        self.assertEqual(row["status"], "timeout")
         self.assertEqual(row["steps"][0]["status"], "timeout")
         self.assertTrue(backend.closed)
 
@@ -99,7 +100,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_retrieval_uses_room_filter_and_never_calls_generator(self):
         calls = []
         p = payload()
-        config = settings()
+        config = settings(retrieval_mode="dense")
         corpus = {p["chunk_id"]: p}
         case = {"id": "test", "artwork_id": "record-1", "title": "test",
                 "room": p["metadata"]["rooms"][0]}
@@ -130,14 +131,17 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 build_rag_service(config, client=client, artwork_to_record_ids={"a": ("a",)})
 
-    async def test_live_dialogue_collects_actual_prompt_and_stream_without_gold_leakage(self):
-        p, config, requests = payload(), settings(), []
-        case = {"id": "test", "artwork_id": "record-1", "title": "test",
+    async def test_live_dialogue_only_rewrites_then_searches_without_gold_leakage(self):
+        p, requests = payload(), []
+        config = settings(retrieval_mode="dense", rewrite_mode="always", rewrite_model="rewrite-only")
+        case = {"id": "test", "artwork_id": "record-1", "title": "작품명",
                 "room": p["metadata"]["rooms"][0], "expected_behavior": "GOLD-MUST-NOT-LEAK"}
         def handle(request):
             body = json.loads(request.content)
             requests.append((request.url.path, body))
+            self.assertNotIn("GOLD-MUST-NOT-LEAK", json.dumps(body))
             if request.url.path == "/v1/embeddings":
+                self.assertEqual(body["input"], ["재작성된 독립 검색 질문"])
                 return httpx.Response(200, json={"model": config.embedding_model,
                     "data": [{"index": 0, "embedding": [1, 0]}]})
             if request.url.path.endswith("/points/scroll"):
@@ -145,21 +149,130 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             if request.url.path.endswith("/points/query"):
                 return httpx.Response(200, json={"result": {"points": [{"payload": p, "score": .8}]}})
             self.assertEqual(request.url.path, "/v1/responses")
-            self.assertNotIn("GOLD-MUST-NOT-LEAK", json.dumps(body))
+            self.assertEqual(body["instructions"], REWRITE_INSTRUCTIONS)
+            self.assertEqual(body["model"], "rewrite-only")
             return httpx.Response(200, stream=ByteStream([
-                event_bytes({"type": "response.output_text.delta", "delta": "실제 어댑터 답변"}),
+                event_bytes({"type": "response.output_text.delta", "delta": "재작성된 독립 검색 질문"}),
                 event_bytes({"type": "response.completed", "response": {"status": "completed"}})]))
         from glance_core.orchestration.turn_context import DialogueHistory
         history = DialogueHistory()
-        history.add_assistant("이전 답변")
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            backend = LiveBackend(config, {"cases": [case]}, {p["chunk_id"]: p}, "dialogue", client=client)
-            row = await backend.execute(case, "후속 질문", history)
+        history.add_assistant("고정된 이전 문맥")
+        with patch("glance_core.rag.runtime.PromptAnswerGenerator", side_effect=AssertionError("answer generator")):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                backend = LiveBackend(config, {"cases": [case]}, {p["chunk_id"]: p}, "dialogue", client=client)
+                row = await backend.execute(case, "원래 질문", history)
         self.assertEqual(row["status"], "completed", row)
-        self.assertEqual(row["answer"], "실제 어댑터 답변")
-        self.assertEqual(row["history"], [{"role": "assistant", "text": "이전 답변"}])
+        self.assertIsNone(row["answer"])
+        self.assertIsNone(row["first_text_ms"])
+        self.assertEqual(row["original_query"], "원래 질문")
+        self.assertEqual(row["retrieval_query"], "재작성된 독립 검색 질문")
+        self.assertEqual(row["rewritten_query"], "재작성된 독립 검색 질문")
+        prompts = [body for path, body in requests if path == "/v1/responses"]
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(json.loads(prompts[0]["input"])["question"], "원래 질문")
+        self.assertEqual(row["history"], [{"role": "assistant", "text": "고정된 이전 문맥"}])
         self.assertTrue(row["candidates"] and row["final_evidence"] and row["sources"])
-        self.assertTrue(any(e["type"] == "prompt" for e in row["events"]))
+        self.assertFalse(any(e["data"].get("purpose") == "answer" for e in row["events"]))
+
+    async def test_rewrite_factory_requires_only_selected_provider_keys(self):
+        with patch("glance_core.rag.runtime.PromptAnswerGenerator", side_effect=AssertionError("answer generator")):
+            async with httpx.AsyncClient() as client:
+                base = settings(retrieval_mode="bm25", rewrite_mode="off",
+                                llm_api_key="", embedding_api_key="", decision_api_key="")
+                self.assertIsNotNone(build_retrieval_workflow(base, client=client,
+                                     artwork_to_record_ids={"a": ("a",)}))
+                with self.assertRaisesRegex(ValueError, "RAG_LLM_API_KEY"):
+                    build_retrieval_workflow(replace(base, rewrite_mode="always"), client=client,
+                                             artwork_to_record_ids={"a": ("a",)})
+                with self.assertRaisesRegex(ValueError, "RAG_DECISION_API_KEY"):
+                    build_retrieval_workflow(replace(base, rewrite_mode="conditional", llm_api_key="rewrite"),
+                                             client=client, artwork_to_record_ids={"a": ("a",)})
+
+    async def test_confident_skip_does_not_search_rewrite_or_generate(self):
+        from types import SimpleNamespace
+        from glance_core.orchestration.turn_context import DialogueHistory
+        p = payload()
+        config = settings(retrieval_mode="dense", retrieval_policy="conditional", rewrite_mode="conditional")
+        case = {"id": "test", "artwork_id": "record-1", "title": "작품", "room": p["metadata"]["rooms"][0]}
+        decider = SimpleNamespace(decide=AsyncMock(return_value=Decision(False, False, 1, 1)))
+        def handle(request):
+            self.fail("Skipped workflow must not contact a provider")
+        with patch("glance_core.rag.runtime.JevDecisionModel", return_value=decider), \
+             patch("glance_core.rag.runtime.PromptAnswerGenerator", side_effect=AssertionError("answer generator")):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                row = await LiveBackend(config, {"cases": [case]}, {}, "dialogue", client=client).execute(
+                    case, "다시 짧게", DialogueHistory())
+        self.assertEqual(row["status"], "completed")
+        self.assertEqual(row["retrieval_status"], "not_requested")
+        self.assertIsNone(row["retrieval_query"])
+        self.assertIsNone(row["answer"])
+        decider.decide.assert_awaited_once()
+
+    async def test_dialogue_off_allows_empty_retrieval_without_generation_key(self):
+        from glance_core.orchestration.turn_context import DialogueHistory
+        p = payload()
+        config = settings(retrieval_mode="dense", rewrite_mode="off", llm_api_key="", decision_api_key="")
+        case = {"id": "test", "artwork_id": "record-1", "title": "작품", "room": p["metadata"]["rooms"][0]}
+        def handle(request):
+            if request.url.path == "/v1/embeddings":
+                return httpx.Response(200, json={"model": config.embedding_model,
+                    "data": [{"index": 0, "embedding": [1, 0]}]})
+            if request.url.path.endswith("/points/scroll"):
+                return httpx.Response(200, json={"result": {"points": [{"payload": p}], "next_page_offset": None}})
+            self.assertTrue(request.url.path.endswith("/points/query"))
+            return httpx.Response(200, json={"result": {"points": []}})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            row = await LiveBackend(config, {"cases": [case]}, {p["chunk_id"]: p}, "dialogue", client=client).execute(
+                case, "질문", DialogueHistory())
+        self.assertEqual((row["status"], row["retrieval_status"]), ("completed", "empty"))
+        self.assertEqual(row["retrieval_query"], "질문")
+        self.assertIsNone(row["answer"])
+
+    async def test_rewrite_error_and_cancellation_never_start_search(self):
+        from glance_core.orchestration.turn_context import DialogueHistory
+        p = payload()
+        config = settings(retrieval_mode="dense", rewrite_mode="always")
+        case = {"id": "test", "artwork_id": "record-1", "title": "작품", "room": p["metadata"]["rooms"][0]}
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                started, paths = asyncio.Event(), []
+                async def handle(request):
+                    paths.append(request.url.path)
+                    started.set()
+                    if cancel:
+                        await asyncio.Event().wait()
+                    return httpx.Response(503)
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    backend = LiveBackend(config, {"cases": [case]}, {}, "dialogue", client=client)
+                    task = asyncio.create_task(backend.execute(case, "질문", DialogueHistory()))
+                    if cancel:
+                        await asyncio.wait_for(started.wait(), 1)
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                        self.assertEqual(backend.last_record["status"], "cancelled")
+                    else:
+                        row = await task
+                        self.assertEqual(row["status"], "error")
+                    self.assertEqual(paths, ["/v1/responses"])
+
+    async def test_new_manifest_disables_generation_and_preserves_historical_scoring(self):
+        from glance_core.rag.evaluation.metrics import score_records
+        case = {**self.cases["S01-Q1"], "setup": [], "precondition": None}
+        dataset = {**self.data, "cases": [case]}
+        output = io.StringIO()
+        await run_suite(dataset, [case], FakeBackend(), output, mode="dialogue", settings=RagSettings())
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(rows[0]["mode_semantics"], "rewrite_retrieval_only")
+        self.assertFalse(rows[0]["answer_generation"])
+        self.assertEqual(rows[0]["history_policy"], "empty")
+        self.assertEqual(rows[0]["intro_policy"], "disabled")
+        self.assertNotIn("answer", rows[0]["prompt_sha256"])
+        report = score_records(dataset, rows)
+        self.assertIn("not_applicable", report["answer_quality"])
+        self.assertEqual(report["summary"]["first_text_ms"]["n"], 0)
+        del rows[0]["answer_generation"]
+        self.assertIn("unreviewed", score_records(dataset, rows)["answer_quality"])
 
     async def test_offline_cli_scores_saved_run_and_refuses_overwrite(self):
         output = io.StringIO()
@@ -200,6 +313,18 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_legacy_dialogue_is_rejected_before_configuration_or_network(self):
+        from glance_core.rag.evaluation.__main__ import execute, parser
+        data = load_cases(DATA)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "run.jsonl"
+            args = parser().parse_args(["run", "--mode", "dialogue", "--output", str(output)])
+            with patch("glance_core.rag.evaluation.__main__.RagSettings.from_env",
+                       side_effect=AssertionError("configuration must not be read")):
+                with self.assertRaisesRegex(EvaluationInputError, "scenario_cases_v2"):
+                    asyncio.run(execute(args, data, {}))
+            self.assertFalse(output.exists())
+
     def test_validation_and_scoring_do_not_load_settings_or_open_clients(self):
         root = Path(__file__).resolve().parents[6]
         chunks = root / "data/artifacts/knowledge-index/chunks.jsonl"

@@ -39,11 +39,21 @@ def evidence_covered(case: dict, candidates: list[dict], references: dict) -> bo
         for group in case["gold_groups"])
 
 
+def documents_covered(case: dict, candidates: list[dict]) -> bool:
+    """문서의 도달 여부만 검사합니다. 반환 청크가 사실을 담았다는 판정은 아닙니다."""
+    actual = {c["parent_doc_id"] for c in candidates}
+    groups = case["gold_document_groups"]
+    return bool(groups) and all(
+        any(set(alternative).issubset(actual) for alternative in group["alternatives"])
+        for group in groups)
+
+
 def score_case(case: dict, result: dict, references: dict) -> dict:
     """
     정상 완료한 평가 대상의 검색 지표를 계산하고 제외 사례에는 사유를 남깁니다.
     Recall·MRR은 관련도 2 문서, nDCG는 전체 관련도 등급을 사용합니다.
     All-Evidence는 상위 10개 부모의 실제 청크로, 최종 생성 근거의 충족은 따로 계산합니다.
+    문서 라벨만 있는 v2는 청크 지표를 미측정으로 두고 문서 도달 지표를 별도로 계산합니다.
     """
     if result["status"] != "completed":
         return {"eligible": False, "exclusion": result["status"]}
@@ -67,14 +77,21 @@ def score_case(case: dict, result: dict, references: dict) -> dict:
     ideal = dcg(sorted(qrels.values(), reverse=True)[:10])
     top_docs = set(ranking[:10])
     top_chunks = [c for c in candidates if c["parent_doc_id"] in top_docs]
+    document_labels = case.get("annotation_unit") == "parent_document"
 
-    return {"eligible": True, "recall_at_5": recall, "mrr_at_10": rr,
+    metrics = {"eligible": True, "recall_at_5": recall, "mrr_at_10": rr,
             "ndcg_at_10": dcg([qrels.get(doc, 0) for doc in ranking[:10]]) / ideal,
             "all_evidence_hit_at_10": (int(evidence_covered(case, top_chunks, references))
-                                       if case["all_evidence_eligible"] else None),
-            "final_evidence_complete": evidence_covered(case, result["final_evidence"], references),
+                                       if not document_labels and case["all_evidence_eligible"] else None),
+            "final_evidence_complete": (None if document_labels else
+                                        evidence_covered(case, result["final_evidence"], references)),
             "relevant_documents": len(relevant), "retrieved_documents": len(ranking),
             "retrieval_status": result["retrieval_status"]}
+    if document_labels:
+        metrics.update(
+            all_documents_hit_at_10=int(documents_covered(case, top_chunks)),
+            final_documents_complete=documents_covered(case, result["final_evidence"]))
+    return metrics
 
 
 def aggregate(rows: list[dict]) -> dict:
@@ -83,6 +100,9 @@ def aggregate(rows: list[dict]) -> dict:
     지연의 p50·p95는 정상 완료한 턴의 정렬된 측정값에서 ceil(N * p)번째 값을 사용합니다.
     """
     metrics = ("recall_at_5", "mrr_at_10", "ndcg_at_10", "all_evidence_hit_at_10")
+    if any("all_documents_hit_at_10" in r["metrics"]
+           or r.get("review_rubric", {}).get("annotation_unit") == "parent_document" for r in rows):
+        metrics += ("all_documents_hit_at_10", "final_documents_complete")
     result = {"cases": len(rows), "status_counts": dict(Counter(r["status"] for r in rows)),
               "retrieval_status_counts": dict(Counter(r.get("retrieval_status", "not_run") for r in rows)),
               "exclusions": dict(Counter(r["metrics"]["exclusion"] for r in rows if not r["metrics"]["eligible"]))}
@@ -145,6 +165,9 @@ def score_records(dataset: dict, records: list[dict]) -> dict:
         row = {**result, "metrics": score_case(case, result, dataset["references"]),
                "review_rubric": {k: case.get(k) for k in
                    ("answerability", "expected_behavior", "evidence_notes", "gold_groups", "annotated_refs")}}
+        if case.get("annotation_unit") == "parent_document":
+            row["review_rubric"].update(annotation_unit="parent_document",
+                                        gold_document_groups=case["gold_document_groups"])
         
         rows.append(row)
         groups[case["answerability"]].append(row)
@@ -157,4 +180,6 @@ def score_records(dataset: dict, records: list[dict]) -> dict:
             "summary": aggregate(rows), "by_answerability": {k: aggregate(v) for k, v in groups.items()},
             "by_scenario": {k: aggregate(v) for k, v in scenarios.items()},
             "by_question_type": {k: aggregate(v) for k, v in types.items()},
-            "cases": rows, "answer_quality": "unreviewed; retrieval metrics do not grade generated claims"}
+            "cases": rows, "answer_quality": ("not_applicable; answer generation disabled"
+                if manifest.get("answer_generation") is False else
+                "unreviewed; retrieval metrics do not grade generated claims")}

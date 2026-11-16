@@ -25,18 +25,15 @@ from .trace import TraceObserver, evidence_data, observe, observe_stage
 logger = logging.getLogger(__name__)
 
 
-class RagService:
-    """
-    주입된 Retriever·Generator를 설정에 따라 연결합니다. 요청별 상태를 저장하지 않습니다.
-    """
+class RetrievalWorkflow:
+    """운영 RAG와 평가가 공유하는 판단·재작성·검색 경계."""
 
     def __init__(
         self, settings: RagSettings, *, resolver: ArtworkResolver, retriever: Retriever,
-        generator: AnswerGenerator, decision_model: DecisionModel | None = None,
+        decision_model: DecisionModel | None = None,
         rewriter: QueryRewriter | None = None,
         observer: TraceObserver | None = None,
         room_resolver: RoomScopeResolver | None = None,
-        intro_store: PrecomputedIntroStore | None = None,
     ) -> None:
         """
         선택한 기능에 필요한 어댑터를 시작 시 확인합니다.
@@ -45,12 +42,10 @@ class RagService:
         self.settings = settings
         self.resolver = resolver
         self.retriever = retriever
-        self.generator = generator
         self.decision_model = decision_model
         self.rewriter = rewriter
         self.observer = observer
         self.room_resolver = room_resolver
-        self.intro_store = intro_store
         if settings.requires_decision and decision_model is None:
             raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
         if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
@@ -128,59 +123,6 @@ class RagService:
                        reason="low_confidence" if fallback else None,
                        retrieval_reason=retrieval_reason, rewrite_reason=rewrite_reason)
 
-    async def _generate(self, request: RagRequest, retrieval: RetrievalResult) -> AsyncIterator[RagEvent]:
-        """
-        하나의 producer task에서 공급자 스트림을 열고 읽고 닫습니다.
-
-        Core Voice는 anext마다 다른 task를 사용하므로 공급자의 ContextVar/취소
-        scope가 소비자 task를 따라 바뀌지 않게 합니다. 한 칸 큐로 읽기 선행을
-        제한하고, 공급자 delta 대기에만 timeout을 적용합니다.
-        """
-        queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
-
-        async def produce() -> None:
-            """
-            정상 종료에만 표식을 넣고 오류는 task 결과를 통해 소비자에게 전달합니다.
-            """
-            with observe_stage(self.observer, "generation"):
-                stream = self.generator.stream(request, retrieval)
-                try:
-                    while True:
-                        try:
-                            async with asyncio.timeout(self.settings.timeout_seconds):
-                                delta = await anext(stream)
-                        except StopAsyncIteration:
-                            break
-                        if not isinstance(delta, str):
-                            raise RagAdapterError("생성기는 문자열 delta를 반환해야 합니다")
-                        if delta:
-                            await queue.put(delta)
-                finally:
-                    await close_stream(stream)
-            await queue.put(None)
-
-        producer = asyncio.create_task(produce())
-        try:
-            while True:
-                pending = asyncio.create_task(queue.get())
-                try:
-                    await asyncio.wait((pending, producer), return_when=asyncio.FIRST_COMPLETED)
-                    if producer.done():
-                        # 실패 뒤 큐에 남은 부분 답변을 정상 결과처럼 내보내지 않음
-                        producer.result()
-                    delta = await pending
-                finally:
-                    pending.cancel()
-                    await asyncio.gather(pending, return_exceptions=True)
-
-                if delta is None:
-                    return
-
-                yield TextDelta(delta)
-        finally:
-            producer.cancel()
-            await asyncio.gather(producer, return_exceptions=True)
-
     async def _retrieve(self, request: RagRequest, rewrite: bool) -> RetrievalResult:
         """
         검색 가능 여부와 결과를 생성 입력으로 정리합니다. 사용자용 문구는 만들지 않습니다.
@@ -234,6 +176,88 @@ class RagService:
                 query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
         return result
 
+    async def retrieve(self, request: RagRequest) -> RetrievalResult:
+        """판단·재작성·검색만 수행합니다. 답변 생성기와 사전 해설은 사용하지 않습니다."""
+        needs_retrieval, rewrite = await self._decisions(request)
+        if needs_retrieval:
+            return await self._retrieve(request, rewrite)
+        observe(self.observer, "rewrite", status="skipped", original_query=request.question,
+                rewritten_query=None, query=None, reason="retrieval_not_requested")
+        observe(self.observer, "retrieval", status="not_requested", reason=None,
+                query=None, scope=None, evidence=[])
+        return RetrievalResult(RetrievalStatus.NOT_REQUESTED)
+
+
+class RagService(RetrievalWorkflow):
+    """공통 검색 workflow에 사전 해설과 답변 생성을 연결합니다."""
+
+    def __init__(
+        self, settings: RagSettings, *, resolver: ArtworkResolver, retriever: Retriever,
+        generator: AnswerGenerator, decision_model: DecisionModel | None = None,
+        rewriter: QueryRewriter | None = None,
+        observer: TraceObserver | None = None,
+        room_resolver: RoomScopeResolver | None = None,
+        intro_store: PrecomputedIntroStore | None = None,
+    ) -> None:
+        super().__init__(settings, resolver=resolver, retriever=retriever,
+                         decision_model=decision_model, rewriter=rewriter,
+                         observer=observer, room_resolver=room_resolver)
+        self.generator = generator
+        self.intro_store = intro_store
+
+    async def _generate(self, request: RagRequest, retrieval: RetrievalResult) -> AsyncIterator[RagEvent]:
+        """
+        하나의 producer task에서 공급자 스트림을 열고 읽고 닫습니다.
+
+        Core Voice는 anext마다 다른 task를 사용하므로 공급자의 ContextVar/취소
+        scope가 소비자 task를 따라 바뀌지 않게 합니다. 한 칸 큐로 읽기 선행을
+        제한하고, 공급자 delta 대기에만 timeout을 적용합니다.
+        """
+        queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
+
+        async def produce() -> None:
+            """
+            정상 종료에만 표식을 넣고 오류는 task 결과를 통해 소비자에게 전달합니다.
+            """
+            with observe_stage(self.observer, "generation"):
+                stream = self.generator.stream(request, retrieval)
+                try:
+                    while True:
+                        try:
+                            async with asyncio.timeout(self.settings.timeout_seconds):
+                                delta = await anext(stream)
+                        except StopAsyncIteration:
+                            break
+                        if not isinstance(delta, str):
+                            raise RagAdapterError("생성기는 문자열 delta를 반환해야 합니다")
+                        if delta:
+                            await queue.put(delta)
+                finally:
+                    await close_stream(stream)
+            await queue.put(None)
+
+        producer = asyncio.create_task(produce())
+        try:
+            while True:
+                pending = asyncio.create_task(queue.get())
+                try:
+                    await asyncio.wait((pending, producer), return_when=asyncio.FIRST_COMPLETED)
+                    if producer.done():
+                        # 실패 뒤 큐에 남은 부분 답변을 정상 결과처럼 내보내지 않음
+                        producer.result()
+                    delta = await pending
+                finally:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+                if delta is None:
+                    return
+
+                yield TextDelta(delta)
+        finally:
+            producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
+
     def _precomputed_intro(self, request: RagRequest) -> PrecomputedIntro | None:
         """실제 작품 매핑과 언어가 일치할 때만 저장 문안을 사용합니다."""
         reason = "unconfirmed_artwork"
@@ -284,15 +308,7 @@ class RagService:
                 yield TextDelta(intro.text)
                 return
 
-        needs_retrieval, rewrite = await self._decisions(request)
-        if needs_retrieval:
-            retrieval = await self._retrieve(request, rewrite)
-        else:
-            retrieval = RetrievalResult(RetrievalStatus.NOT_REQUESTED)
-            observe(self.observer, "rewrite", status="skipped", original_query=request.question,
-                    rewritten_query=None, query=None, reason="retrieval_not_requested")
-            observe(self.observer, "retrieval", status="not_requested", reason=None,
-                    query=None, scope=None, evidence=[])
+        retrieval = await self.retrieve(request)
 
         # 검색 생략·근거 없음·검색 불가에서는 새로운 출처를 주장하지 않습니다.
         if retrieval.status == RetrievalStatus.FOUND:
