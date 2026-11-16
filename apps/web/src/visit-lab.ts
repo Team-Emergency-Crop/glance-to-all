@@ -262,7 +262,7 @@ async function stop() {
   if (motionNoticeTimer !== null) window.clearTimeout(motionNoticeTimer);
   motionNoticeTimer = null;
   stopFrameLoop();
-  picker.stop();
+  picker.reset();
   releasePending();
   attention.reset();
   stream?.getTracks().forEach((item) => item.stop());
@@ -333,7 +333,8 @@ function refreshLive() {
     + (snapshot.aimingMs === null ? "" : ` · 조준 ${(snapshot.aimingMs / 1000).toFixed(1)}초`));
   setText("live-walk", `${snapshot.walkStd.toFixed(2)} m/s² (걷기 > ${attention.options.walkEnterStd}, 멈춤 < ${attention.options.walkExitStd})`);
   setText("live-rms", `${gate.rms.toFixed(4)} rad/s (번짐 기준 ${gate.options.thresholdRadPerSec})`);
-  setText("live-picker", picker.active ? `창 ${picker.windowMs}ms · 최고 점수 ${picker.bestScore === -Infinity ? "–" : picker.bestScore.toFixed(1)}`
+  setText("live-picker", picker.active ? `창 ${picker.windowMs}ms (마지막 ${Math.min(picker.windowMs, picker.options.recentMs)}ms에서 선정)`
+    + ` · 최고 점수 ${picker.bestScore === -Infinity ? "–" : picker.bestScore.toFixed(1)} (최소 ${picker.options.minScore})`
     : picker.stopped ? "작품 없음이 이어져 이번 조준은 전송 중지" : "조준 아님");
   setText("live-track", trackSummary());
   setText("next-seq", core.sessionId === null ? "–" : String(uploader.nextSeq));
@@ -348,7 +349,7 @@ function startAiming(now: number) {
 
 function stopAiming() {
   stopFrameLoop();
-  picker.stop();
+  picker.stop(performance.now());
   releasePending();
 }
 
@@ -383,7 +384,8 @@ function onVideoFrame() {
   if (!stream || !picker.active) return;
   const now = performance.now();
   try {
-    const score = scoreVideoFrame();
+    // 창의 최근 구간이 아니면 고르지 않으므로 점수 계산도 건너뜁니다.
+    const score = picker.accepting(now) ? scoreVideoFrame() : null;
     if (score !== null) picker.offer(now, score, copyVideoFrame);
   } catch (error) {
     log(`프레임 점수 실패: ${errorText(error)}`);
@@ -447,7 +449,7 @@ async function sendPicked(picked: Picked<HTMLCanvasElement>) {
     recordFrameTiming({
       sessionId, trigger: "aim", jpegBytes: blob.size,
       state: snapshot.state, aimDeg: snapshot.aimDeg, walkStd: snapshot.walkStd, considered: picked.considered,
-      aimHoldMs: snapshot.aimingMs ?? undefined,
+      score: picked.score, resumed: picked.resumed, aimHoldMs: snapshot.aimingMs ?? undefined,
       selectMs: taken - picked.windowStartedAt, frameAgeMs: sendStarted - picked.capturedAt, encodeMs: sendStarted - taken,
     }, result);
     report(result, blob.size);

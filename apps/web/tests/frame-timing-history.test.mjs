@@ -78,15 +78,16 @@ test("CSV has a stable header, rounds durations and leaves unmeasured cells empt
   const record = frameTimingRecord(capture({ trigger: "manual", selectMs: undefined }), sent({ visionMs: undefined }), "/", now);
   const [header, row] = frameTimingCsv([record]).replace("﻿", "").trim().split("\r\n");
   assert.equal(header, '"saved_at","page","session_id","frame_seq","trigger","status","http_status","outcome","artwork_id",'
-    + '"jpeg_bytes","state","aim_deg","walk_std","considered","aim_hold_ms","select_ms","frame_age_ms","encode_ms","upload_ms",'
+    + '"jpeg_bytes","state","aim_deg","walk_std","considered","score","resumed","aim_hold_ms","select_ms","frame_age_ms","encode_ms","upload_ms",'
     + '"core_ms","core_vision_ms","vision_decode_ms","vision_detect_ms","vision_embed_ms","vision_decide_ms","vision_total_ms","e2e_ms"');
   assert.equal(row, '"2026-11-07T00:00:00.000Z","/","s1","3","manual","sent","200","RECOGNIZED","759_29429","81234",'
-    + '"","","","","","","","18.6","540.3","","","","","","","",""');
+    + '"","","","","","","","","","18.6","540.3","","","","","","","",""');
 
   const aim = frameTimingRecord(
-    capture({ trigger: "aim", state: "AIMING", aimDeg: 1.2345, walkStd: 0.43215, considered: 12, aimHoldMs: 712.44, frameAgeMs: 380 }),
+    capture({ trigger: "aim", state: "AIMING", aimDeg: 1.2345, walkStd: 0.43215, considered: 12, score: 2783.46, resumed: true,
+      aimHoldMs: 712.44, frameAgeMs: 380 }),
     sent({ coreMs: 75.25, visionStages: { detect: 38.04, total: 66 } }), "/", now);
   const aimRow = frameTimingCsv([aim]).replace("﻿", "").trim().split("\r\n")[1];
   assert.equal(aimRow, '"2026-11-07T00:00:00.000Z","/","s1","3","aim","sent","200","RECOGNIZED","759_29429","81234",'
-    + '"AIMING","1.23","0.432","12","712.4","412.3","380","18.6","540.3","75.3","201.4","","38","","","66","938.9"');
+    + '"AIMING","1.23","0.432","12","2783.5","1","712.4","412.3","380","18.6","540.3","75.3","201.4","","38","","","66","938.9"');
 });

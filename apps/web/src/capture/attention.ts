@@ -22,17 +22,18 @@ export interface AttentionOptions {
   aimExitDeg: number;
 }
 
-// 초기값입니다. 손에 든 폰은 머리 착용 기기(aria 0.75/0.3)보다 흔들림이 커서 실측 뒤 조정합니다.
+// 2026-11-16 폰 실측(라벨 기록 95초)으로 조정한 값입니다. 근거와 이전 값(걷기 1.2/0.5, 조준 5°/8°, 0.7초)은
+// docs/vision-s1-attention.md에 있습니다. 라벨당 20초 안팎의 한 번 측정이라 박물관 데이터로 다시 확인합니다.
 export const DEFAULT_ATTENTION_OPTIONS: Readonly<AttentionOptions> = {
   walkWindowMs: 1000,
-  walkEnterStd: 1.2,
-  walkExitStd: 0.5,
+  walkEnterStd: 0.7,
+  walkExitStd: 0.4,
   walkEnterHoldMs: 300,
   walkExitHoldMs: 400,
-  aimWindowMs: 700,
+  aimWindowMs: 1000,
   aimWindowWalkingMs: 1200,
-  aimEnterDeg: 5,
-  aimExitDeg: 8,
+  aimEnterDeg: 3,
+  aimExitDeg: 6,
 };
 
 export interface AttentionSample {

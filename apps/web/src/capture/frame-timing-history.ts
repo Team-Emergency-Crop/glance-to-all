@@ -13,7 +13,7 @@ const DURATION_KEYS = [
   "aimHoldMs", "selectMs", "frameAgeMs", "encodeMs", "uploadMs", "coreMs", "visionMs",
   "visionDecodeMs", "visionDetectMs", "visionEmbedMs", "visionDecideMs", "visionTotalMs",
 ] as const;
-const NUMBER_KEYS = ["aimDeg", "walkStd", "considered"] as const;
+const NUMBER_KEYS = ["aimDeg", "walkStd", "considered", "score"] as const;
 
 export interface FrameTimingRecord {
   savedAt: string;
@@ -34,6 +34,10 @@ export interface FrameTimingRecord {
   walkStd?: number;
   /** 이 창에서 점수를 매긴 프레임 수입니다. */
   considered?: number;
+  /** 고른 프레임의 점수(선명도 × 눈부심 계수 × 흔들림 계수)입니다. 최소 점수 기준을 정할 때 씁니다. */
+  score?: number;
+  /** 직전 조준을 이어간 창(첫 짧은 창 생략)이면 true입니다. */
+  resumed?: boolean;
   /** 조준 시작 → 전송 시작. 첫 프레임이면 AIMING 진입 대기 시간이 들어 있습니다. */
   aimHoldMs?: number;
   /** 창 시작 → 베스트 프레임 확정 (still: 버스트 첫 장 → 선정, 장 사이 대기 포함) */
@@ -64,6 +68,8 @@ export interface FrameCapture {
   aimDeg?: number;
   walkStd?: number;
   considered?: number;
+  score?: number;
+  resumed?: boolean;
   aimHoldMs?: number;
   selectMs?: number;
   frameAgeMs?: number;
@@ -90,9 +96,10 @@ export function frameTimingRecord(capture: FrameCapture, result: UploadResult, p
     jpegBytes: capture.jpegBytes,
   };
   if (capture.state !== undefined) record.state = capture.state;
+  if (capture.resumed !== undefined) record.resumed = capture.resumed;
   const stages = "visionStages" in result ? result.visionStages : undefined;
   const values: Partial<Record<(typeof DURATION_KEYS)[number] | (typeof NUMBER_KEYS)[number], number | undefined>> = {
-    aimDeg: capture.aimDeg, walkStd: capture.walkStd, considered: capture.considered,
+    aimDeg: capture.aimDeg, walkStd: capture.walkStd, considered: capture.considered, score: capture.score,
     aimHoldMs: capture.aimHoldMs, selectMs: capture.selectMs, frameAgeMs: capture.frameAgeMs, encodeMs: capture.encodeMs,
     uploadMs: "uploadMs" in result ? result.uploadMs : undefined,
     coreMs: "coreMs" in result ? result.coreMs : undefined,
@@ -121,6 +128,7 @@ function validRecord(value: unknown): value is FrameTimingRecord {
     && TRIGGERS.includes(record.trigger as FrameTimingRecord["trigger"])
     && STATUSES.includes(record.status as FrameTimingRecord["status"])
     && (record.state === undefined || STATES.includes(record.state as (typeof STATES)[number]))
+    && (record.resumed === undefined || typeof record.resumed === "boolean")
     && (record.httpStatus === null || count(record.httpStatus))
     && (record.outcome === null || text(record.outcome, 64))
     && (record.artworkId === null || text(record.artworkId))
@@ -160,14 +168,16 @@ export function endToEndMs(record: FrameTimingRecord): number | undefined {
 
 export function frameTimingCsv(records: FrameTimingRecord[]): string {
   const header = ["saved_at", "page", "session_id", "frame_seq", "trigger", "status", "http_status", "outcome",
-    "artwork_id", "jpeg_bytes", "state", "aim_deg", "walk_std", "considered", "aim_hold_ms", "select_ms", "frame_age_ms",
+    "artwork_id", "jpeg_bytes", "state", "aim_deg", "walk_std", "considered", "score", "resumed", "aim_hold_ms",
+    "select_ms", "frame_age_ms",
     "encode_ms", "upload_ms", "core_ms", "core_vision_ms", "vision_decode_ms", "vision_detect_ms", "vision_embed_ms",
     "vision_decide_ms", "vision_total_ms", "e2e_ms"];
   const round = (value: number | undefined, digits = 1) => (value === undefined ? undefined
     : Math.round(value * 10 ** digits) / 10 ** digits);
   const rows = records.map((record) => [record.savedAt, record.page, record.sessionId, record.frameSeq,
     record.trigger, record.status, record.httpStatus, record.outcome, record.artworkId, record.jpegBytes,
-    record.state, round(record.aimDeg, 2), round(record.walkStd, 3), record.considered,
+    record.state, round(record.aimDeg, 2), round(record.walkStd, 3), record.considered, round(record.score),
+    record.resumed === undefined ? undefined : record.resumed ? 1 : 0,
     ...DURATION_KEYS.map((key) => round(record[key])), round(endToEndMs(record))]);
   return "﻿" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

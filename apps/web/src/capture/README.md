@@ -11,14 +11,14 @@ client → Core(`POST /api/sessions/{id}/frames`) → Vision(gRPC) → Core → 
 
 | 모듈 | 역할 | 입력 → 출력 |
 | --- | --- | --- |
-| `attention.ts` `AttentionGate` | 가속도 크기의 1초 표준편차로 걷기(WALKING), 0.7초(걸을 때 1.2초) 창의 순 이동 각도로 조준(AIMING)을 판정. 진입 5° / 해제 8°, 걷기 진입 1.2 / 해제 0.5 m/s² 는 실측 전 임시값 | 센서 샘플 → 상태·`aimDeg`·`walkStd` |
+| `attention.ts` `AttentionGate` | 가속도 크기의 1초 표준편차로 걷기(WALKING), 1.0초(걸을 때 1.2초) 창의 순 이동 각도로 조준(AIMING)을 판정. 진입 3° / 해제 6°, 걷기 진입 0.7 / 해제 0.4 m/s² (2026-11-16 실측으로 조정, [측정 기록](../../../../docs/vision-s1-attention.md)) | 센서 샘플 → 상태·`aimDeg`·`walkStd` |
 | `motion.ts` `MotionGate` | 순간 회전 속도 RMS. 전송 시점은 정하지 않고 프레임 점수의 번짐 계수로만 씀 | 회전 속도 → RMS |
-| `frame-picker.ts` `FramePicker` | AIMING 동안 창(300ms → 1000ms → 같은 작품 2회 뒤 3000ms)마다 최고 점수 1장. NO_ARTWORK 2회 연속이면 이번 조준은 전송 중지 | 점수 → 보낼 프레임 |
+| `frame-picker.ts` `FramePicker` | AIMING 동안 창(300ms → 1000ms → 같은 작품 2회 뒤 3000ms)의 마지막 1초에서 최고 점수 1장(점수 20 미만 제외). NO_ARTWORK 2회 연속이면 이번 조준은 전송 중지. 조준이 끊긴 뒤 2초 안에 다시 조준하면 이어감 | 점수 → 보낼 프레임 |
 | `frame-uploader.ts` | 업로드와 `Server-Timing` 파싱(`core`, `vision`, `v_decode`…`v_total`) | JPEG → 결과·시간 |
 | `frame-timing-history.ts` / `-panel.ts` | 프레임별 시간을 localStorage에 저장하고 CSV로 내보냄 | 결과 → CSV 행 |
 | `sensor-log.ts` / `-panel.ts` | 센서 원시값·판정·라벨(걷기/둘러보기/주시/지나가며 보기)을 메모리에 기록하고 CSV로 내보냄. 임계값 보정용 | 샘플 → CSV |
 
-프레임 CSV 열(ms): `aim_hold_ms`(조준 시작→전송) · `select_ms`(창 시작→선정) · `frame_age_ms`(촬영→전송 시작) · `encode_ms` ·
+프레임 CSV 열: `score`(고른 프레임 점수) · `resumed`(이어간 창이면 1). 시간 열(ms): `aim_hold_ms`(조준 시작→전송) · `select_ms`(창 시작→선정) · `frame_age_ms`(촬영→전송 시작) · `encode_ms` ·
 `upload_ms`(폰 시계) · `core_ms`(Core 수신→응답) · `core_vision_ms`(Core↔Vision gRPC 왕복) · `vision_*_ms`(Vision 단계) ·
 `e2e_ms`(= frame_age + encode + upload). 구간 비용은 뺄셈으로 구합니다: 폰↔Core 네트워크 = upload − core,
 Core 내부 = core − core_vision, Core↔Vision 전송 = core_vision − vision_total.
