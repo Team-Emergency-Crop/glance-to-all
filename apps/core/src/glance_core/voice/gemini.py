@@ -20,6 +20,8 @@ MAX_TTS_CHARACTERS = 1000
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 TTS_SAMPLE_RATE = 24000
 TTS_CHUNK_BYTES = TTS_SAMPLE_RATE * 2  # 1초 PCM16. API의 작은 조각을 WAV마다 재생하지 않는다.
+# 첫 WAV는 1초를 다 모으기 전에 보내 첫 소리를 앞당긴다. 이후는 1초로 Web 큐의 개수 상한을 아낀다.
+TTS_FIRST_CHUNK_BYTES = TTS_CHUNK_BYTES // 4  # 250ms
 
 
 def _tts_body(text: str, settings: VoiceSettings, mime_type: str) -> dict:
@@ -196,7 +198,7 @@ class GeminiVoice:
         )
 
     async def stream_synthesize(self, text: str) -> AsyncIterator[AudioFileResult]:
-        """PCM 스트림을 1초 WAV로 전달한다. 전달 후에는 키를 바꿔 중복 낭독하지 않는다."""
+        """PCM 스트림을 첫 250ms, 이후 1초 WAV로 전달한다. 전달 후에는 키를 바꿔 중복 낭독하지 않는다."""
         body = _tts_body(text, self.settings, "audio/l16")
         body["response_format"]["sample_rate"] = TTS_SAMPLE_RATE
         if self._closed:
@@ -245,9 +247,9 @@ class GeminiVoice:
                         if total > MAX_OUTPUT_BYTES:
                             raise VoiceError("AUDIO_TOO_LARGE", "tts", "TTS 결과가 출력 상한을 초과했습니다.")
                         buffer.extend(data)
-                        while len(buffer) >= TTS_CHUNK_BYTES:
-                            pcm = bytes(buffer[:TTS_CHUNK_BYTES])
-                            del buffer[:TTS_CHUNK_BYTES]
+                        while len(buffer) >= (size := TTS_CHUNK_BYTES if emitted else TTS_FIRST_CHUNK_BYTES):
+                            pcm = bytes(buffer[:size])
+                            del buffer[:size]
                             emitted = True
                             self._current = slot_index
                             yield self._wav_chunk(pcm)
