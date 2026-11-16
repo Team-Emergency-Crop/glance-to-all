@@ -15,6 +15,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# 후보 발화 최대 길이: 16kHz 16-bit mono PCM 15초. api.events.MAX_SPEECH_BYTES와 같은 값이다.
+MAX_CANDIDATE_BYTES = 16000 * 2 * 15
+
+# 후보 발화 메서드의 거절·오류 코드.
+CANDIDATE_MISMATCH = "CANDIDATE_MISMATCH"  # 후보가 없거나 client_utterance_id가 다르다.
+CANDIDATE_TOO_LONG = "CANDIDATE_TOO_LONG"  # 누적 byte가 상한을 넘었다.
+CANDIDATE_INVALIDATED = "CANDIDATE_INVALIDATED"  # 보류한 턴이 취소됐거나 작품이 바뀌었다.
+
 
 @dataclass
 class TurnMeta:
@@ -26,6 +34,29 @@ class TurnMeta:
     started: float = field(default_factory=monotonic)
     running: bool = False  # _guarded_turn에 들어갔는지. 들어간 뒤의 기록은 그 finally가 맡는다.
     error_code: str | None = None  # 입력 오류 등 원래 오류 코드
+
+
+@dataclass
+class Candidate:
+    """후보 발화 1개의 추적 상태. 해설 턴을 보류한 채 요청 여부를 판별받는 입력이다."""
+
+    client_utterance_id: str
+    held_turn_id: str | None
+    context_version: int  # 시작 시점의 작품 문맥. 달라지면 작품이 바뀐 것이다.
+    byte_length: int = 0
+    started: float = field(default_factory=monotonic)
+    error: str | None = None  # 오류 상태 코드. 오류가 나면 이후 byte는 더 받지 않는다.
+
+
+@dataclass(frozen=True)
+class CandidateResult:
+    ok: bool
+    code: str | None = None  # ok가 False일 때의 오류 코드
+    replaced: bool = False  # start가 이전 후보를 버리고 교체했는지
+    replaced_id: str | None = None  # 교체되어 버려진 이전 후보의 client_utterance_id
+
+
+_CANDIDATE_OK = CandidateResult(True)
 
 
 @dataclass
@@ -53,6 +84,8 @@ class Session:
     cancel_reasons: dict[str, str] = field(default_factory=dict, repr=False)
     # 아직 기록되지 않은 턴(turn_id → 기록용 문맥). 종료 처리는 여기서 꺼낸 쪽만 한 번 실행한다.
     open_turns: dict[str, TurnMeta] = field(default_factory=dict, repr=False)
+    # 후보 발화. 세션당 최대 1개이고, 없으면 None이다.
+    candidate: Candidate | None = field(default=None, repr=False)
     # 연결이 붙이는 기록기 접근자. task가 시작되기 전에 끝난 턴을 Session이 직접 기록할 때 쓴다.
     get_recorder: Callable[[], TurnRecorder | None] = field(default=lambda: None, repr=False)
 
@@ -120,6 +153,8 @@ class Session:
         task가 시작되기 전(speech_end 전, 실행 전 취소)에 끝나면 여기서 직접 기록한다.
         """
         turn_id = self.turn_id
+        if turn_id is not None and self.candidate and self.candidate.held_turn_id == turn_id:
+            self.candidate = None  # 보류한 턴이 취소됐다. 해설을 재개하지 않는다.
         meta = self.open_turns.get(turn_id) if turn_id is not None else None
         if meta is not None:
             meta.error_code = error_code or meta.error_code
@@ -132,6 +167,63 @@ class Session:
         # 턴 task가 스스로 재시도 턴을 시작할 때 자기 자신을 취소하지 않는다.
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
+
+    def _candidate_for(self, client_utterance_id: str) -> Candidate | CandidateResult:
+        """id가 맞는 후보를 준다. 작품이 바뀌었으면 후보를 무효화하고 오류 결과를 준다."""
+        candidate = self.candidate
+        if candidate is None or candidate.client_utterance_id != client_utterance_id:
+            return CandidateResult(False, CANDIDATE_MISMATCH)
+        if self.invalidate_stale_candidate():
+            return CandidateResult(False, CANDIDATE_INVALIDATED)
+        return candidate
+
+    def invalidate_stale_candidate(self) -> bool:
+        """작품이 바뀐(context_version 변경) 후보를 비운다. 비웠으면 True. 작품 전환 시 호출한다."""
+        candidate = self.candidate
+        if candidate is not None and candidate.context_version != self.artwork.context_version:
+            self.candidate = None
+            return True
+        return False
+
+    def start_candidate(self, client_utterance_id: str, held_turn_id: str | None = None) -> CandidateResult:
+        """후보를 시작한다. 이미 유효한 후보가 있으면 버리고 새 후보로 교체한다(최신 후보만 유효).
+
+        교체되면 결과의 replaced=True, replaced_id에 이전 후보 id를 담는다.
+        이전 id로 오는 add/end/cancel은 CANDIDATE_MISMATCH를 받는다.
+        """
+        self.invalidate_stale_candidate()
+        previous = self.candidate
+        self.candidate = Candidate(client_utterance_id, held_turn_id, self.artwork.context_version)
+        if previous is None:
+            return _CANDIDATE_OK
+        return CandidateResult(True, replaced=True, replaced_id=previous.client_utterance_id)
+
+    def add_candidate_bytes(self, client_utterance_id: str, size: int) -> CandidateResult:
+        """후보에 오디오 byte를 누적한다. 상한을 넘으면 후보를 오류 상태로 표시한다."""
+        found = self._candidate_for(client_utterance_id)
+        if isinstance(found, CandidateResult):
+            return found
+        if found.error is None:
+            found.byte_length += size
+            if found.byte_length > MAX_CANDIDATE_BYTES:
+                found.error = CANDIDATE_TOO_LONG
+        return _CANDIDATE_OK if found.error is None else CandidateResult(False, found.error)
+
+    def end_candidate(self, client_utterance_id: str) -> CandidateResult:
+        """후보 입력을 마친다. 결과와 관계없이 후보 상태는 비운다. 오류 상태였다면 그 코드를 준다."""
+        found = self._candidate_for(client_utterance_id)
+        if isinstance(found, CandidateResult):
+            return found
+        self.candidate = None
+        return _CANDIDATE_OK if found.error is None else CandidateResult(False, found.error)
+
+    def cancel_candidate(self, client_utterance_id: str) -> CandidateResult:
+        """클라이언트가 후보를 취소했다. 상태를 비운다. 이미 무효화된 후보면 MISMATCH를 준다."""
+        candidate = self.candidate
+        if candidate is None or candidate.client_utterance_id != client_utterance_id:
+            return CandidateResult(False, CANDIDATE_MISMATCH)
+        self.candidate = None
+        return _CANDIDATE_OK
 
     @property
     def turn_running(self) -> bool:

@@ -74,7 +74,7 @@ class StreamingVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.responses = [events]
         async with aclosing(self.voice.stream_synthesize("먼저 재생하세요.")) as stream:
             first = await asyncio.wait_for(anext(stream), 2)
-            self.assertEqual(first.duration_ms, 1000)
+            self.assertEqual(first.duration_ms, 250)
             self.assertFalse(events.closed)
             pending = asyncio.create_task(anext(stream))
             await asyncio.wait_for(events.paused.wait(), 2)
@@ -89,6 +89,10 @@ class StreamingVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests[0]["response_format"], {"type": "audio", "mime_type": "audio/l16", "sample_rate": 24000})
         self.assertTrue(self.requests[0]["stream"])
         self.assertFalse(self.requests[0]["store"])
+
+    async def test_only_first_wav_is_short_and_later_wavs_stay_one_second(self):
+        self.responses = [Events([audio(bytes(12000 + 48000 * 2 + 100)), COMPLETED])]
+        self.assertEqual([chunk.duration_ms for chunk in await self.collect()], [250, 1000, 1000, 100 / 48])
 
     async def test_cancel_waiting_for_next_chunk_closes_http_stream(self):
         events = Events([audio(bytes(48000)), COMPLETED], pause_at=1)

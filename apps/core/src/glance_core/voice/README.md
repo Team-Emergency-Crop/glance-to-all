@@ -8,7 +8,7 @@ TTS 음질·지연의 정량 평가와 STT의 정량 정확도·첫음절/말끝
 텍스트 스트림을 구절로 묶는 `PhraseSplitter`·`iter_phrases`와 구절 생산자·TTS 소비자를 연결하는 `iter_speech`를 제공합니다.
 파이프라인은 모의 TTS로 검증했고, 고정 한국어 텍스트의 실제 구절별 TTS 호출·WAV 생성·사용자 청취도 확인했습니다.
 Core의 RAG·턴 관리·Web 전송은 `iter_streamed_speech(deltas, voice.stream_synthesize, ...)`로 연결합니다.
-`stream_synthesize`는 Interactions API의 `stream=True`와 `audio/l16`을 사용하고, 24kHz 모노 PCM16을 1초 WAV 조각으로 묶어 전달합니다.
+`stream_synthesize`는 Interactions API의 `stream=True`와 `audio/l16`을 사용하고, 24kHz 모노 PCM16을 WAV 조각으로 묶어 전달합니다. 첫 소리를 앞당기도록 구절의 첫 조각은 250ms, 이후는 1초입니다.
 첫 WAV부터 기존 Web 큐로 재생하며 마지막 조각은 더 짧을 수 있습니다. iOS의 파일 사이 재생 간격은 실기기 검증이 필요합니다.
 취소·입력 오류에는 진행 중 HTTP 스트림을 닫고, 일부 오디오를 전달한 뒤에는 키를 바꿔 같은 구절을 다시 합성하지 않습니다.
 
@@ -154,7 +154,7 @@ flowchart LR
     Input["텍스트 delta"] --> Producer["생산자 · iter_phrases"]
     Producer --> Queue["대기 구절 큐 · 기본 2개"]
     Queue --> TTS["소비자 · 구절별 스트리밍 TTS 하나씩"]
-    TTS --> Output["1초 WAV 청크 반환"]
+    TTS --> Output["WAV 청크 반환 · 첫 250ms, 이후 1초"]
 ```
 
 `queue_size`는 1 이상의 정수이며, 기본값 2는 대기 구절 수의 상한입니다. 큐가 차면 생산자가 삽입을 기다립니다.

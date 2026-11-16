@@ -11,11 +11,11 @@ artworks:
   art_07: {artwork_id: "756_29590", title: "[촉각전시물] 가이우스 율리우스 카이사르의 초상"}  # 현장은 재현품(원본 756_27560)
   art_08: {artwork_id: "756_27555", title: "아테나/미네르바"}
   art_09: {artwork_id: "756_27554", title: "베누스상"}
-  art_10: {artwork_id: "760_50000", title: null}
+  art_10: {artwork_id: "760_50000", title: "제의에 사용한 용기"}
   art_11: {artwork_id: "759_29428", title: "번개무늬가 있는 청자 배모양 그릇"}
   art_12: {artwork_id: "759_29677", title: "청자 투각 칠보무늬 향로"}
   art_13: {artwork_id: "759_27635", title: "청자 기린모양 향로"}
-  art_14: {artwork_id: "760_50001", title: null}
+  art_14: {artwork_id: "760_50001", title: "청자 새모양 주자"}
   art_15: {artwork_id: "759_17011", title: "청녕사년명 동종"}
   art_16: {artwork_id: "759_29429", title: "앉아있는 모습의 보살상菩薩像"}
   art_17: {artwork_id: "759_29229", title: "새로운 선풍禪風을 일으킨 선각왕사禪覺王師 혜근惠勤"}
