@@ -7,11 +7,11 @@ from glance.v1 import common_pb2, vision_pb2
 from glance_core.api.events import MAX_SPEECH_BYTES
 from glance_core.orchestration.artwork_state import ArtworkTracker
 from glance_core.orchestration.sessions import (
-    CANDIDATE_BUSY,
     CANDIDATE_INVALIDATED,
     CANDIDATE_MISMATCH,
     CANDIDATE_TOO_LONG,
     MAX_CANDIDATE_BYTES,
+    CandidateResult,
     Session,
 )
 
@@ -48,15 +48,25 @@ class SessionCandidateTest(unittest.TestCase):
         self.assertTrue(s.start_candidate("c1").ok)
         self.assertIsNone(s.candidate.held_turn_id)
 
-    def test_duplicate_start_rejected_and_keeps_existing(self):
+    def test_duplicate_start_replaces_and_keeps_only_latest(self):
         s = make_session()
-        s.start_candidate("c1")
+        self.assertEqual(s.start_candidate("c1"), CandidateResult(True))
         s.add_candidate_bytes("c1", 100)
         result = s.start_candidate("c2")
-        self.assertFalse(result.ok)
-        self.assertEqual(result.code, CANDIDATE_BUSY)
-        self.assertEqual(s.candidate.client_utterance_id, "c1")
-        self.assertEqual(s.candidate.byte_length, 100)
+        self.assertEqual((result.ok, result.replaced, result.replaced_id), (True, True, "c1"))
+        self.assertEqual(s.candidate.client_utterance_id, "c2")
+        self.assertEqual(s.candidate.byte_length, 0)  # 이전 후보의 누적은 이어지지 않는다.
+
+    def test_replaced_id_gets_mismatch(self):
+        s = make_session()
+        s.start_candidate("c1")
+        s.start_candidate("c2")
+        self.assertEqual(s.add_candidate_bytes("c1", 10).code, CANDIDATE_MISMATCH)
+        self.assertEqual(s.end_candidate("c1").code, CANDIDATE_MISMATCH)
+        self.assertEqual(s.cancel_candidate("c1").code, CANDIDATE_MISMATCH)
+        self.assertEqual(s.candidate.client_utterance_id, "c2")  # 최신 후보는 그대로다.
+        self.assertTrue(s.add_candidate_bytes("c2", 10).ok)
+        self.assertTrue(s.end_candidate("c2").ok)
 
     def test_over_limit_marks_error(self):
         s = make_session()
