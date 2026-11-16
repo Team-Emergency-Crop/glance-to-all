@@ -1,18 +1,25 @@
 // 프레임 전송 시간 기록입니다. 브라우저 localStorage에 저장하고 CSV로 내보냅니다. (turn-timing과 같은 방식)
 import { csvCell } from "../playback/timing-history.ts";
 import type { UploadResult } from "./frame-uploader.ts";
+import { VISION_STAGES } from "./frame-uploader.ts";
+import type { AttentionState } from "./attention.ts";
 
 const STORAGE_PREFIX = "glance.frame-timing.v1:";
 const STATUSES = ["sent", "rejected", "failed", "discarded"] as const;
-const TRIGGERS = ["still", "manual"] as const;
-const DURATION_KEYS = ["selectMs", "encodeMs", "uploadMs", "visionMs"] as const;
+// still: 예전 정지 캡처(버스트), aim: 주시 판정 창에서 고른 프레임, manual: 수동 전송(선정 없음)
+const TRIGGERS = ["still", "aim", "manual"] as const;
+const STATES = ["WALKING", "SCANNING", "AIMING"] as const;
+const DURATION_KEYS = [
+  "aimHoldMs", "selectMs", "frameAgeMs", "encodeMs", "uploadMs", "coreMs", "visionMs",
+  "visionDecodeMs", "visionDetectMs", "visionEmbedMs", "visionDecideMs", "visionTotalMs",
+] as const;
+const NUMBER_KEYS = ["aimDeg", "walkStd", "considered"] as const;
 
 export interface FrameTimingRecord {
   savedAt: string;
   page: string;
   sessionId: string;
   frameSeq: number;
-  /** still: 정지 감지 후 버스트, manual: 수동 전송(베스트 선정 없음) */
   trigger: (typeof TRIGGERS)[number];
   status: (typeof STATUSES)[number];
   httpStatus: number | null;
@@ -20,23 +27,52 @@ export interface FrameTimingRecord {
   outcome: string | null;
   artworkId: string | null;
   jpegBytes: number;
-  /** 버스트 첫 장 캡처 시작 → 베스트 프레임 선정 (장 사이 대기 포함) */
+  /** 보낼 때의 주시 판정 상태입니다. 센서가 없으면 생략합니다. */
+  state?: (typeof STATES)[number];
+  /** 보낼 때의 조준 창 순 이동 각도(deg)·걸음 흔들림(m/s²)입니다. */
+  aimDeg?: number;
+  walkStd?: number;
+  /** 이 창에서 점수를 매긴 프레임 수입니다. */
+  considered?: number;
+  /** 조준 시작 → 전송 시작. 첫 프레임이면 AIMING 진입 대기 시간이 들어 있습니다. */
+  aimHoldMs?: number;
+  /** 창 시작 → 베스트 프레임 확정 (still: 버스트 첫 장 → 선정, 장 사이 대기 포함) */
   selectMs?: number;
+  /** 선정된 프레임을 찍은 시각 → 전송 시작 */
+  frameAgeMs?: number;
   /** 베스트 프레임 → 전송용 JPEG 인코딩 */
   encodeMs?: number;
-  /** 웹 요청 시작 → Core 응답 본문 수신 (웹↔Core 전송 + Core↔Vision 왕복 포함) */
+  /** 웹 요청 시작 → Core 응답 본문 수신 (웹↔Core 전송 + Core 처리 포함) */
   uploadMs?: number;
+  /** Core 측정: 요청 수신 → 응답 직전 (검증·Vision 왕복·작품 상태 갱신 포함) */
+  coreMs?: number;
   /** Core 측정: Vision gRPC 요청 전송 시작 → 응답 도착 (전송·Vision 처리 포함) */
   visionMs?: number;
+  /** Vision 측정: 단계별 처리 시간 */
+  visionDecodeMs?: number;
+  visionDetectMs?: number;
+  visionEmbedMs?: number;
+  visionDecideMs?: number;
+  visionTotalMs?: number;
 }
 
 export interface FrameCapture {
   sessionId: string;
   trigger: FrameTimingRecord["trigger"];
   jpegBytes: number;
+  state?: FrameTimingRecord["state"];
+  aimDeg?: number;
+  walkStd?: number;
+  considered?: number;
+  aimHoldMs?: number;
   selectMs?: number;
+  frameAgeMs?: number;
   encodeMs?: number;
 }
+
+const STAGE_KEYS = {
+  decode: "visionDecodeMs", detect: "visionDetectMs", embed: "visionEmbedMs", decide: "visionDecideMs", total: "visionTotalMs",
+} as const;
 
 /** 전송 결과를 기록으로 바꿉니다. 보내지 않은 결과(skipped)는 null입니다. */
 export function frameTimingRecord(capture: FrameCapture, result: UploadResult, page: string,
@@ -53,12 +89,20 @@ export function frameTimingRecord(capture: FrameCapture, result: UploadResult, p
     outcome, artworkId: typeof artworkId === "string" && artworkId ? artworkId : null,
     jpegBytes: capture.jpegBytes,
   };
-  const durations = {
-    selectMs: capture.selectMs, encodeMs: capture.encodeMs,
+  if (capture.state !== undefined) record.state = capture.state;
+  const stages = "visionStages" in result ? result.visionStages : undefined;
+  const values: Partial<Record<(typeof DURATION_KEYS)[number] | (typeof NUMBER_KEYS)[number], number | undefined>> = {
+    aimDeg: capture.aimDeg, walkStd: capture.walkStd, considered: capture.considered,
+    aimHoldMs: capture.aimHoldMs, selectMs: capture.selectMs, frameAgeMs: capture.frameAgeMs, encodeMs: capture.encodeMs,
     uploadMs: "uploadMs" in result ? result.uploadMs : undefined,
+    coreMs: "coreMs" in result ? result.coreMs : undefined,
     visionMs: "visionMs" in result ? result.visionMs : undefined,
   };
-  for (const key of DURATION_KEYS) if (durations[key] !== undefined) record[key] = durations[key];
+  for (const stage of VISION_STAGES) values[STAGE_KEYS[stage]] = stages?.[stage];
+  for (const key of [...NUMBER_KEYS, ...DURATION_KEYS]) {
+    const value = values[key];
+    if (value !== undefined && Number.isFinite(value)) record[key] = value;
+  }
   return record;
 }
 
@@ -76,12 +120,13 @@ function validRecord(value: unknown): value is FrameTimingRecord {
   return text(record.sessionId) && count(record.frameSeq) && count(record.jpegBytes)
     && TRIGGERS.includes(record.trigger as FrameTimingRecord["trigger"])
     && STATUSES.includes(record.status as FrameTimingRecord["status"])
+    && (record.state === undefined || STATES.includes(record.state as (typeof STATES)[number]))
     && (record.httpStatus === null || count(record.httpStatus))
     && (record.outcome === null || text(record.outcome, 64))
     && (record.artworkId === null || text(record.artworkId))
     && typeof record.savedAt === "string" && Number.isFinite(Date.parse(record.savedAt))
     && typeof record.page === "string" && record.page.length <= 256
-    && DURATION_KEYS.every((key) => duration(record[key]));
+    && [...NUMBER_KEYS, ...DURATION_KEYS].every((key) => duration(record[key]));
 }
 
 export function loadFrameTimings(storage: Storage): FrameTimingRecord[] {
@@ -107,12 +152,22 @@ export function clearFrameTimings(storage: Storage): void {
   }
 }
 
+/** 촬영 → artwork_id 수신까지(폰 시계). 셋 중 하나라도 없으면 undefined입니다. */
+export function endToEndMs(record: FrameTimingRecord): number | undefined {
+  if (record.frameAgeMs === undefined || record.encodeMs === undefined || record.uploadMs === undefined) return undefined;
+  return record.frameAgeMs + record.encodeMs + record.uploadMs;
+}
+
 export function frameTimingCsv(records: FrameTimingRecord[]): string {
   const header = ["saved_at", "page", "session_id", "frame_seq", "trigger", "status", "http_status", "outcome",
-    "artwork_id", "jpeg_bytes", "select_ms", "encode_ms", "upload_ms", "core_vision_ms"];
-  const round = (value: number | undefined) => (value === undefined ? undefined : Math.round(value * 10) / 10);
+    "artwork_id", "jpeg_bytes", "state", "aim_deg", "walk_std", "considered", "aim_hold_ms", "select_ms", "frame_age_ms",
+    "encode_ms", "upload_ms", "core_ms", "core_vision_ms", "vision_decode_ms", "vision_detect_ms", "vision_embed_ms",
+    "vision_decide_ms", "vision_total_ms", "e2e_ms"];
+  const round = (value: number | undefined, digits = 1) => (value === undefined ? undefined
+    : Math.round(value * 10 ** digits) / 10 ** digits);
   const rows = records.map((record) => [record.savedAt, record.page, record.sessionId, record.frameSeq,
     record.trigger, record.status, record.httpStatus, record.outcome, record.artworkId, record.jpegBytes,
-    ...DURATION_KEYS.map((key) => round(record[key]))]);
+    record.state, round(record.aimDeg, 2), round(record.walkStd, 3), record.considered,
+    ...DURATION_KEYS.map((key) => round(record[key])), round(endToEndMs(record))]);
   return "﻿" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

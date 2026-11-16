@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FrameUploader, readVisionTiming } from "../src/capture/frame-uploader.ts";
+import { FrameUploader, readServerTimings, readVisionTiming, serverTimings } from "../src/capture/frame-uploader.ts";
 
 const jpeg = () => new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: "image/jpeg" });
 
@@ -187,13 +187,16 @@ test("a non-JSON success body still counts as sent", async () => {
 
 test("sent and rejected results carry upload time and Core's Vision round trip", async () => {
   const { uploader, calls } = harness(() => new Response("{}", {
-    status: 200, headers: { "Server-Timing": 'vision;dur=187.4;desc="Core-Vision gRPC round trip"' },
+    status: 200, headers: { "Server-Timing": 'core;dur=190.0;desc="Core handling", vision;dur=187.4;desc="Core-Vision gRPC round trip", '
+      + "v_decode;dur=2.0, v_detect;dur=38.0, v_embed;dur=25.3, v_decide;dur=0.2, v_total;dur=66.0" },
   }));
   uploader.setSession("s1");
   const pending = uploader.submit("s1", jpeg());
   calls[0].gate.resolve();
   const result = await pending;
   assert.equal(result.visionMs, 187.4);
+  assert.equal(result.coreMs, 190);
+  assert.deepEqual(result.visionStages, { decode: 2, detect: 38, embed: 25.3, decide: 0.2, total: 66 });
   assert.ok(result.uploadMs >= 0);
 
   const timeout = harness(() => new Response("{}", { status: 504, headers: { "Server-Timing": "vision;dur=2001.0" } }));
@@ -209,4 +212,12 @@ test("readVisionTiming ignores other metrics and malformed durations", () => {
   assert.equal(readVisionTiming("vision;dur=abc"), undefined);
   assert.equal(readVisionTiming("vision;dur=-1"), undefined);
   assert.equal(readVisionTiming("visionx;dur=3"), undefined);
+});
+
+test("readServerTimings keeps every well-formed metric once; serverTimings maps the known ones", () => {
+  const header = 'core;dur=75.2;desc="Core handling", vision;dur=70.0, vision;dur=1, v_detect;dur=38, v_total;dur=x, db;desc=no-dur';
+  assert.deepEqual([...readServerTimings(header)], [["core", 75.2], ["vision", 70], ["v_detect", 38]]);
+  assert.deepEqual(serverTimings(header), { coreMs: 75.2, visionMs: 70, visionStages: { detect: 38 } });
+  assert.deepEqual(serverTimings(null), {});
+  assert.deepEqual(serverTimings("vision;dur=5"), { visionMs: 5 });
 });

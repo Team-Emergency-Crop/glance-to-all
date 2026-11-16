@@ -1,15 +1,24 @@
 // 프레임 전송 시간 패널(개발용)입니다. 최근 프레임 값을 보여 주고 기록을 저장·CSV로 내보냅니다.
 import {
-  clearFrameTimings, frameTimingCsv, frameTimingKey, frameTimingRecord, loadFrameTimings,
+  clearFrameTimings, endToEndMs, frameTimingCsv, frameTimingKey, frameTimingRecord, loadFrameTimings,
 } from "./frame-timing-history.ts";
 import type { FrameCapture, FrameTimingRecord } from "./frame-timing-history.ts";
 import type { UploadResult } from "./frame-uploader.ts";
 
+// 경로 순서대로 보여 줍니다: 폰(선정·인코딩) → 폰↔Core → Core → Core↔Vision → Vision 단계.
 const labels = {
-  selectMs: "버스트 시작 → 베스트 프레임 선정",
+  aimHoldMs: "조준 시작 → 전송 시작",
+  selectMs: "창 시작 → 베스트 프레임 선정",
+  frameAgeMs: "프레임 촬영 → 전송 시작",
   encodeMs: "베스트 프레임 → JPEG 인코딩",
   uploadMs: "웹 전송 시작 → Core 응답 수신",
+  coreMs: "Core 요청 수신 → 응답 직전",
   visionMs: "Core → Vision → Core (gRPC 왕복)",
+  visionDecodeMs: "Vision · JPEG 디코드",
+  visionDetectMs: "Vision · S2 검출",
+  visionEmbedMs: "Vision · S3 크롭 + S5 검색",
+  visionDecideMs: "Vision · S6 판정",
+  visionTotalMs: "Vision · 전체",
 } as const;
 
 export function setupFrameTimingPanel(anchor: HTMLElement): (capture: FrameCapture, result: UploadResult) => void {
@@ -17,6 +26,7 @@ export function setupFrameTimingPanel(anchor: HTMLElement): (capture: FrameCaptu
   section.setAttribute("aria-labelledby", "frame-timing-heading");
   section.innerHTML = `<h2 id="frame-timing-heading">최근 프레임 인식 시간 · 개발용</h2>
     <p role="status">아직 전송한 프레임이 없습니다.</p>
+    <p role="status" data-frame-e2e></p>
     <dl class="device-details"></dl>
     <div class="actions">
       <button type="button" data-frame-export disabled>프레임 기록 CSV 다운로드</button>
@@ -24,10 +34,11 @@ export function setupFrameTimingPanel(anchor: HTMLElement): (capture: FrameCaptu
     </div>
     <p role="status" data-frame-history></p>
     <p class="note">보낸 프레임마다 이 브라우저에 자동 저장합니다. CSV의 시간 단위는 ms이며 미측정 값은 빈칸입니다.
-    베스트 프레임 선정은 장 사이 대기(200ms × 2)를 포함하고, 수동 전송은 선정 단계가 없습니다.</p>
-    <p class="note">Core → Vision 왕복은 Core가 gRPC 요청을 보내기 시작한 때부터 응답이 도착할 때까지이며 전송·Vision 처리를 포함합니다.
-    웹 전송은 이 왕복과 휴대폰↔Core 전송을 함께 포함합니다. 두 값은 각각의 시계로 측정합니다.</p>`;
+    주시 캡처(aim)는 창 안에서 가장 선명한 1장을 고르고, 수동 전송은 선정 단계가 없습니다.</p>
+    <p class="note">Core·Vision 값은 각자의 시계로 잰 값입니다. "웹 전송 − Core" = 폰↔Core 네트워크,
+    "Core − gRPC 왕복" = Core 내부 처리, "gRPC 왕복 − Vision 전체" = Core↔Vision 전송입니다.</p>`;
   const status = section.querySelector("p")!;
+  const e2e = section.querySelector<HTMLElement>("[data-frame-e2e]")!;
   const details = section.querySelector("dl")!;
   const historyStatus = section.querySelector<HTMLElement>("[data-frame-history]")!;
   const exportButton = section.querySelector<HTMLButtonElement>("[data-frame-export]")!;
@@ -83,12 +94,18 @@ export function setupFrameTimingPanel(anchor: HTMLElement): (capture: FrameCaptu
     cells.set(key, value);
   }
   anchor.before(section);
+  const triggerLabels = { still: "정지 캡처", aim: "주시 캡처", manual: "수동 전송" } as const;
   return (capture, result) => {
     const record = frameTimingRecord(capture, result, window.location.pathname);
     if (!record) return;
     const outcome = record.outcome ?? (record.httpStatus ? `HTTP ${record.httpStatus}` : record.status);
-    status.textContent = `프레임 #${record.frameSeq} · ${capture.trigger === "still" ? "정지 캡처" : "수동 전송"} · ${outcome}`
-      + (record.artworkId ? ` · ${record.artworkId}` : "");
+    status.textContent = `프레임 #${record.frameSeq} · ${triggerLabels[capture.trigger]} · ${outcome}`
+      + (record.artworkId ? ` · ${record.artworkId}` : "")
+      + (record.state ? ` · ${record.state}` : "")
+      + (record.aimDeg !== undefined ? ` · 조준 ${record.aimDeg.toFixed(1)}°` : "")
+      + (record.walkStd !== undefined ? ` · 걸음 ${record.walkStd.toFixed(2)} m/s²` : "");
+    const total = endToEndMs(record);
+    e2e.textContent = total === undefined ? "" : `촬영 → artwork_id 수신 ${(total / 1000).toFixed(3)}초`;
     for (const [key, cell] of cells) {
       const value = record[key];
       cell.textContent = value === undefined ? "—" : `${(value / 1000).toFixed(3)}초`;
