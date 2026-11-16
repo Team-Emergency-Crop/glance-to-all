@@ -14,11 +14,15 @@ from pydantic import BaseModel, ValidationError
 
 from glance_core.api.events import (
     MAX_SPEECH_BYTES,
+    CandidateCancelEvent,
+    CandidateEndEvent,
+    CandidateStartEvent,
     ErrorPayload,
     PingEvent,
     PlaybackEndEvent,
     SpeechEndEvent,
     SpeechMisfireEvent,
+    SessionCreatedEvent,
     SpeechStartEvent,
     TurnCancelPayload,
     TurnStartPayload,
@@ -60,6 +64,10 @@ def describe_failure(error: BaseException) -> str:
 
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
+UNSUPPORTED_EVENT_MESSAGE = (
+    "현재 ping, speech_start, speech_end, speech_misfire, playback_end만 구현되어 있습니다. "
+    "candidate_start, candidate_end, candidate_cancel은 정의만 있고 아직 처리하지 않습니다."
+)
 
 
 @asynccontextmanager
@@ -274,7 +282,7 @@ async def session_socket(websocket: WebSocket):
     )
 
     try:
-        await send_json({"type": "session.created", "session_id": session.session_id, "mode": "scaffold"})
+        await send_json(SessionCreatedEvent(session_id=session.session_id).to_wire())
         while True:
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
@@ -303,7 +311,17 @@ async def session_socket(websocket: WebSocket):
                     {
                         "type": "error",
                         "code": "UNSUPPORTED_EVENT",
-                        "message": "현재 ping, speech_start, speech_end, speech_misfire, playback_end만 구현되어 있습니다.",
+                        "message": UNSUPPORTED_EVENT_MESSAGE,
+                    }
+                )
+                continue
+            if isinstance(event, (CandidateStartEvent, CandidateEndEvent, CandidateCancelEvent)):
+                # 이벤트는 정의됐지만 처리는 후속 단계에서 구현한다. 기존 거절 응답과 같다.
+                await send_json(
+                    {
+                        "type": "error",
+                        "code": "UNSUPPORTED_EVENT",
+                        "message": UNSUPPORTED_EVENT_MESSAGE,
                     }
                 )
                 continue
