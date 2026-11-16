@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 MAX_CANDIDATE_BYTES = 16000 * 2 * 15
 
 # 후보 발화 메서드의 거절·오류 코드.
-CANDIDATE_BUSY = "CANDIDATE_BUSY"  # 이미 후보가 있는데 start가 왔다.
 CANDIDATE_MISMATCH = "CANDIDATE_MISMATCH"  # 후보가 없거나 client_utterance_id가 다르다.
 CANDIDATE_TOO_LONG = "CANDIDATE_TOO_LONG"  # 누적 byte가 상한을 넘었다.
 CANDIDATE_INVALIDATED = "CANDIDATE_INVALIDATED"  # 보류한 턴이 취소됐거나 작품이 바뀌었다.
@@ -53,6 +52,8 @@ class Candidate:
 class CandidateResult:
     ok: bool
     code: str | None = None  # ok가 False일 때의 오류 코드
+    replaced: bool = False  # start가 이전 후보를 버리고 교체했는지
+    replaced_id: str | None = None  # 교체되어 버려진 이전 후보의 client_utterance_id
 
 
 _CANDIDATE_OK = CandidateResult(True)
@@ -185,12 +186,17 @@ class Session:
         return False
 
     def start_candidate(self, client_utterance_id: str, held_turn_id: str | None = None) -> CandidateResult:
-        """후보를 시작한다. 이미 후보가 있으면 거절하고 기존 후보를 그대로 둔다."""
+        """후보를 시작한다. 이미 유효한 후보가 있으면 버리고 새 후보로 교체한다(최신 후보만 유효).
+
+        교체되면 결과의 replaced=True, replaced_id에 이전 후보 id를 담는다.
+        이전 id로 오는 add/end/cancel은 CANDIDATE_MISMATCH를 받는다.
+        """
         self.invalidate_stale_candidate()
-        if self.candidate is not None:
-            return CandidateResult(False, CANDIDATE_BUSY)
+        previous = self.candidate
         self.candidate = Candidate(client_utterance_id, held_turn_id, self.artwork.context_version)
-        return _CANDIDATE_OK
+        if previous is None:
+            return _CANDIDATE_OK
+        return CandidateResult(True, replaced=True, replaced_id=previous.client_utterance_id)
 
     def add_candidate_bytes(self, client_utterance_id: str, size: int) -> CandidateResult:
         """후보에 오디오 byte를 누적한다. 상한을 넘으면 후보를 오류 상태로 표시한다."""
