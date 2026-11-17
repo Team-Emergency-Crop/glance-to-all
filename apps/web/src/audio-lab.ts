@@ -23,6 +23,7 @@ const startButton = element<HTMLButtonElement>("mic-start");
 const stopButton = element<HTMLButtonElement>("mic-stop");
 const endWait = element<HTMLSelectElement>("vad-end-wait");
 const minSpeech = element<HTMLSelectElement>("vad-min-speech");
+const threshold = element<HTMLSelectElement>("vad-threshold");
 const reviewEnabled = element<HTMLInputElement>("speech-review-enabled");
 const reviewAccept = element<HTMLButtonElement>("speech-review-accept");
 const reviewReject = element<HTMLButtonElement>("speech-review-reject");
@@ -149,6 +150,7 @@ function renderStartControls() {
   stopButton.disabled = visiting || !["starting", "running"].includes(microphoneState);
   endWait.disabled = visiting || !["idle", "error"].includes(microphoneState);
   minSpeech.disabled = endWait.disabled;
+  threshold.disabled = endWait.disabled;
 }
 
 const core = new CoreAudioSocket(receiver, {
@@ -265,6 +267,7 @@ const vad = new VadSession({
   onState(state, message) {
     endWait.disabled = !["idle", "error"].includes(state) || !!visit?.active;
     minSpeech.disabled = endWait.disabled;
+    threshold.disabled = endWait.disabled;
     element("vad-status").textContent = vadLabels[state];
     element("vad-message").textContent = message;
     visit?.observeVadState(state, message);
@@ -363,8 +366,9 @@ async function start() {
   if (disposed || currentGeneration !== generation) return;
   const input = microphone.getInput();
   if (input) {
-    log(`VAD 설정 · 최소 발화 ${minSpeech.value}ms · 말끝 대기 ${endWait.value}ms`);
-    await vad.start(input, Number(endWait.value), Number(minSpeech.value));
+    const [positive, negative] = threshold.value.split("/").map(Number);
+    log(`VAD 설정 · 최소 발화 ${minSpeech.value}ms · 말끝 대기 ${endWait.value}ms · 임계값 ${threshold.value}`);
+    await vad.start(input, Number(endWait.value), Number(minSpeech.value), { positive, negative });
   }
 }
 

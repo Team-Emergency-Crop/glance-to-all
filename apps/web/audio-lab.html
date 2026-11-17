@@ -150,6 +150,12 @@
           <option value="700">700ms</option>
         </select>
         <p class="note">마이크 단독 실험에만 적용합니다. 관람 시작과 녹음 파일 분석은 기존 1,400ms 설정을 사용합니다. 값을 바꾸려면 마이크를 종료한 뒤 다시 시작하세요.</p>
+        <label class="playback-file-label" for="vad-threshold">실시간 마이크 음성 임계값 (시작/종료) · 시작 전에 선택</label>
+        <select id="vad-threshold">
+          <option value="0.3/0.25">0.3 / 0.25 · 기존 기준</option>
+          <option value="0.5/0.35">0.5 / 0.35 · 라이브러리 기본값</option>
+        </select>
+        <p class="note">높이면 기침·주변 소리로 인한 보류가 줄 수 있지만 작은 목소리와 짧은 요청을 놓칠 수 있습니다. 마이크 단독 실험에만 적용하며 관람 시작·통합 화면·파일 분석은 기존 0.3/0.25를 사용합니다.</p>
         <div class="status">
           <span>입력 상태</span>
           <strong id="mic-status" role="status">미연결</strong>
