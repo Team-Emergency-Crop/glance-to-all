@@ -15,7 +15,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from .config import RagConfigurationError, RagSettings
+from .config import RagConfigurationError, RagSettings, SearchScope
 from .lexical import BM25_CONTRACT_KEY, BM25_CORPUS_KEY, KiwiTextProcessor, bm25_index_matches, get_bm25_contract
 from .llm import request_data
 from .schemas import Decision, Evidence, ExhibitionRoom, RagAdapterError, RagRequest, RetrievalScope
@@ -183,11 +183,12 @@ class _QdrantStore:
         return {"must": [{"key": "metadata.record_ids", "match": {"any": list(scope.record_ids)}}]}
 
     @staticmethod
-    def _filter(scope: RetrievalScope) -> dict:
+    def _filter(scope: RetrievalScope) -> dict | None:
         """
-        같은 rooms 배열 원소의 전시관·전시실이 모두 일치해야 검색합니다.
-        - 전시실 기준으로 문서 검색을 하게 됩니다.
+        room은 동일 배열 원소의 전시관·전시실을 제한하고, corpus는 필터를 생략합니다.
         """
+        if scope.search_scope == SearchScope.CORPUS:
+            return None
         if scope.room is None:
             raise RagAdapterError("검색할 전시실이 확정되지 않았습니다")
         return {"must": [{"nested": {"key": "metadata.rooms", "filter": {"must": [
@@ -314,10 +315,14 @@ class QdrantDenseStore(_QdrantStore):
                 "dimensions": contract["dimensions"], "distance": "Cosine"}
 
     async def search(self, vector: Sequence[float], scope: RetrievalScope, limit: int) -> Sequence[Evidence]:
-        response = await self._request("/points/query", {
-            "query": list(vector), "filter": self._filter(scope), "limit": limit,
+        body = {
+            "query": list(vector), "limit": limit,
             "with_payload": True, "with_vector": False,
-        })
+        }
+        filtering = self._filter(scope)
+        if filtering is not None:
+            body["filter"] = filtering
+        response = await self._request("/points/query", body)
         try:
             points = response["result"]["points"]
             if not isinstance(points, list):
@@ -456,13 +461,16 @@ class QdrantBM25Store(_QdrantStore):
             return []
 
         with observe_stage(self.observer, "bm25_search"):
-            response = await self._request("/points/query", {
+            body = {
                 "query": {"text": {"query": lexical_query,
                     "scoring": {"bm25": {"k": self.settings.bm25_k1, "b": self.settings.bm25_b}}}},
                 "using": self.settings.bm25_field,
-                "filter": filtering, "limit": limit,
+                "limit": limit,
                 "with_payload": True, "with_vector": False,
-            })
+            }
+            if filtering is not None:
+                body["filter"] = filtering
+            response = await self._request("/points/query", body)
             try:
                 points = response["result"]["points"]
                 if not isinstance(points, list):

@@ -17,6 +17,8 @@ from glance_core.orchestration.rag_port import (
     InsufficientEvidence, RagEvent, SourcesFound, TextDelta,
 )
 
+from .config import SearchScope
+
 
 class RagAdapterError(RuntimeError):
     """
@@ -25,7 +27,9 @@ class RagAdapterError(RuntimeError):
 
 
 class RetrievalStatus(str, Enum):
-    """생성기에 전달할 실제 검색 상태. 질문의 의도 분류와 구분합니다."""
+    """
+    Generator에 전달할 실제 검색 상태. 질문의 의도 분류와 구분합니다.
+    """
 
     NOT_REQUESTED = "not_requested"  # 대화/history만 사용하도록 검색을 생략함
     FOUND = "found"                  # 검색 근거가 있으며 출처를 전달할 수 있음
@@ -67,6 +71,7 @@ class RagRequest:
         """
         if not isinstance(context, common_pb2.TurnContext):
             raise TypeError("context는 common_pb2.TurnContext여야 합니다")
+        
         if not isinstance(question, str):
             raise TypeError("question은 문자열이어야 합니다")
 
@@ -118,7 +123,9 @@ class Decision:
 
 @dataclass(frozen=True)
 class ExhibitionRoom:
-    """전시실 이름이 다른 전시관과 겹쳐도 구분할 수 있는 위치입니다."""
+    """
+    전시실 이름이 다른 전시관과 겹쳐도 구분할 수 있는 위치입니다.
+    """
 
     gallery: str
     room: str
@@ -131,6 +138,7 @@ class ExhibitionRoom:
     def parse_many(cls, value: object) -> tuple[ExhibitionRoom, ...]:
         if not isinstance(value, (list, tuple)):
             raise RagAdapterError("metadata.rooms는 배열이어야 합니다")
+        
         try:
             return tuple(cls(item["gallery"], item["room"]) for item in value)
         except (KeyError, TypeError, ValueError) as error:
@@ -140,14 +148,14 @@ class ExhibitionRoom:
 @dataclass(frozen=True)
 class RetrievalScope:
     """
-    현재 작품의 KB 연결과 검색할 전시실입니다.
+    현재 작품의 KB 연결과 명시적인 검색 범위입니다.
     record_ids는 현재 작품의 연결을 유지하며, 같은 방의 다른 작품 ID로 확장하지 않습니다.
-    실제 Qdrant 검색에는 room을 확정한 범위를 전달합니다.
+    room 검색은 전시실을 확정해야 합니다. corpus 검색도 현재 작품 연결은 보존합니다.
     """
-
     artwork_id: str
     record_ids: tuple[str, ...]
     room: ExhibitionRoom | None = None
+    search_scope: SearchScope = SearchScope.ROOM
 
     def __post_init__(self) -> None:
         """
@@ -162,13 +170,25 @@ class RetrievalScope:
 
         if len(set(self.record_ids)) != len(self.record_ids):
             raise ValueError("record_ids가 중복되었습니다")
+        
         if self.room is not None and not isinstance(self.room, ExhibitionRoom):
             raise ValueError("room은 ExhibitionRoom이어야 합니다")
+        
+        try:
+            object.__setattr__(self, "search_scope", SearchScope(self.search_scope))
+        except (ValueError, TypeError) as error:
+            raise ValueError("search_scope는 room 또는 corpus여야 합니다") from error
 
     def accepts(self, evidence: Evidence) -> bool:
-        """전시실이 확정되면 위치를, 카탈로그 연결만 있으면 작품 ID를 검증합니다."""
+        """
+        전체 KB는 위치 제한 없이, 전시실 모드는 위치 또는 초기 작품 연결을 검증합니다.
+        """
+        if self.search_scope == SearchScope.CORPUS:
+            return True
+        
         if self.room is not None:
             return self.room in evidence.rooms
+        
         return bool(set(self.record_ids).intersection(evidence.record_ids))
 
 
@@ -199,6 +219,7 @@ class Evidence:
         object.__setattr__(self, "record_ids", tuple(self.record_ids))
         if not isinstance(self.rooms, (tuple, list)) or any(not isinstance(room, ExhibitionRoom) for room in self.rooms):
             raise RagAdapterError("근거의 rooms는 ExhibitionRoom 배열이어야 합니다")
+        
         object.__setattr__(self, "rooms", tuple(self.rooms))
         for name in ("chunk_id", "parent_doc_id", "text", "title", "source"):
             value = getattr(self, name)
@@ -207,10 +228,13 @@ class Evidence:
 
         if self.doc_type not in ("exhibit", "background"):
             raise RagAdapterError("근거의 doc_type이 올바르지 않습니다")
+        
         if self.source_url is not None and not isinstance(self.source_url, str):
             raise RagAdapterError("source_url은 문자열 또는 None이어야 합니다")
+        
         if not self.record_ids or any(not isinstance(x, str) or not x.strip() for x in self.record_ids):
             raise RagAdapterError("근거에 record_ids가 없습니다")
+        
         if self.score is not None and (isinstance(self.score, bool) or not isinstance(self.score, (int, float)) or not math.isfinite(self.score)):
             raise RagAdapterError("근거 점수는 유한한 숫자여야 합니다")
 

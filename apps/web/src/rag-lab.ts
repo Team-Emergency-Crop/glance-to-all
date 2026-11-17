@@ -1,9 +1,9 @@
 import "./style.css";
 import "./rag-lab.css";
 import {
-  LAB_API, RETRIEVAL_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
-  requestJson, runRetrievalMode, streamRun,
-  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type RetrievalMode,
+  LAB_API, RETRIEVAL_LABELS, SEARCH_SCOPE_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
+  requestJson, runRetrievalMode, runSearchScope, streamRun,
+  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type RetrievalMode, type SearchScope,
 } from "./rag-lab/client";
 import { RunClock, formatStageTiming } from "./rag-lab/timing";
 
@@ -16,6 +16,7 @@ const element = <T extends HTMLElement>(id: string) => document.getElementById(i
 const artworkInput = element<HTMLSelectElement>("artwork");
 const presetInput = element<HTMLSelectElement>("preset");
 const modeInput = element<HTMLSelectElement>("retrieval-mode");
+const scopeInput = element<HTMLSelectElement>("search-scope");
 const questionInput = element<HTMLTextAreaElement>("question");
 const introButton = element<HTMLButtonElement>("generate-intro");
 const sendButton = element<HTMLButtonElement>("send-question");
@@ -37,6 +38,8 @@ let selectedTab = "process";
 let renderScheduled = false;
 let disposed = false;
 let lastEvicted = 0;
+let scopeInitialized = false;
+let scopeTouched = false;
 
 function text(value: unknown, fallback = "—"): string { return typeof value === "string" ? value : fallback; }
 function object(value: unknown): Record<string, unknown> {
@@ -56,6 +59,14 @@ function notice(message: string, error = false): void {
 }
 function currentExhibit(): Exhibit | undefined { return exhibits.find(item => item.id === artworkInput.value); }
 function selectedMode(): RetrievalMode { return modeInput.value as RetrievalMode; }
+function selectedScope(): SearchScope { return scopeInput.value as SearchScope; }
+function runConfigurationLabel(run: LabRun): string {
+  if (isPrecomputedIntro(run)) return "사전 해설 · 검색 미실행";
+  const scope = runSearchScope(run);
+  const label = scope ? `설정 범위: ${SEARCH_SCOPE_LABELS[scope]}` : "검색 범위 미기록";
+  const skipped = latest(run, "retrieval")?.data.status === "not_requested" ? " · 검색 생략" : "";
+  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${skipped}`;
+}
 function renderModeStatus(): void {
   const ready = modeReadiness(status, selectedMode()), label = RETRIEVAL_LABELS[selectedMode()];
   const pill = element("connection-badge");
@@ -64,7 +75,7 @@ function renderModeStatus(): void {
   if (status) {
     const s = status.settings;
     const embedding = selectedMode() === "bm25" ? "임베딩 API 사용 안 함" : `임베딩 ${text(s.embedding_model)}`;
-    element("model-summary").textContent = `생성 ${text(s.llm_model)} · ${embedding} · ${text(s.collection)}${!status.configured.decision ? " · Jev 키 미설정: 기준 방식 사용 가능" : ""}`;
+    element("model-summary").textContent = `생성 ${text(s.llm_model)} · ${embedding} · ${text(s.collection)} · 검색 범위: ${SEARCH_SCOPE_LABELS[selectedScope()]}${!status.configured.decision ? " · Jev 키 미설정: 기준 방식 사용 가능" : ""}`;
     for (const option of modeInput.options) {
       const state = modeReadiness(status, option.value as RetrievalMode);
       option.title = state.error ?? "설정과 검색 색인이 준비됐습니다.";
@@ -80,6 +91,7 @@ function updateControls(): void {
   cancelButton.disabled = active === null;
   presetInput.disabled = active !== null;
   modeInput.disabled = active !== null || closingRuns > 0;
+  scopeInput.disabled = !status || preparing || active !== null || closingRuns > 0;
   newSessionButton.disabled = !currentExhibit() || preparing;
   element("question-length").textContent = `${questionInput.value.length.toLocaleString()} / 2,000`;
   element<HTMLButtonElement>("download-selected").disabled = !log.find(selectedRunId);
@@ -124,7 +136,7 @@ function renderConversation(): void {
     const select = node("button", "", "turn-select");
     select.type = "button";
     select.setAttribute("aria-pressed", String(run.run_id === selectedRunId));
-    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${isPrecomputedIntro(run) ? "사전 해설" : RETRIEVAL_LABELS[runRetrievalMode(run)]}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
+    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${runConfigurationLabel(run)}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
     select.onclick = () => { selectedRunId = run.run_id; scheduleRender(); };
     heading.append(select, badge(statusLabel(run), run.status));
     item.append(heading, node("p", run.answer || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
@@ -217,7 +229,7 @@ function renderEvidence(target: HTMLElement, run: LabRun): void {
     addEmpty(target, retrieval ? "이 실행에는 검색 근거가 없습니다. 검색 생략·검색 불가·빈 결과는 실행 과정 탭에서 구분할 수 있습니다." : "검색 결과가 아직 없습니다.");
     return;
   }
-  target.append(node("p", `${RETRIEVAL_LABELS[mode]} · 검색 후보 ${candidates.length}개 · 생성에 전달한 근거 ${candidates.filter(row => row.selected).length}개`, "note"));
+  target.append(node("p", `${runConfigurationLabel(run)} · 검색 후보 ${candidates.length}개 · 생성에 전달한 근거 ${candidates.filter(row => row.selected).length}개`, "note"));
   const columns = mode === "hybrid" ? ["dense", "bm25", "rrf"] as const : [mode];
   const labels = { dense: "Dense 순위 / 코사인 점수", bm25: "BM25 순위 / 원점수", rrf: "결합 순위 / RRF 점수" };
   const rankText = (value: CandidateRank | undefined) => value ? `#${value.rank} / ${value.score === undefined ? "미측정" : value.score.toFixed(4)}` : "—";
@@ -282,7 +294,7 @@ function renderInspector(): void {
   const state = element("run-state");
   state.textContent = run ? statusLabel(run) : "실행 전";
   state.dataset.state = run?.status ?? "";
-  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${isPrecomputedIntro(run) ? "사전 해설" : RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
+  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${runConfigurationLabel(run)} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
   renderTiming();
   if (!run) { addEmpty(target, "실행 결과가 여기에 표시됩니다."); return; }
   if (selectedTab === "process") renderProcess(target, run);
@@ -365,6 +377,11 @@ async function refreshStatus(): Promise<void> {
   try {
     status = await requestJson<LabStatus>("/status");
     if (disposed) return;
+    const defaultScope = status.settings.search_scope;
+    if (!scopeInitialized && !scopeTouched && (defaultScope === "room" || defaultScope === "corpus")) {
+      scopeInput.value = defaultScope;
+      scopeInitialized = true;
+    }
     renderModeStatus();
     const readiness = modeReadiness(status, selectedMode());
     if (readiness.error) notice(readiness.error, true);
@@ -447,7 +464,8 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const current: ActiveRun = { id: crypto.randomUUID(), sessionId: session.session_id, controller: new AbortController(), settled, finish };
   active = current;
   const retrieval_mode = selectedMode();
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode });
+  const search_scope = selectedScope();
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -456,7 +474,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   scheduleRender();
   updateControls();
   try {
-    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode }, event => {
+    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);
       const recorded = log.find(current.id);
@@ -519,6 +537,11 @@ modeInput.onchange = () => {
   renderModeStatus(); updateControls();
   const readiness = modeReadiness(status, selectedMode());
   notice(readiness.error ?? `${RETRIEVAL_LABELS[selectedMode()]} 검색으로 다음 실행을 진행합니다. 대화 이력은 유지됩니다.`, !readiness.ready);
+};
+scopeInput.onchange = () => {
+  scopeTouched = true;
+  renderModeStatus(); updateControls();
+  notice(`${SEARCH_SCOPE_LABELS[selectedScope()]} 범위로 다음 검색을 진행합니다. 대화 이력은 유지됩니다.`);
 };
 artworkInput.onchange = () => void replaceSession();
 newSessionButton.onclick = () => void replaceSession();

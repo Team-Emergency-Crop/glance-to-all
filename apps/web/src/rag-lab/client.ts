@@ -8,6 +8,8 @@ export const MAX_LOG_BYTES = 5 * 1024 * 1024;
 export type LabEvent = { run_id: string; seq: number; type: string; elapsed_ms?: number; data: Record<string, unknown> };
 export type RunStatus = "running" | "completed" | "error" | "cancelled";
 export type RetrievalMode = "dense" | "bm25" | "hybrid";
+export type SearchScope = "room" | "corpus";
+export const SEARCH_SCOPE_LABELS: Record<SearchScope, string> = { room: "현재 전시관·전시실", corpus: "전체 KB" };
 export type ModeReadiness = { ready: boolean; error: string | null };
 export type LabStatus = ModeReadiness & {
   settings: Record<string, unknown>;
@@ -34,6 +36,7 @@ export type LabRun = {
   kind: "intro" | "question";
   preset: "baseline" | "conditional";
   retrieval_mode?: RetrievalMode;
+  search_scope?: SearchScope;
   question: string;
   started_at: string;
   status: RunStatus;
@@ -152,7 +155,7 @@ export async function readLabEvents(
 }
 
 export async function streamRun(
-  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string; retrieval_mode?: RetrievalMode },
+  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string; retrieval_mode?: RetrievalMode; search_scope?: SearchScope },
   onEvent: (event: LabEvent) => void, signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${LAB_API}/sessions/${encodeURIComponent(sessionId)}/runs`, {
@@ -162,7 +165,7 @@ export async function streamRun(
   await readLabEvents(response, input.run_id, onEvent, signal);
 }
 
-export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode">): LabRun {
+export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope">): LabRun {
   return { ...input, schema_version: "gta-rag-lab-run-v1", started_at: new Date().toISOString(),
     status: "running", answer: "", events: [], truncated: false, stream_complete: false };
 }
@@ -172,6 +175,17 @@ export function runRetrievalMode(run: LabRun): RetrievalMode {
   const recorded = isObject(settings) ? settings.retrieval_mode : undefined;
   const mode = recorded ?? run.retrieval_mode;
   return mode === "bm25" || mode === "hybrid" ? mode : "dense";
+}
+
+/** 서버가 기록한 범위를 우선하며 과거 기록은 현재 화면 설정으로 추정하지 않습니다. */
+export function runSearchScope(run: LabRun): SearchScope | undefined {
+  const settings = run.events.find(event => event.type === "run_started")?.data.settings;
+  const recorded = isObject(settings) ? settings.search_scope : undefined;
+  if (recorded === "room" || recorded === "corpus") return recorded;
+  const scope = [...run.events].reverse().find(event => event.type === "retrieval")?.data.scope;
+  const actual = isObject(scope) ? scope.search_scope : undefined;
+  if (actual === "room" || actual === "corpus") return actual;
+  return run.search_scope === "room" || run.search_scope === "corpus" ? run.search_scope : undefined;
 }
 
 /** intro 요청도 미적중이면 실시간 RAG를 쓰므로 실제 적중 이벤트로만 구분합니다. */

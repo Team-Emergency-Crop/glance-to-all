@@ -65,8 +65,8 @@ def _validated_results(
     """
     어댑터 결과를 검증하고 같은 청크의 중복 순위를 한 건으로 정리합니다.
 
-    필터 누출을 사후에 숨겨 버리면 검색기별 비교가 왜곡되므로 계약 오류로
-    처리합니다. 전시실 검색에서는 같은 전시관·전시실에 연결된 근거만 허용합니다.
+    필터 누출은 계약 오류로 처리합니다. 전시실 모드에서는 위치를 제한하고,
+    전체 KB 모드에서도 근거 형식·중복·후보 수 검증은 유지합니다.
     """
     if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
         raise RagAdapterError("검색 어댑터는 Evidence 배열을 반환해야 합니다")
@@ -241,9 +241,12 @@ class ConfigurableRetriever:
             raise ValueError("검색 질의가 비어 있습니다")
         if not isinstance(scope, RetrievalScope):
             raise TypeError("scope는 RetrievalScope여야 합니다")
+        if scope.search_scope != self.settings.search_scope:
+            scope = replace(scope, search_scope=self.settings.search_scope)
         
         query = query.strip()
         mode = self.settings.retrieval_mode
+
         if mode is RetrievalMode.DENSE:
             candidates = await self._dense(query, scope)
         elif mode is RetrievalMode.BM25:
@@ -253,12 +256,15 @@ class ConfigurableRetriever:
 
         observe(self.observer, "retrieval_candidates", mode=mode.value,
                 candidates=evidence_data(candidates))
+        
         if self.settings.rerank_enabled and candidates:
             assert self.reranker is not None
+
             shortlist = tuple(candidates[:self.settings.rerank_candidates])
             reranked = await asyncio.wait_for(
                 self.reranker.rerank(query, shortlist), timeout=self.settings.timeout_seconds,
             )
+            
             candidates = self._validate_reranking(shortlist, reranked, scope)
             
         return tuple(candidates[:self.settings.final_k])

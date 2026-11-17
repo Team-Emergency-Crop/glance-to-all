@@ -11,12 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from glance.v1 import common_pb2
 
 from .auto_commentary import PrecomputedIntro, PrecomputedIntroStore, load_precomputed_intros
-from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode
+from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode, SearchScope
 from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever, RoomScopeResolver
 from .llm import close_stream
 from .schemas import Decision, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalStatus, SourcesFound, TextDelta
@@ -144,6 +144,8 @@ class RetrievalWorkflow:
 
         if scope.artwork_id != request.artwork_id:
             raise RagAdapterError("작품 resolver가 다른 작품의 범위를 반환했습니다")
+        if scope.search_scope != self.settings.search_scope:
+            scope = replace(scope, search_scope=self.settings.search_scope)
 
         query = request.question
         rewritten = None
@@ -161,15 +163,16 @@ class RetrievalWorkflow:
 
         with observe_stage(self.observer, "retrieval"):
             async with asyncio.timeout(self.settings.timeout_seconds):
-                if self.room_resolver is not None:
+                if scope.search_scope == SearchScope.ROOM and self.room_resolver is not None:
                     resolved = await self.room_resolver.resolve(scope)
                     if (not isinstance(resolved, type(scope)) or resolved.room is None
-                            or resolved.artwork_id != scope.artwork_id or resolved.record_ids != scope.record_ids):
+                            or resolved.artwork_id != scope.artwork_id or resolved.record_ids != scope.record_ids
+                            or resolved.search_scope != scope.search_scope):
                         raise RagAdapterError("전시실 조회가 현재 작품의 연결을 변경했거나 위치를 확정하지 못했습니다")
                     scope = resolved
                 evidence = tuple(await self.retriever.retrieve(query, scope))
             result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence, scope=scope)
-            # 사용자 정의 Retriever도 동일한 전시실 또는 명시된 작품 범위를 지켜야 합니다.
+            # 사용자 정의 Retriever에도 설정한 검색 범위의 검증을 동일하게 적용합니다.
             if any(not scope.accepts(item) for item in result.evidence):
                 raise RagAdapterError("검색 범위 밖의 근거가 반환되었습니다")
         observe(self.observer, "retrieval", status=result.status.value, reason=result.reason,
@@ -177,7 +180,9 @@ class RetrievalWorkflow:
         return result
 
     async def retrieve(self, request: RagRequest) -> RetrievalResult:
-        """판단·재작성·검색만 수행합니다. 답변 생성기와 사전 해설은 사용하지 않습니다."""
+        """
+        판단·재작성·검색만 수행합니다. 답변 생성기와 사전 해설은 사용하지 않습니다.
+        """
         needs_retrieval, rewrite = await self._decisions(request)
         if needs_retrieval:
             return await self._retrieve(request, rewrite)
@@ -189,7 +194,9 @@ class RetrievalWorkflow:
 
 
 class RagService(RetrievalWorkflow):
-    """공통 검색 workflow에 사전 해설과 답변 생성을 연결합니다."""
+    """
+    공통 검색 workflow에 사전 해설과 답변 생성을 연결합니다.
+    """
 
     def __init__(
         self, settings: RagSettings, *, resolver: ArtworkResolver, retriever: Retriever,
@@ -259,7 +266,9 @@ class RagService(RetrievalWorkflow):
             await asyncio.gather(producer, return_exceptions=True)
 
     def _precomputed_intro(self, request: RagRequest) -> PrecomputedIntro | None:
-        """실제 작품 매핑과 언어가 일치할 때만 저장 문안을 사용합니다."""
+        """
+        실제 작품 매핑과 언어가 일치할 때만 저장 문안을 사용합니다.
+        """
         reason = "unconfirmed_artwork"
         if request.artwork_id and request.artwork_id.upper() != "UNKNOWN":
             scope = self.resolver.resolve(request.artwork_id)
@@ -267,6 +276,7 @@ class RagService(RetrievalWorkflow):
             if scope is not None:
                 if scope.artwork_id != request.artwork_id:
                     raise RagAdapterError("작품 resolver가 다른 작품의 범위를 반환했습니다")
+                
                 store = self.intro_store if self.intro_store is not None else load_precomputed_intros()
                 intro = store.get(request.artwork_id, request.language)
                 reason = "not_prepared_for_artwork_or_language"
@@ -276,9 +286,12 @@ class RagService(RetrievalWorkflow):
                                 language=request.language, intro_version=intro.intro_version,
                                 kb_version=intro.kb_version, origin="precomputed")
                         return intro
+                    
                     reason = "record_mapping_changed"
+
         observe(self.observer, "auto_commentary", status="miss", artwork_id=request.artwork_id,
                 language=request.language, reason=reason, fallback="live_rag")
+        
         return None
 
     async def stream_answer(
@@ -294,9 +307,11 @@ class RagService(RetrievalWorkflow):
         """
         if type(is_auto_commentary) is not bool:
             raise TypeError("is_auto_commentary는 boolean이어야 합니다")
+        
         request = RagRequest.from_core(context, question)
         if not request.question:
             return
+        
         if not request.session_id or not request.turn_id:
             raise ValueError("Core의 session_id와 turn_id가 필요합니다")
 
@@ -313,6 +328,7 @@ class RagService(RetrievalWorkflow):
         # 검색 생략·근거 없음·검색 불가에서는 새로운 출처를 주장하지 않습니다.
         if retrieval.status == RetrievalStatus.FOUND:
             yield SourcesFound([item.source_label() for item in retrieval.evidence])
+            
         stream = self._generate(request, retrieval)
 
         try:

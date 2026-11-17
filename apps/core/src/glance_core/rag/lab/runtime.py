@@ -16,7 +16,7 @@ from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
 from ..adapters import QdrantBM25Store, QdrantDenseStore
-from ..config import RagConfigurationError, RagSettings, RetrievalMode
+from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor
 from ..prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
 from ..retriever import StaticArtworkResolver
@@ -217,6 +217,7 @@ class LabRuntime:
                 "decision_model": s.decision_model, "collection": s.qdrant_collection,
                 "retrieval_policy": s.retrieval_policy.value, "rewrite_mode": s.rewrite_mode.value,
                 "retrieval_mode": s.retrieval_mode.value, "rerank_enabled": False,
+                "search_scope": s.search_scope.value,
                 "dense_candidates": s.dense_candidates, "bm25_candidates": s.bm25_candidates,
                 "final_k": self._final_k(s, s.retrieval_mode), "rrf_k": s.rrf_k,
                 "bm25_field": s.bm25_field, "bm25_k1": s.bm25_k1, "bm25_b": s.bm25_b,
@@ -290,7 +291,7 @@ class LabRuntime:
             raise LabError(503, "연결 자료를 읽지 못했습니다. Qdrant 연결과 collection을 확인하세요.") from error
 
     def start_run(self, sid: str, *, run_id: str, kind: str, question: str, preset: str,
-                  retrieval_mode: str = "dense") -> LabRun:
+                  retrieval_mode: str = "dense", search_scope: str | None = None) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
             raise LabError(503, "실험실이 종료 중입니다.")
@@ -304,6 +305,10 @@ class LabRuntime:
             mode = RetrievalMode(retrieval_mode)
         except ValueError as error:
             raise LabError(422, "검색 방식은 dense, bm25, hybrid 중 하나여야 합니다.") from error
+        try:
+            scope = SearchScope(search_scope) if search_scope is not None else None
+        except (ValueError, TypeError) as error:
+            raise LabError(422, "검색 범위는 room, corpus 중 하나여야 합니다.") from error
         # 사전 해설 미적중 시 실시간 검색에 사용할 질문에는 작품 제목을 넣습니다.
         question = (INTRO_QUESTION_TEMPLATE.format(title=BY_ID[session.artwork_id]["title"])
                     if kind == "intro" else question.strip())
@@ -317,6 +322,7 @@ class LabRuntime:
             raise LabError(503, "조건부 실행에는 Jev API 키 설정이 필요합니다.")
         settings = replace(s, retrieval_policy="conditional" if conditional else "always",
                            rewrite_mode="conditional" if conditional else "off", retrieval_mode=mode,
+                           search_scope=s.search_scope if scope is None else scope,
                            rerank_enabled=False, final_k=self._final_k(s, mode))
         run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size))
         session.active = run
