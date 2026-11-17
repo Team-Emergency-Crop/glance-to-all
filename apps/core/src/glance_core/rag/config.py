@@ -62,7 +62,7 @@ class RagSettings:
 
     retrieval_policy: RetrievalPolicy = RetrievalPolicy.CONDITIONAL
     rewrite_mode: RewriteMode = RewriteMode.CONDITIONAL
-    retrieval_mode: RetrievalMode = RetrievalMode.DENSE
+    retrieval_mode: RetrievalMode = RetrievalMode.HYBRID
     rerank_enabled: bool = False
     dense_candidates: int = 20
     bm25_candidates: int = 20
