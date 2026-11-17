@@ -8,7 +8,245 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
+
+
+CHUNK_SCHEMA = "gta-retrieval-cases-v2"
+QUESTION_TYPES = ("T1", "T2", "T3", "T4", "T5", "T6")
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _hash(value: object) -> bool:
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def _room(value: object) -> bool:
+    return (isinstance(value, dict) and set(value) == {"gallery", "room"}
+            and all(_text(value[key]) for key in ("gallery", "room")))
+
+
+def minimum_required_chunks(groups: list[dict]) -> int:
+    """Return the smallest distinct chunk union satisfying all AND/OR groups."""
+    frontier = {frozenset()}
+    for group in groups:
+        unions = {chosen.union(path) for chosen in frontier for path in group["alternatives"]}
+        # A strict superset cannot lead to a smaller solution in later groups.
+        frontier = {chosen for chosen in unions if not any(other < chosen for other in unions)}
+    return min(map(len, frontier))
+
+
+def load_cases(path: str | Path) -> dict:
+    """Load the submitted legacy dataset or the new chunk-retrieval contract."""
+    data = read_json(path)
+    if not isinstance(data, dict):
+        raise ValueError("Evaluation dataset must be an object")
+    if data.get("schema_version") == "gta-evaluation-cases-v1":
+        return _load_legacy_cases(path)
+    if data.get("schema_version") != CHUNK_SCHEMA:
+        raise ValueError("Unsupported evaluation dataset")
+    _validate_chunk_dataset(data)
+    data["sha256"] = digest(Path(path).read_bytes())
+    return data
+
+
+def _validate_chunk_dataset(data: dict) -> None:
+    if (data.get("annotation_unit") != "chunk"
+            or not _text(data.get("scenario_version"))
+            or not _hash(data.get("corpus_sha256"))
+            or type(data.get("corpus_count")) is not int or data["corpus_count"] < 1):
+        raise ValueError("Invalid chunk dataset metadata")
+    if data.get("ranking_unit", "chunk_id_first_occurrence") != "chunk_id_first_occurrence":
+        raise ValueError("Chunk datasets require chunk ranking")
+    if data.get("evaluation_cutoff", "ranked_candidates_before_final_k") != "ranked_candidates_before_final_k":
+        raise ValueError("Chunk evaluation must precede final-K selection")
+    policy = data.get("input_policy")
+    if policy is not None:
+        required = {"answer_generation": False, "intro_generation": False,
+                    "retrieval_policy": "always", "search_scope": "gallery_and_room",
+                    "history": "fixed_per_case_T5_only"}
+        if not isinstance(policy, dict) or any(
+                type(policy.get(key)) is not type(value) or policy[key] != value
+                for key, value in required.items()):
+            raise ValueError("Incompatible retrieval input policy")
+    source = data.get("source_documents")
+    if source is not None and (not isinstance(source, dict) or not _text(source.get("path"))
+                               or not _hash(source.get("sha256"))
+                               or type(source.get("count")) is not int or source["count"] < 1):
+        raise ValueError("Invalid source document metadata")
+    refs = data.get("references")
+    if not isinstance(refs, dict) or len(refs) != data["corpus_count"]:
+        raise ValueError("References must describe the complete frozen corpus")
+    for key, ref in refs.items():
+        if (not _text(key) or not isinstance(ref, dict) or ref.get("chunk_id") != key
+                or not _text(ref.get("parent_doc_id")) or not _text(ref.get("title"))
+                or ref.get("doc_type") not in ("exhibit", "background")
+                or not _hash(ref.get("text_sha256")) or not _hash(ref.get("parent_text_sha256"))):
+            raise ValueError("Invalid chunk reference")
+        records, rooms = ref.get("record_ids"), ref.get("rooms")
+        if (not isinstance(records, list) or not records or any(not _text(r) for r in records)
+                or len(set(records)) != len(records)
+                or not isinstance(rooms, list) or not rooms or any(not _room(r) for r in rooms)
+                or len({(r["gallery"], r["room"]) for r in rooms}) != len(rooms)):
+            raise ValueError("Invalid reference artwork IDs or rooms")
+    cases = data.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("Empty chunk dataset")
+    seen, artworks, scenarios = set(), {}, {}
+    for case in cases:
+        if not isinstance(case, dict):
+            raise ValueError("Case must be an object")
+        for key in ("id", "scenario_id", "artwork_id", "title", "question"):
+            if not _text(case.get(key)):
+                raise ValueError(f"Invalid case field: {key}")
+        if case["id"] in seen:
+            raise ValueError("Duplicate case ID")
+        seen.add(case["id"])
+        if not _room(case.get("room")) or case.get("type") not in QUESTION_TYPES:
+            raise ValueError("Invalid question type or room")
+        context = (case["scenario_id"], case["title"], case["room"])
+        if case["artwork_id"] in artworks and artworks[case["artwork_id"]] != context:
+            raise ValueError("Artwork context changes across cases")
+        if case["scenario_id"] in scenarios and scenarios[case["scenario_id"]] != case["artwork_id"]:
+            raise ValueError("Scenario maps to multiple artworks")
+        artworks[case["artwork_id"]], scenarios[case["scenario_id"]] = context, case["artwork_id"]
+        _validate_chunk_case(case, refs)
+    if "composition" in data:
+        _validate_composition(data["composition"], cases)
+
+
+def _validate_chunk_case(case: dict, refs: dict) -> None:
+    if (case.get("annotation_unit", "chunk") != "chunk"
+            or case.get("setup", []) != [] or case.get("precondition") is not None):
+        raise ValueError("Chunk cases must use fixed inputs without generated prerequisites")
+    history = case.get("history")
+    if not isinstance(history, list) or bool(history) != (case["type"] == "T5"):
+        raise ValueError("Only T5 requires nonempty fixed history")
+    for message in history:
+        if (not isinstance(message, dict) or set(message) != {"role", "content"}
+                or message["role"] not in ("user", "assistant") or not _text(message["content"])):
+            raise ValueError("Invalid fixed history message")
+    qrels = case.get("qrels")
+    if not isinstance(qrels, dict) or any(type(g) is not int or g not in (0, 1, 2) for g in qrels.values()):
+        raise ValueError("Chunk qrels must contain integer grades 0, 1 or 2")
+    scoped = {key for key, ref in refs.items() if case["room"] in ref["rooms"]}
+    if set(qrels) != scoped:
+        raise ValueError("Qrels must judge every chunk in the search room, and no others")
+    exhibit = [ref for ref in refs.values() if ref["doc_type"] == "exhibit"
+               and case["artwork_id"] in ref["record_ids"]]
+    if not exhibit or any(ref["rooms"] != [case["room"]] for ref in exhibit):
+        raise ValueError("Scenario artwork or room differs from reference metadata")
+    groups = case.get("gold_groups")
+    if not isinstance(groups, list):
+        raise ValueError("Gold groups must be a list")
+    direct = {key for key, grade in qrels.items() if grade == 2}
+    labeled = set()
+    for group in groups:
+        if (not isinstance(group, dict) or not _text(group.get("fact"))
+                or not isinstance(group.get("alternatives"), list) or not group["alternatives"]):
+            raise ValueError("Invalid required evidence group")
+        seen = set()
+        for alternative in group["alternatives"]:
+            if (not isinstance(alternative, list) or not alternative
+                    or any(not _text(key) or key not in refs for key in alternative)
+                    or len(set(alternative)) != len(alternative)):
+                raise ValueError("Invalid evidence alternative")
+            key = frozenset(alternative)
+            if key in seen:
+                raise ValueError("Duplicate evidence alternative")
+            seen.add(key)
+            labeled.update(alternative)
+    if direct != labeled:
+        raise ValueError("Direct qrels and required evidence groups disagree")
+    minimum = case.get("minimum_required_chunks")
+    if type(minimum) is not int or minimum != minimum_required_chunks(groups):
+        raise ValueError("Minimum required chunks disagrees with AND/OR evidence")
+    positive = case["type"] != "T6"
+    if positive:
+        if not direct or not groups or case.get("unanswerable_reason") is not None or case.get("alternative_scope") is not None:
+            raise ValueError("T1-T5 require answerable facts without unsupported requests")
+        if case["type"] == "T4" and minimum < 2:
+            raise ValueError("T4 must require at least two distinct chunks")
+    elif direct or groups or not _text(case.get("unanswerable_reason")) or not _text(case.get("alternative_scope")):
+        raise ValueError("T6 requires no direct evidence and an explicit absence rationale")
+    annotations = case.get("evidence_annotations")
+    if not isinstance(annotations, list):
+        raise ValueError("Evidence annotations must be a list")
+    annotated, seen = set(), set()
+    for annotation in annotations:
+        if (not isinstance(annotation, dict) or not _text(annotation.get("chunk_id"))
+                or annotation["chunk_id"] not in qrels or qrels[annotation["chunk_id"]] == 0
+                or not _text(annotation.get("quote")) or not _text(annotation.get("reason"))):
+            raise ValueError("Invalid positive evidence annotation")
+        key = (annotation["chunk_id"], annotation["quote"])
+        if key in seen:
+            raise ValueError("Duplicate positive evidence annotation")
+        seen.add(key)
+        annotated.add(annotation["chunk_id"])
+    if annotated != {key for key, grade in qrels.items() if grade > 0}:
+        raise ValueError("Every positive judgment requires an evidence annotation")
+    for key in ("retrieval_eligible", "all_evidence_eligible"):
+        if key in case and (type(case[key]) is not bool or case[key] != positive):
+            raise ValueError("Eligibility differs from the question type")
+        case[key] = positive
+    case["annotation_unit"] = "chunk"
+
+
+def _validate_composition(composition: object, cases: list[dict]) -> None:
+    if not isinstance(composition, dict):
+        raise ValueError("Invalid dataset composition")
+    artwork_counts = Counter(case["artwork_id"] for case in cases)
+    type_counts = Counter(case["type"] for case in cases)
+    cross_counts = Counter((case["artwork_id"], case["type"]) for case in cases)
+    counts = {"artworks": len(artwork_counts), "total": len(cases),
+              "primary_metric_cases": sum(c["type"] != "T6" for c in cases),
+              "t6_cases": type_counts["T6"]}
+    for key, actual in counts.items():
+        if type(composition.get(key)) is not int or composition[key] != actual:
+            raise ValueError("Declared composition disagrees with cases")
+    for key, counter in (("cases_per_artwork", artwork_counts), ("cases_per_type_per_artwork", cross_counts)):
+        value = composition.get(key)
+        if type(value) is not int or value < 1 or set(counter.values()) != {value}:
+            raise ValueError("Unequal per-artwork or per-type case counts")
+    by_type = composition.get("by_type")
+    if (not isinstance(by_type, dict) or set(by_type) != set(QUESTION_TYPES)
+            or any(type(by_type[t]) is not int or by_type[t] != type_counts[t] for t in QUESTION_TYPES)
+            or len(cross_counts) != len(artwork_counts) * len(QUESTION_TYPES)):
+        raise ValueError("Declared question types disagree with cases")
+
+
+def load_corpus(path: str | Path, dataset: dict) -> dict:
+    """Check the frozen local corpus; this function never accesses Qdrant or APIs."""
+    if dataset.get("schema_version") != CHUNK_SCHEMA:
+        return _load_legacy_corpus(path, dataset)
+    raw = Path(path).read_bytes()
+    if digest(raw) != dataset["corpus_sha256"]:
+        raise ValueError("Corpus hash differs from evaluation labels")
+    rows = [json.loads(line) for line in raw.decode().splitlines() if line.strip()]
+    corpus = {row["chunk_id"]: row for row in rows}
+    if len(rows) != len(corpus) or len(rows) != dataset["corpus_count"] or set(corpus) != set(dataset["references"]):
+        raise ValueError("Corpus count or reference IDs disagree")
+    for key, ref in dataset["references"].items():
+        row = corpus[key]
+        if (row["parent_doc_id"] != ref["parent_doc_id"] or digest(row["text"]) != ref["text_sha256"]
+                or row["title"] != ref["title"] or row["doc_type"] != ref["doc_type"]
+                or row["metadata"]["record_ids"] != ref["record_ids"] or row["metadata"]["rooms"] != ref["rooms"]
+                or row["provenance"]["text_hash"] != ref["parent_text_sha256"]):
+            raise ValueError("Chunk content or source metadata differs from references")
+    for case in dataset["cases"]:
+        for annotation in case["evidence_annotations"]:
+            if annotation["quote"] not in corpus[annotation["chunk_id"]]["text"]:
+                raise ValueError("Evidence quotation is absent from the annotated chunk")
+    source = dataset.get("source_documents")
+    if source is not None:
+        source_raw = Path(source["path"]).read_bytes()
+        if digest(source_raw) != source["sha256"] or len(source_raw.decode().splitlines()) != source["count"]:
+            raise ValueError("Source documents differ from the frozen dataset")
+    return corpus
 
 
 def digest(value: bytes | str) -> str:
@@ -44,7 +282,7 @@ def read_json(path: str | Path) -> dict:
                       parse_constant=invalid)
 
 
-def load_cases(path: str | Path) -> dict:
+def _load_legacy_cases(path: str | Path) -> dict:
     """
     시나리오의 필드·근거·관련도·선행 순서·전제 검사 규칙을 검증합니다.
     원본 평가 파일의 해시를 sha256에 추가해 반환하며, 실제 KB 대조는 load_corpus에 맡깁니다.
@@ -52,16 +290,9 @@ def load_cases(path: str | Path) -> dict:
     data = read_json(path)
 
     version = data.get("schema_version")
-    if version not in ("gta-evaluation-cases-v1", "gta-evaluation-cases-v2"):
+    if version != "gta-evaluation-cases-v1":
         raise ValueError("Unsupported evaluation dataset")
 
-    document_labels = version == "gta-evaluation-cases-v2"
-    if document_labels and (data.get("annotation_unit") != "parent_document"
-                            or data.get("references") != {}):
-        raise ValueError("V2 needs parent-document labels and no chunk references")
-    if document_labels:
-        _validate_document_references(data.get("document_references"))
-    
     cases, refs = data["cases"], data["references"]
     if not cases or len({c["id"] for c in cases}) != len(cases):
         raise ValueError("Empty or duplicate cases")
@@ -80,21 +311,10 @@ def load_cases(path: str | Path) -> dict:
             
         if type(case["retrieval_eligible"]) is not bool or type(case["all_evidence_eligible"]) is not bool:
             raise ValueError("Eligibility must be boolean")
-
-        if document_labels and not isinstance(case.get("qrels"), dict):
-            raise ValueError("Document qrels must be an object")
         
         for grade in case["qrels"].values():
             if type(grade) is not int or grade not in (1, 2):
                 raise ValueError("Relevance grade must be 1 or 2")
-
-        if document_labels:
-            _validate_document_case(case)
-            if not set(case["qrels"]).issubset(data["document_references"]):
-                raise ValueError("Document relevance label has no reference metadata")
-            # score_case also works independently of the dataset wrapper.
-            case["annotation_unit"] = "parent_document"
-            continue
             
         if case["retrieval_eligible"] != (2 in case["qrels"].values()):
             raise ValueError("Eligible case needs direct relevant documents")
@@ -138,82 +358,7 @@ def load_cases(path: str | Path) -> dict:
     return data
 
 
-def _validate_document_references(references: object) -> None:
-    """원문 문서 메타데이터를 검증합니다. 청크 본문과 부모 문서 해시는 별개입니다."""
-    if not isinstance(references, dict):
-        raise ValueError("V2 needs document_references")
-    for doc, ref in references.items():
-        if (not isinstance(doc, str) or not doc.strip() or not isinstance(ref, dict)
-                or not isinstance(ref.get("title"), str) or not ref["title"].strip()
-                or ref.get("doc_type") not in ("exhibit", "background")):
-            raise ValueError("Invalid document reference")
-        text_hash = ref.get("text_sha256")
-        if (not isinstance(text_hash, str) or len(text_hash) != 64
-                or any(char not in "0123456789abcdef" for char in text_hash)):
-            raise ValueError("Invalid parent document hash")
-        records = ref.get("record_ids")
-        if (not isinstance(records, list) or not records
-                or any(not isinstance(record, str) or not record.strip() for record in records)
-                or len(set(records)) != len(records)):
-            raise ValueError("Invalid document record IDs")
-        rooms = ref.get("rooms")
-        if (not isinstance(rooms, list) or not rooms
-                or any(not isinstance(room, dict)
-                       or any(not isinstance(room.get(key), str) or not room[key].strip()
-                              for key in ("gallery", "room")) for room in rooms)):
-            raise ValueError("Invalid document rooms")
-
-
-def _validate_document_case(case: dict) -> None:
-    """문서 단위 AND/OR 라벨을 검증하며 청크 근거를 임의로 만들지 않습니다."""
-    if case.get("annotation_unit", "parent_document") != "parent_document":
-        raise ValueError("V2 case has an incompatible annotation unit")
-    if case.get("gold_groups") != [] or case["all_evidence_eligible"]:
-        raise ValueError("Document labels cannot claim chunk-level evidence coverage")
-    if case.get("setup") != [] or case.get("precondition") is not None:
-        raise ValueError("V2 cases must be independent, without setup or preconditions")
-
-    answerability = case["answerability"]
-    if answerability not in ("완전", "명시적 미상", "부분", "근거 없음", "명확화", "재표현"):
-        raise ValueError("Unknown answerability")
-    eligible = answerability in ("완전", "명시적 미상")
-    if case["retrieval_eligible"] != eligible:
-        raise ValueError("Only complete and explicitly unknown answers enter V2 ranking averages")
-
-    qrels = case["qrels"]
-    if any(not isinstance(doc, str) or not doc.strip() for doc in qrels):
-        raise ValueError("Document IDs must be nonempty strings")
-    direct = {doc for doc, grade in qrels.items() if grade == 2}
-    if (eligible or answerability == "부분") and not direct:
-        raise ValueError("Answerable facts need direct supporting documents")
-    if answerability in ("근거 없음", "명확화", "재표현") and direct:
-        raise ValueError("Nonfactual or unsupported questions cannot have direct document labels")
-
-    groups = case.get("gold_document_groups")
-    if not isinstance(groups, list):
-        raise ValueError("V2 needs gold_document_groups")
-    labeled = set()
-    for group in groups:
-        if (not isinstance(group, dict) or not isinstance(group.get("fact"), str)
-                or not group["fact"].strip() or not isinstance(group.get("alternatives"), list)
-                or not group["alternatives"]):
-            raise ValueError("Invalid document evidence group")
-        seen = set()
-        for alternative in group["alternatives"]:
-            if (not isinstance(alternative, list) or not alternative
-                    or any(not isinstance(doc, str) or not doc.strip() for doc in alternative)
-                    or len(set(alternative)) != len(alternative)):
-                raise ValueError("Invalid document evidence alternative")
-            key = frozenset(alternative)
-            if key in seen:
-                raise ValueError("Duplicate document evidence alternative")
-            seen.add(key)
-            labeled.update(alternative)
-    if labeled != direct:
-        raise ValueError("Document groups and direct qrels disagree")
-
-
-def load_corpus(path: str | Path, dataset: dict) -> dict:
+def _load_legacy_corpus(path: str | Path, dataset: dict) -> dict:
     """
     기준 청크 파일의 해시·개수·본문·작품 및 전시실 정보를 평가 데이터와 대조합니다.
     검증된 청크를 chunk_id로 조회하는 딕셔너리를 반환합니다. Qdrant에는 접속하지 않습니다.
@@ -237,16 +382,6 @@ def load_corpus(path: str | Path, dataset: dict) -> dict:
     for row in rows:
         by_parent.setdefault(row["parent_doc_id"], []).append(row)
     parents = set(by_parent)
-    if dataset.get("schema_version") == "gta-evaluation-cases-v2":
-        for parent, ref in dataset["document_references"].items():
-            if parent not in by_parent:
-                raise ValueError("Document reference is absent from corpus")
-            for row in by_parent[parent]:
-                if (row["title"] != ref["title"] or row["doc_type"] != ref["doc_type"]
-                        or row["metadata"]["record_ids"] != ref["record_ids"]
-                        or row["metadata"]["rooms"] != ref["rooms"]
-                        or row["provenance"]["text_hash"] != ref["text_sha256"]):
-                    raise ValueError("Parent document metadata or source hash differs from corpus")
     for case in dataset["cases"]:
         if not set(case["qrels"]).issubset(parents):
             raise ValueError("Relevance label refers to an absent document")
@@ -257,14 +392,6 @@ def load_corpus(path: str | Path, dataset: dict) -> dict:
         if not exhibit or any(row["metadata"]["rooms"] != [case["room"]] for row in exhibit):
             raise ValueError("Scenario artwork or exhibition room differs from corpus")
 
-        if dataset.get("schema_version") == "gta-evaluation-cases-v2":
-            # A parent-document label does not establish which of its chunks is sufficient.
-            # Validate both direct and supplementary documents against the search scope.
-            for parent in case["qrels"]:
-                if any(case["room"] not in row["metadata"]["rooms"] for row in by_parent[parent]):
-                    raise ValueError("Labeled document is outside the search room")
-            continue
-        
         for group in case["gold_groups"]:
             for alternative in group["alternatives"]:
                 for key in alternative:

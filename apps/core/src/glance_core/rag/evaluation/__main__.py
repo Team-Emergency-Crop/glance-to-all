@@ -20,8 +20,9 @@ from ..config import RagSettings
 from .cases import load_cases, load_corpus
 from .metrics import score_records
 from .runner import EvaluationInputError, LiveBackend, run_suite, validate_execution_cases
+from .queries import load_query_replay
 
-DEFAULT_CASES = Path(__file__).resolve().parent / "data/scenario_cases.json"
+DEFAULT_CASES = Path(__file__).resolve().parent / "data/scenrio_cases_v2.json"
 DEFAULT_CHUNKS = Path("data/artifacts/knowledge-index/chunks.jsonl")
 
 
@@ -72,9 +73,14 @@ def parser():
             q.add_argument("--retrieval-policy", choices=("always", "conditional"), default="always")
             q.add_argument("--rewrite-mode", choices=("off", "always", "conditional"), default="off")
             q.add_argument("--case-id", action="append", help="Repeat to select cases; default is all cases in --cases")
+            q.add_argument("--question-type", choices=("T1", "T2", "T3", "T4", "T5", "T6"),
+                           action="append", help="Repeat to select question types; intersects --case-id")
+            q.add_argument("--queries-from", type=Path,
+                           help="Reuse retrieval queries from a saved run of the identical dataset; retrieval/always/off only")
             q.add_argument("--no-progress", action="store_true",
                            help="Disable progress on stderr (automatically hidden when stderr is not a terminal)")
             q.add_argument("--turn-timeout", type=float, default=120)
+            q.add_argument("--repeat-index", type=int, default=1, help="Positive repetition number recorded in the manifest")
             q.add_argument("--output", type=Path, required=True, help="New raw JSONL file")
             q.add_argument("--report", type=Path, help="New summary JSON file; can also score later")
 
@@ -93,9 +99,13 @@ async def execute(args, dataset, corpus):
     """
     if not math.isfinite(args.turn_timeout) or args.turn_timeout <= 0:
         raise ValueError("turn-timeout must be finite and positive")
+    if getattr(args, "repeat_index", 1) < 1:
+        raise EvaluationInputError("--repeat-index must be positive")
     
     if args.mode == "retrieval" and (args.retrieval_policy != "always" or args.rewrite_mode != "off"):
         raise ValueError("Retrieval-only comparisons require always/off")
+    if dataset.get("schema_version") == "gta-retrieval-cases-v2" and args.retrieval_policy != "always":
+        raise EvaluationInputError("Chunk evaluation requires --retrieval-policy always")
     
     requested = args.case_id
     by_id = {c["id"]: c for c in dataset["cases"]}
@@ -104,7 +114,17 @@ async def execute(args, dataset, corpus):
         raise ValueError("Unknown or repeated case ID")
     
     selected = [by_id[key] for key in requested] if requested else dataset["cases"]
+    question_types = getattr(args, "question_type", None)
+    if question_types:
+        selected = [case for case in selected if case.get("type") in question_types]
+    if not selected:
+        raise EvaluationInputError("No cases match the selection")
     validate_execution_cases(selected, args.mode)
+    query_replay = query_source = None
+    if getattr(args, "queries_from", None):
+        if args.mode != "retrieval" or args.retrieval_policy != "always" or args.rewrite_mode != "off":
+            raise EvaluationInputError("--queries-from requires --mode retrieval --retrieval-policy always --rewrite-mode off")
+        query_replay, query_source = load_query_replay(args.queries_from, dataset, selected)
     settings = replace(RagSettings.from_env(), retrieval_mode=args.retrieval_mode,
                        retrieval_policy=args.retrieval_policy, rewrite_mode=args.rewrite_mode)
     
@@ -135,8 +155,11 @@ async def execute(args, dataset, corpus):
         async with LiveBackend(settings, dataset, corpus, args.mode) as backend:
             bar.set_description("Evaluating")
             with args.output.open("x", encoding="utf-8") as output:
+                replay_options = ({"query_replay": query_replay, "query_source": query_source}
+                                  if query_replay is not None else {})
                 await run_suite(dataset, selected, backend, output, mode=args.mode, settings=settings,
-                                turn_timeout=args.turn_timeout, progress=progress)
+                                turn_timeout=args.turn_timeout, progress=progress,
+                                repeat_index=getattr(args, "repeat_index", 1), **replay_options)
             
     report = score_records(dataset, load_results(args.output))
     if args.report:
@@ -166,7 +189,9 @@ def main(argv=None):
         corpus = load_corpus(args.chunks, dataset)
         if args.command == "validate":
             print(json.dumps({"cases": len(dataset["cases"]), "chunks": len(corpus),
-                              "dataset_sha256": dataset["sha256"]}))
+                              "dataset_sha256": dataset["sha256"],
+                              "schema_version": dataset["schema_version"],
+                              "by_type": dict(Counter(c.get("type") for c in dataset["cases"]))}))
             return 0
         
         return asyncio.run(execute(args, dataset, corpus))

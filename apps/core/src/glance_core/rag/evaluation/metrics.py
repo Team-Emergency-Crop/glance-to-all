@@ -1,5 +1,6 @@
 """
-부모 문서의 검색 순위와 실제 반환 청크의 필수 근거 충족을 별도로 계산합니다.
+청크 단위 검색 순위와 필수 근거 충족을 계산합니다.
+제출한 최초 평가셋의 부모 문서 단위 재채점도 유지합니다.
 
 저장된 결과만으로 채점하며, 생성 답변의 의미적 정확성을 자동 판정하지 않습니다.
 """
@@ -39,22 +40,14 @@ def evidence_covered(case: dict, candidates: list[dict], references: dict) -> bo
         for group in case["gold_groups"])
 
 
-def documents_covered(case: dict, candidates: list[dict]) -> bool:
-    """문서의 도달 여부만 검사합니다. 반환 청크가 사실을 담았다는 판정은 아닙니다."""
-    actual = {c["parent_doc_id"] for c in candidates}
-    groups = case["gold_document_groups"]
-    return bool(groups) and all(
-        any(set(alternative).issubset(actual) for alternative in group["alternatives"])
-        for group in groups)
-
-
 def score_case(case: dict, result: dict, references: dict) -> dict:
     """
     정상 완료한 평가 대상의 검색 지표를 계산하고 제외 사례에는 사유를 남깁니다.
-    Recall·MRR은 관련도 2 문서, nDCG는 전체 관련도 등급을 사용합니다.
-    All-Evidence는 상위 10개 부모의 실제 청크로, 최종 생성 근거의 충족은 따로 계산합니다.
-    문서 라벨만 있는 v2는 청크 지표를 미측정으로 두고 문서 도달 지표를 별도로 계산합니다.
+    새 스키마는 청크 지표로 분기합니다. 아래의 부모 문서 순위 계산은 최초 스키마 전용입니다.
     """
+    if case.get("annotation_unit") == "chunk":
+        return _score_chunk_case(case, result, references)
+
     if result["status"] != "completed":
         return {"eligible": False, "exclusion": result["status"]}
     
@@ -77,20 +70,14 @@ def score_case(case: dict, result: dict, references: dict) -> dict:
     ideal = dcg(sorted(qrels.values(), reverse=True)[:10])
     top_docs = set(ranking[:10])
     top_chunks = [c for c in candidates if c["parent_doc_id"] in top_docs]
-    document_labels = case.get("annotation_unit") == "parent_document"
 
     metrics = {"eligible": True, "recall_at_5": recall, "mrr_at_10": rr,
             "ndcg_at_10": dcg([qrels.get(doc, 0) for doc in ranking[:10]]) / ideal,
             "all_evidence_hit_at_10": (int(evidence_covered(case, top_chunks, references))
-                                       if not document_labels and case["all_evidence_eligible"] else None),
-            "final_evidence_complete": (None if document_labels else
-                                        evidence_covered(case, result["final_evidence"], references)),
+                                       if case["all_evidence_eligible"] else None),
+            "final_evidence_complete": evidence_covered(case, result["final_evidence"], references),
             "relevant_documents": len(relevant), "retrieved_documents": len(ranking),
             "retrieval_status": result["retrieval_status"]}
-    if document_labels:
-        metrics.update(
-            all_documents_hit_at_10=int(documents_covered(case, top_chunks)),
-            final_documents_complete=documents_covered(case, result["final_evidence"]))
     return metrics
 
 
@@ -100,9 +87,6 @@ def aggregate(rows: list[dict]) -> dict:
     지연의 p50·p95는 정상 완료한 턴의 정렬된 측정값에서 ceil(N * p)번째 값을 사용합니다.
     """
     metrics = ("recall_at_5", "mrr_at_10", "ndcg_at_10", "all_evidence_hit_at_10")
-    if any("all_documents_hit_at_10" in r["metrics"]
-           or r.get("review_rubric", {}).get("annotation_unit") == "parent_document" for r in rows):
-        metrics += ("all_documents_hit_at_10", "final_documents_complete")
     result = {"cases": len(rows), "status_counts": dict(Counter(r["status"] for r in rows)),
               "retrieval_status_counts": dict(Counter(r.get("retrieval_status", "not_run") for r in rows)),
               "exclusions": dict(Counter(r["metrics"]["exclusion"] for r in rows if not r["metrics"]["eligible"]))}
@@ -124,6 +108,9 @@ def score_records(dataset: dict, records: list[dict]) -> dict:
     중복·예상 밖 결과는 거절하고, 누락 사례는 목록과 complete 상태에 반영합니다.
     complete는 모든 예상 결과 행이 있다는 뜻이며 실행 성공이나 답변 품질 합격이 아닙니다.
     """
+    if dataset.get("schema_version") == "gta-retrieval-cases-v2":
+        return _score_chunk_records(dataset, records)
+
     if not records or records[0].get("type") != "manifest":
         raise ValueError("Results must start with a manifest")
     
@@ -165,10 +152,6 @@ def score_records(dataset: dict, records: list[dict]) -> dict:
         row = {**result, "metrics": score_case(case, result, dataset["references"]),
                "review_rubric": {k: case.get(k) for k in
                    ("answerability", "expected_behavior", "evidence_notes", "gold_groups", "annotated_refs")}}
-        if case.get("annotation_unit") == "parent_document":
-            row["review_rubric"].update(annotation_unit="parent_document",
-                                        gold_document_groups=case["gold_document_groups"])
-        
         rows.append(row)
         groups[case["answerability"]].append(row)
         scenarios[case.get("scenario_id", "unspecified")].append(row)
@@ -183,3 +166,179 @@ def score_records(dataset: dict, records: list[dict]) -> dict:
             "cases": rows, "answer_quality": ("not_applicable; answer generation disabled"
                 if manifest.get("answer_generation") is False else
                 "unreviewed; retrieval metrics do not grade generated claims")}
+
+
+PRIMARY_METRICS = ("recall_at_5", "mrr_at_10", "ndcg_at_10", "all_evidence_hit_at_10")
+CHUNK_METRICS = (*PRIMARY_METRICS, "t6_ndcg_at_10")
+RUN_STATUSES = {"completed", "error", "timeout", "blocked", "precondition_unmet", "cancelled"}
+
+
+def chunk_ranking(candidates: list[dict]) -> list[dict]:
+    """Keep first occurrence of each chunk; distinct chunks of one parent keep their ranks."""
+    seen, ranking = set(), []
+    for candidate in candidates:
+        if candidate["chunk_id"] not in seen:
+            seen.add(candidate["chunk_id"])
+            ranking.append(candidate)
+    return ranking
+
+
+def _checked_chunks(case: dict, chunks: object, references: dict) -> list[dict]:
+    """Unjudged/out-of-scope or stale chunks invalidate scoring instead of becoming grade zero."""
+    if not isinstance(chunks, list):
+        raise ValueError("Missing evidence list")
+    for chunk in chunks:
+        if (not isinstance(chunk, dict)
+                or any(not isinstance(chunk.get(key), str) or not chunk[key]
+                       for key in ("chunk_id", "parent_doc_id", "text"))):
+            raise ValueError("Malformed result evidence")
+        key = chunk["chunk_id"]
+        ref = references.get(key)
+        if key not in case["qrels"] or not isinstance(ref, dict):
+            raise ValueError("Returned chunk is unjudged or outside the search scope")
+        if (ref["chunk_id"] != key or ref["parent_doc_id"] != chunk["parent_doc_id"]
+                or ref["text_sha256"] != digest(chunk["text"])):
+            raise ValueError("Returned chunk identity or text differs from the labeled corpus")
+    return chunk_ranking(chunks)
+
+
+def _dcg(grades: list[int]) -> float:
+    return sum((2 ** grade - 1) / math.log2(rank + 1)
+               for rank, grade in enumerate(grades, 1))
+
+
+def _missing_facts(case: dict, chunks: list[dict]) -> list[str]:
+    actual = {chunk["chunk_id"] for chunk in chunks}
+    return [group["fact"] for group in case["gold_groups"]
+            if not any(set(alternative).issubset(actual) for alternative in group["alternatives"])]
+
+
+def _score_chunk_case(case: dict, result: dict, references: dict) -> dict:
+    kind = case["type"]
+    if kind not in {"T1", "T2", "T3", "T4", "T5", "T6"}:
+        raise ValueError("Unknown chunk question type")
+    base = {name: None for name in CHUNK_METRICS}
+    base.update(eligible=False, annotation_unit="chunk", final_evidence_complete=None)
+    if result["status"] != "completed":
+        return {**base, "exclusion": result["status"]}
+    if result.get("retrieval_status") not in ("found", "empty"):
+        raise ValueError("Completed chunk evaluation must perform retrieval")
+    if (result.get("answer") is not None or result.get("answer_generation", False) is not False
+            or result.get("first_text_ms") is not None):
+        raise ValueError("Chunk evaluation must not generate answers")
+    candidates = _checked_chunks(case, result.get("candidates"), references)
+    final = _checked_chunks(case, result.get("final_evidence"), references)
+    if not {chunk["chunk_id"] for chunk in final}.issubset({chunk["chunk_id"] for chunk in candidates}):
+        raise ValueError("Final evidence contains a chunk absent from candidates")
+    if (result["retrieval_status"] == "found") != bool(candidates):
+        raise ValueError("Retrieval status disagrees with returned candidates")
+    qrels = case["qrels"]
+    relevant = {key for key, grade in qrels.items() if grade == 2}
+    ideal = _dcg(sorted(qrels.values(), reverse=True)[:10])
+    ndcg = _dcg([qrels[chunk["chunk_id"]] for chunk in candidates[:10]]) / ideal if ideal else None
+    base.update(relevant_chunks=len(relevant), retrieved_chunks=len(candidates),
+                retrieval_status=result["retrieval_status"],
+                evaluation_ranking=[chunk["chunk_id"] for chunk in candidates])
+    if kind == "T6":
+        if relevant or case["gold_groups"]:
+            raise ValueError("T6 cannot contain direct evidence or required fact groups")
+        return {**base, "exclusion": "T6_primary_not_applicable", "t6_ndcg_at_10": ndcg,
+                "t6_na_reason": "no_grade_1_background" if ideal == 0 else None}
+    if not relevant or not case["gold_groups"]:
+        raise ValueError("T1-T5 need direct evidence and required fact groups")
+    ranking = [chunk["chunk_id"] for chunk in candidates]
+    reciprocal = next((1 / rank for rank, key in enumerate(ranking[:10], 1) if key in relevant), 0.0)
+    missing_top10 = _missing_facts(case, candidates[:10])
+    missing_final = _missing_facts(case, final)
+    return {**base, "eligible": True,
+            "recall_at_5": len(relevant.intersection(ranking[:5])) / len(relevant),
+            "mrr_at_10": reciprocal, "ndcg_at_10": ndcg,
+            "all_evidence_hit_at_10": int(not missing_top10),
+            "final_evidence_complete": not missing_final,
+            "missing_facts_at_10": missing_top10, "missing_facts_final": missing_final}
+
+
+def _chunk_aggregate(rows: list[dict], planned: list[dict]) -> dict:
+    """Report denominators and execution failures separately from T6 metric inapplicability."""
+    planned_ids = [case["id"] for case in planned]
+    recorded = {row["case_id"] for row in rows}
+    completed = [row for row in rows if row["status"] == "completed"]
+    primary_planned = [case for case in planned if case["type"] != "T6"]
+    t6_planned = [case for case in planned if case["type"] == "T6"]
+    t6_background = [case for case in t6_planned if 1 in case["qrels"].values()]
+    summary = {"cases": len(rows), "planned_cases": len(planned), "recorded_cases": len(rows),
+               "completed_cases": len(completed), "failed_cases": len(rows) - len(completed),
+               "missing_cases": len(planned) - len(rows),
+               "missing_case_ids": [key for key in planned_ids if key not in recorded],
+               "primary_planned_cases": len(primary_planned), "t6_planned_cases": len(t6_planned),
+               "t6_ndcg_planned_cases": len(t6_background),
+               "t6_no_background_cases": len(t6_planned) - len(t6_background),
+               "status_counts": dict(Counter(row["status"] for row in rows)),
+               "retrieval_status_counts": dict(Counter(row.get("retrieval_status", "not_run") for row in rows)),
+               "exclusions": dict(Counter(row["status"] for row in rows if row["status"] != "completed"))}
+    for name in CHUNK_METRICS:
+        measured = [row for row in rows if row["metrics"].get(name) is not None]
+        values = [row["metrics"][name] for row in measured]
+        summary[name] = {"mean": sum(values) / len(values) if values else None, "n": len(values),
+                         "case_ids": [row["case_id"] for row in measured]}
+    for name in ("elapsed_ms", "first_text_ms"):
+        values = []
+        for row in completed:
+            value = row.get(name)
+            if value is not None:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                    raise ValueError("Invalid elapsed time")
+                values.append(value)
+        values.sort()
+        summary[name] = {"n": len(values), **{p: values[math.ceil(len(values) * q) - 1] if values else None
+                                             for p, q in (("p50", .5), ("p95", .95))}}
+    return summary
+
+
+def _score_chunk_records(dataset: dict, records: list[dict]) -> dict:
+    if not records or records[0].get("type") != "manifest":
+        raise ValueError("Results must start with a manifest")
+    manifest = records[0]
+    if manifest["dataset_sha256"] != dataset["sha256"] or manifest["corpus_sha256"] != dataset["corpus_sha256"]:
+        raise ValueError("Result and dataset versions differ")
+    if manifest.get("answer_generation") is not False:
+        raise ValueError("Chunk evaluation manifest must disable answer generation")
+    by_id = {case["id"]: case for case in dataset["cases"]}
+    expected = manifest["expected_case_ids"]
+    if (not isinstance(expected, list) or not expected
+            or any(not isinstance(key, str) or key not in by_id for key in expected)
+            or len(expected) != len(set(expected))):
+        raise ValueError("Invalid expected cases")
+    if not isinstance(manifest.get("run_id"), str) or not manifest["run_id"]:
+        raise ValueError("Missing run ID")
+    seen, rows = set(), []
+    grouped_rows, grouped_plans = defaultdict(list), defaultdict(list)
+    scenario_rows, scenario_plans = defaultdict(list), defaultdict(list)
+    for key in expected:
+        case = by_id[key]
+        grouped_plans[case["type"]].append(case)
+        scenario_plans[case.get("scenario_id", "unspecified")].append(case)
+    for result in records[1:]:
+        key = result["case_id"]
+        if (result.get("type") != "case" or result.get("run_id") != manifest["run_id"]
+                or key not in expected or key in seen):
+            raise ValueError("Duplicate, unexpected, or foreign result")
+        if result.get("status") not in RUN_STATUSES:
+            raise ValueError("Unknown result status")
+        case = {**by_id[key], "annotation_unit": "chunk"}
+        metrics = _score_chunk_case(case, result, dataset["references"])
+        row = {**result, "metrics": metrics,
+               "review_rubric": {name: case.get(name) for name in
+                    ("type", "annotation_unit", "gold_groups", "unanswerable_reason", "alternative_scope")}}
+        seen.add(key)
+        rows.append(row)
+        grouped_rows[case["type"]].append(row)
+        scenario_rows[case.get("scenario_id", "unspecified")].append(row)
+    missing = [key for key in expected if key not in seen]
+    return {"manifest": manifest, "complete": not missing, "missing_case_ids": missing,
+            "summary": _chunk_aggregate(rows, [by_id[key] for key in expected]),
+            "by_question_type": {kind: _chunk_aggregate(grouped_rows[kind], cases)
+                                 for kind, cases in grouped_plans.items()},
+            "by_scenario": {kind: _chunk_aggregate(scenario_rows[kind], cases)
+                            for kind, cases in scenario_plans.items()},
+            "cases": rows, "answer_quality": "not_applicable; answer generation disabled"}

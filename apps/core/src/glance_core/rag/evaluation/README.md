@@ -1,277 +1,527 @@
-# RAG 시나리오 일괄 평가
+# RAG Retrieval 평가
 
-질문과 정답 근거를 구조화한 데이터로 검색·질의 재작성을 평가하고, 저장된 결과를 재채점한다.
-현재 실행 모드는 모두 답변을 생성하지 않는다.
-기본값은 기존 65문항이며, `--cases`로 독립 질문 208개인 `scenario_cases_v2.json`을 선택할 수 있다.
-Core 환경을 사용하며 Web·Vision·lab 서버 기동은 필요하지 않다. 실제 실행에는 Qdrant와
-선택한 검색·재작성·판단 API 설정이 필요하다. 진행 표시에는 Core 환경의 tqdm을 사용한다.
+이 문서는 2026-11-17에 합의한 **312문항·청크 단위 Retrieval 평가 기준**이다.
+이전 평가 설계·데이터셋·결과는 새 평가의 기준으로 사용하지 않는다.
 
-## 구성
+평가 목적은 질문에 유용한 청크를 올바른 순서로 검색하고, 필요한 근거 조합을 확보하는 능력을 측정하는 것이다.
+답변 Generation과 관련된 실행·품질 평가는 모두 제외한다.
 
-- cases.py: 평가 데이터·KB 해시·근거 청크·작품/전시실 검증.
-- runner.py: 공통 검색기/RetrievalWorkflow 호출, 독립 질문 실행, 원시 기록.
-- metrics.py: 문서 순위 지표와 실제 청크의 AND/OR 근거 충족 계산.
-- __main__.py: validate / run / score CLI.
-- data/scenario_cases.json: 65개 질문, 선행 조건, 정답 근거, 답변 검토 기준.
-- data/scenario_cases_v2.json: 작품별 16개·총 208개 독립 질문과 문서 단위 관련도·AND/OR 근거 그룹.
-- ../tests/test_evaluation*.py: 외부 API 없는 계산·실행·CLI 검사. 아래 명령으로 수동 실행한다.
-- [실험 보고서](docs/rag-evaluation-report-2026-11-13.md): 여섯 조합의 지표·목표 달성 여부·검색 지연 비교.
+**현재 상태:** [scenrio_cases_v2.json](data/scenrio_cases_v2.json)에 312문항과 청크 라벨·근거 조합을 작성하고
+질문·근거 교차 검토 및 로컬 KB 대조를 수행했다. 청크 단위 채점, T5 고정 history,
+공통 검색어 재사용을 구현하고 외부 서비스 없는 검증을 완료했다.
+실제 검색 실험은 [실행 방법](#8-실행-방법)에 따라 별도로 수행한다. 답변 생성은 호출하지 않는다.
 
-정답 근거와 기대 답변은 모델에 전달하지 않는다. 일반 RAG와 lab은 평가 모듈을 import하지 않는다.
-검색 전용과 운영 생성기는 runtime.py의 build_retriever를 공유한다. 재작성 평가는
-운영 RagService와 같은 RetrievalWorkflow를 사용하되 답변 생성기를 조립하거나 호출하지 않는다.
+실행 결과: [2026-11-17 공통 검색어 기반 Dense·BM25·Hybrid 비교 보고서](docs/rag-evaluation-report-2026-11-17.md).
 
-## 검색 방식·검색 여부·질의 재작성 설정
+## 목차
 
-`run`의 아래 세 설정은 서로 다른 역할이다. 검색 방식과 재작성 여부를 함께 선택할 수 있지만,
-**현재 `retrieval` 모드는 `always/off`만 지원**한다. 재작성·조건부 검색은 `dialogue`에서 사용한다.
+1. [평가 범위와 공통 조건](#1-평가-범위와-공통-조건)
+2. [테스트셋과 질문 유형](#2-테스트셋과-질문-유형)
+3. [관련성 라벨과 정답 근거](#3-관련성-라벨과-정답-근거)
+4. [평가 지표](#4-평가-지표)
+5. [고정 문맥과 질의 재작성 비교](#5-고정-문맥과-질의-재작성-비교)
+6. [질문 작성과 의미적 검증](#6-질문-작성과-의미적-검증)
+7. [실험 기록과 결과 보고](#7-실험-기록과-결과-보고)
+8. [실행 방법](#8-실행-방법)
+9. [구현 구성과 로컬 검증](#9-구현-구성과-로컬-검증)
 
-| 옵션 | 선택값 | CLI 기본값 | 의미 |
-| --- | --- | --- | --- |
-| `--mode` | `retrieval`, `dialogue` | 필수 지정 | 원질문 검색 또는 판단·재작성을 포함한 검색 평가. 두 모드 모두 답변 생성 없음 |
-| `--retrieval-mode` | `dense`, `bm25`, `hybrid` | `dense` | 어떤 검색 방식을 사용하는가 |
-| `--retrieval-policy` | `always`, `conditional` | `always` | 항상 검색하거나 Jev 판단에 따라 검색을 생략할 것인가 |
-| `--rewrite-mode` | `off`, `always`, `conditional` | `off` | 원질문을 사용하거나, 검색할 때 항상/조건부로 질의를 재작성할 것인가 |
+## 1. 평가 범위와 공통 조건
 
-위 세 정책·방식은 CLI 값으로 덮어쓴다. 옵션을 생략해도 CLI 기본값을 사용하므로,
-`.env`에 `RAG_RETRIEVAL_MODE=hybrid`나 `RAG_REWRITE_MODE=conditional`만 적어서는 평가 설정이 바뀌지 않는다.
-평가에서는 옵션을 명시하고 결과 manifest의 `settings`로 적용값을 확인한다.
-환경변수 자체의 형식·폐기 설정 검증은 먼저 수행되므로 잘못된 설정을 CLI로 우회할 수는 없다.
+### 평가 대상
 
-| 실행 목적 | 옵션 조합 | 실행되는 모델 단계 |
+- Retrieval이 반환한 청크의 관련성과 순위.
+- 질문의 필수 사실을 뒷받침하는 근거 조합의 확보 여부.
+- 고정된 질문·작품 문맥·history를 사용한 질의 재작성의 검색 효과.
+- 직접 근거가 없는 질문에서 대안 설명에 유용한 배경 청크의 검색 순위.
+
+답변 작성, 답변의 정확성·환각·자연스러움, 대안 설명의 작성 품질, 초기 해설 생성,
+생성 답변으로 만든 대화 이력, STT·TTS·음성 서비스 지연은 평가하지 않는다.
+질의 재작성에 LLM을 사용하는 것은 답변 Generation 평가와 구분한다.
+
+### 검색 결과의 평가 지점
+
+검색·결합·재정렬이 끝난 **후보 순위에서 최종 5개로 자르기 전**을 평가한다.
+재정렬을 사용하지 않는 실험에서는 검색·결합 직후의 순위를 사용한다.
+
+- 순위 단위는 `chunk_id`다. 같은 ID가 중복 반환되면 최초 등장만 남긴다.
+- 같은 부모 문서의 서로 다른 청크는 별개의 검색 결과로 유지한다.
+- @5는 상위 5청크, @10은 상위 10청크를 뜻한다.
+- 결과가 K개보다 적으면 실제 반환한 목록만 평가한다. 누락된 순위에 근거를 보충하지 않는다.
+- 최종 5개 목록도 진단용으로 기록하되 주 지표의 평가 목록과 구분한다.
+- All-Evidence Hit@10 성공이 최종 5개 입력의 근거 충족을 보장하지는 않는다.
+
+### 공통 검색 조건
+
+| 항목 | 기준 |
+| --- | --- |
+| 전시품 | 고정된 13개 전시품 |
+| KB | 현재 기준 자료인 전처리 문서 327개·청크 460개를 해시와 함께 고정 |
+| 검색 범위 | 선택된 전시품의 전시관·전시실 |
+| 비교 검색 방식 | Dense, BM25, Hybrid |
+| 검색 정책 | 모든 질문에서 검색 수행; 검색 생략 정책은 이번 비교에 포함하지 않음 |
+| 후보 예산 | 현재 설정인 Dense 20청크, BM25 20청크, Hybrid는 두 결과 결합 |
+| 결합·최종 선택 | 현재 RRF 상수 2, 최종 선택 5청크를 고정 |
+| 재정렬 | 기본 비교에서는 비활성화. 도입 효과는 다른 조건을 고정한 별도 실험으로 평가 |
+| 임베딩·재작성·판단 모델 | 비교 실험 사이에 고정하고 모델명·프롬프트·설정을 기록 |
+
+Hybrid는 두 검색 분기의 결과를 합치므로 단일 검색 방식과 후보 예산이 같지 않다.
+이는 현재 운영 설정의 비교이며, 동일 후보 예산에서의 비교와 구분한다.
+
+KB 확장·청크 변경·검색 범위 해제는 별도 실험으로 분리한다. 실험 중 색인과 정답 라벨을 변경하지 않는다.
+KB에 근거가 있지만 전시실 필터 밖에만 있는 질문을 근거 없음으로 분류하지 않는다.
+
+## 2. 테스트셋과 질문 유형
+
+**전시품 13개 × 질문 유형 6개 × 유형별 4문항 = 총 312문항**이다.
+전시품당 24문항이며 각 유형은 전체 52문항이다.
+
+질문마다 주 유형 하나만 부여한다. 보조 태그나 T6 하위 유형을 추가하지 않는다.
+여러 성격이 겹치면 해당 질문에서 주로 확인하려는 능력을 기준으로 분류한다.
+
+| 유형 | 평가 목적 | 질문 작성 기준 | 문항 수 |
+| --- | --- | --- | ---: |
+| T1. 명시적 사실 검색 | 직접적인 사실의 근거 검색 | 문서에 명시된 인물·연대·형태·재료·용도 등을 질문 | 52 |
+| T2. 어휘가 다른 질문의 의미 검색 | 표현 차이를 넘어 같은 사실 검색 | 문서 용어와 다른 일상 표현·동의 표현을 사용하되 정보 요구는 명확하게 유지 | 52 |
+| T3. 설명에 필요한 근거 검색 | 원리·이유·과정의 근거 확보 | 설명에 필요한 사실을 명시하고 해당 근거가 검색되는지 평가 | 52 |
+| T4. 복수 근거 검색 및 비교 | 여러 필수 근거의 동시 확보 | 단일 청크만으로는 요구 사실을 모두 충족할 수 없는 질문이나 비교 질문 | 52 |
+| T5. 문맥 의존적 질문 검색 | 생략·대명사·후속 질문 해석 | 고정 history가 있어야 질문의 대상·의도를 해석할 수 있도록 구성 | 52 |
+| T6. 근거가 없는 질문의 처리 | 유용한 대안 배경의 검색 | 원질문의 직접 근거는 없지만 유용한 배경이 있을 수 있는 질문 | 52 |
+| 합계 | | | **312** |
+
+T1~T5는 고정된 문맥으로 해석한 질문의 **모든 필수 사실을 KB에서 입증할 수 있어야 한다.**
+직접 근거를 가진 260문항에 네 가지 주 지표를 적용한다.
+설명 과정이 길더라도 한 청크에 충분한 근거가 있으면 T3로 분류할 수 있으며,
+T4는 실제로 둘 이상의 청크가 필요해야 한다. 같은 부모 문서의 여러 청크도 복수 근거가 될 수 있다.
+
+T6에는 라벨 2가 없어야 한다. 질문에 도움이 되는 대안 배경은 라벨 1, 도움이 되지 않는 청크는 0이다.
+“제작자가 알려져 있지 않다”는 사실이 문서에 명시된 경우에는 직접 근거가 있으므로 T6가 아니다.
+대상 자체가 모호해 명확화가 필요한 질문도 T6로 간주하지 않는다.
+
+동일 사실을 묻는 표현 변형은 T2 비교에 활용할 수 있으나, 312문항을 서로 독립적인 312개 정보 요구로 해석하지 않는다.
+정답 근거를 공유하는 질문군을 기록하고, 개발용·최종 확인용으로 나눌 경우 같은 질문군을 함께 분리한다.
+
+## 3. 관련성 라벨과 정답 근거
+
+### 관련성 라벨
+
+**질문–청크 쌍마다 0·1·2 중 하나만 부여한다.** 같은 청크도 질문이 달라지면 관련성이 달라질 수 있다.
+현재 질문과 고정 문맥을 기준으로 판정하며, 부모 문서 전체의 관련성을 그 문서의 모든 청크에 일괄 적용하지 않는다.
+
+| 라벨 | 정의 | 판정 기준 |
 | --- | --- | --- |
-| 검색기 자체 비교 | `--mode retrieval --retrieval-policy always --rewrite-mode off` | Dense/Hybrid의 질의 임베딩만; 답변 생성·Jev·재작성 없음 |
-| 문맥을 받는 검색 기준선 | `--mode dialogue --retrieval-policy always --rewrite-mode off` | 검색만 실행 |
-| 항상 재작성의 영향 비교 | `--mode dialogue --retrieval-policy always --rewrite-mode always` | 질의 재작성·검색; Jev 없음 |
-| 조건부 재작성의 영향 비교 | `--mode dialogue --retrieval-policy always --rewrite-mode conditional` | Jev 판단·필요 시 재작성·검색 |
-| 검색 생략 정책까지 평가 | `--mode dialogue --retrieval-policy conditional --rewrite-mode conditional` | Jev 판단·필요 시 검색/재작성 |
+| 0: Irrelevant | 무관하거나 실질적인 도움이 없음 | 질문의 답변·이해에 기여하지 않음 |
+| 1: Partially Relevant | 유용한 보완 배경 | 질문의 필수 사실을 직접 입증하지는 않지만 이해·대안 설명에 실질적인 도움을 줌 |
+| 2: Direct Evidence | 직접 근거 | 질문이 요구하는 필수 사실 중 하나 이상을 직접 입증 |
 
-`always/conditional`은 재작성 여부만 조건부로 판단하고 검색은 항상 수행한다.
-검색 방식과 재작성 효과를 비교할 때는 `--retrieval-policy always`를 유지하고
-`--rewrite-mode off/always/conditional`을 바꾸면 된다. 검색 자체가 생략되면 재작성도 생략한다.
+한 청크가 전체 질문에 답할 수 없어도 필수 하위 사실을 직접 입증하면 2다.
+같은 시대나 작품을 언급한다는 이유만으로 1을 부여하지 않는다.
+일반 제작법을 특정 유물의 실제 제작 기록으로 확대하거나 추정 표현을 확정 사실로 바꾸지 않는다.
 
-**현재 `dialogue`는 이름을 유지한 재작성 기반 Retrieval 평가 모드**다.
-작품 문맥·질문으로 판단/재작성을 수행한 뒤 검색 결과를 기록하며 답변 생성·사전 해설은 실행하지 않는다.
-`--rewrite-mode off`도 비교 기준선으로 허용한다. 재작성을 켜려면 `always` 또는 `conditional`을 명시해야 한다.
-`retrieval`은 기존 원질문 기준선으로 `always/off`만 허용한다.
+T6의 대안 배경도 원질문의 직접 근거로 격상하지 않는다.
+예를 들어 개별 유물의 정확한 소성 온도가 없을 때 일반 제작 과정은 유용한 배경인 1일 수 있지만,
+그 유물의 실제 소성 온도를 입증하는 2가 되지는 않는다.
 
-현재 모드는 고정 작품 문맥과 빈 history를 사용한다. v2는 `setup=[]`이므로 바로 실행할 수 있다.
-기존 v1처럼 초기 해설·선행 질문을 요구하는 데이터는 새 `dialogue`에서 **실행 전에 거절**한다.
-선행 답변을 새로 생성하거나 정답 라벨을 history에 넣지 않는다. 기본 파일은 v1이므로
-새 `dialogue` 실행에는 아래처럼 `--cases`로 v2를 명시한다.
+미검토 청크와 판정된 0은 구분한다. 검토 여부는 관리 정보이며 새로운 관련성 등급이 아니다.
+정답 후보를 폭넓게 검토하고, 채점 대상 결과에 미검토 청크가 있으면 판정을 보완한 뒤 비교한다.
 
-v2에서 조건부 재작성을 사용하는 예시:
+### 필수 근거 조합
 
-```bash
-uv run --project apps/core --locked --env-file apps/core/.env \
-  env RAG_QDRANT_URL=http://127.0.0.1:6333 \
-  python -m glance_core.rag.evaluation run \
-  --mode dialogue --retrieval-mode hybrid \
-  --retrieval-policy always --rewrite-mode conditional \
-  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v2.json \
-  --output data/artifacts/knowledge-index/v2-hybrid-rewrite-conditional.jsonl \
-  --report data/artifacts/knowledge-index/v2-hybrid-rewrite-conditional-summary.json
+관련성 등급 외에 **필수 사실별 충분한 청크 조합**을 정의한다.
+이는 추가 라벨 체계가 아니라 All-Evidence 계산에 필요한 관계 정보다.
+
+```text
+필수 사실 A: [a1] OR [a2]
+필수 사실 B: [b1 AND b2] OR [b3]
+
+질문의 충분한 근거: 사실 A AND 사실 B
 ```
 
-`--rewrite-mode off` 또는 `always`로 비교할 때는 출력 파일명도 각각 바꾼다.
-v2는 모든 질문의 `setup=[]`이므로 `dialogue`에서도 선행 해설·이전 답변 없이 독립 실행한다.
-재작성기는 현재 작품과 질문을 참고할 수 있지만, 실행기가 새로운 대화 이력을 만들어 넣지는 않는다.
+상위 10청크에 a1과 b3이 있으면 성공이다. a1만 있으면 실패다.
+모든 라벨 2 청크를 회수하도록 요구하지 않으며, 허용된 대체 경로 하나를 완성하면 해당 사실을 충족한다.
+단일 사실 질문에도 근거 그룹을 정의한다. T6는 원질문의 직접 근거가 없으므로 필수 근거 조합을 비워 둔다.
 
-### 환경변수로 조절하는 항목
+각 허용 경로의 청크들은 합쳐서 해당 사실을 입증해야 한다.
+한 청크가 여러 사실을 충족할 수 있으며, 같은 사실을 제공하는 겹친 청크는 대체 경로로 검토한다.
+라벨 2와 필수 근거 조합 사이의 누락·불일치를 확인한다.
 
-다음 설정은 CLI에 대응 옵션이 없으며 `apps/core/.env` 또는 실행 환경에서 지정한다.
+### 질문별 정답 기록
 
-| 환경변수 | 코드 기본값 | 용도 |
+| 항목 | 기록할 내용 |
+| --- | --- |
+| 질문 식별 | 질문 ID, 전시품 ID, 주 유형, 전시관·전시실 |
+| 입력 | 원질문, 고정 작품 문맥, 고정 history |
+| 관련성 | 청크 ID별 단일 관련성 등급 0·1·2 및 판정 이유 |
+| 필수 사실 | 질문에 답하기 위해 필요한 사실과 청크의 AND/OR 조합 |
+| 근거 출처 | 청크 ID, 부모 문서 ID, 청크 본문 SHA-256, 실제 인용문 |
+| T6 판정 이유 | 직접 근거가 없는 요구, 유용한 대안 배경의 범위 및 그 근거 |
+| 버전 | 평가셋·KB·청크·정답 라벨의 버전과 해시 |
+
+정답 라벨·필수 사실·근거 인용·T6 판정 이유는 채점에만 사용하며 검색·재작성 모델 입력으로 제공하지 않는다.
+
+### 작성된 데이터 파일
+
+파일명은 `scenrio_cases_v2.json`, 스키마는 `gta-retrieval-cases-v2`다.
+폐기한 부모 문서 단위 평가셋과 다른 계약이며, 현재 CLI가 기본으로 사용하는 스키마다.
+제출한 `scenario_cases.json`과 최초 65문항 실험의 보고서·결과는 보존한다.
+
+| 필드 | 내용 |
+| --- | --- |
+| `references` | 청크 ID별 부모 문서·본문 해시·제목·전시실 등 실제 KB 메타데이터 |
+| `cases[].type` | T1~T6 중 하나 |
+| `cases[].history` | T5의 고정 `role`·`content` 목록. 나머지 유형은 빈 배열 |
+| `cases[].qrels` | 해당 질문의 전시관·전시실 안에 있는 모든 청크의 0~2 관련성 판정 |
+| `cases[].gold_groups` | 필수 사실과 정답 청크 ID의 AND/OR 조합. T6는 빈 배열 |
+| `cases[].evidence_annotations` | 라벨 1·2 청크의 실제 인용문과 판정 이유 |
+| `cases[].minimum_required_chunks` | 모든 필수 사실을 충족하는 최소 청크 수. T4는 2 이상, T6는 0 |
+| `cases[].unanswerable_reason`, `alternative_scope` | T6의 직접 근거 부재 사유와 대안 배경 범위. 다른 유형은 null |
+
+전시품별 24문항·유형별 4문항 구성을 확인했다. 라벨 1·2 인용 741건을 실제 청크와 대조했으며,
+T4 52문항의 최소 근거 수와 T5 52문항의 고정 문맥, T6 52문항의 라벨 2 부재를 검사했다.
+현재 T6 52문항에는 모두 라벨 1 배경이 있어 데이터상 nDCG 평가 대상은 52개다.
+이는 실제 검색 실행 결과가 아니며, 독립 전문가 검토 완료를 의미하지 않는다.
+새 유효 근거를 발견하면 라벨 버전을 갱신한다.
+
+## 4. 평가 지표
+
+### T1~T5의 주 지표
+
+모든 질문이 정상 완료하면 평가 대상은 **260문항**이다.
+각 질문에서 점수를 계산하고 질문별 산술 평균을 보고한다.
+
+| 지표 | 질문별 계산 기준 |
+| --- | --- |
+| Recall@5 | 상위 5청크의 라벨 2 청크 수 ÷ 해당 질문의 전체 라벨 2 정답 청크 수 |
+| MRR@10 | 상위 10청크에서 첫 라벨 2 청크 순위의 역수. 없으면 0으로 두고 전체 질문에서 평균 |
+| nDCG@10 | 라벨 0·1·2의 이득을 0·1·3으로 두고 순위 할인한 DCG를 이상적 DCG로 나눔 |
+| All-Evidence Hit@10 | 상위 10청크가 모든 필수 사실의 허용 근거 조합을 충족하면 1, 아니면 0 |
+
+nDCG의 이득은 `2^label - 1`, 순위 할인은 `log2(rank + 1)`을 사용한다.
+이상적 순위는 해당 질문의 확정된 전체 청크 라벨을 내림차순으로 정렬한 상위 10개다.
+
+Recall의 분모에는 대체 가능한 라벨 2 청크도 각각 포함된다.
+따라서 Recall이 1 미만이어도 충분한 대체 근거를 확보하면 All-Evidence는 성공할 수 있다.
+T1~T5에서 라벨 2나 필수 근거 조합이 없는 질문은 점수를 매기기 전에 데이터 오류로 처리한다.
+
+All-Evidence는 라벨 2 청크 하나의 존재나 부모 문서의 도달 여부로 대체하지 않는다.
+실제로 반환된 청크의 ID·부모 ID·본문 해시를 정답과 대조하며,
+반환되지 않은 같은 부모의 다른 청크를 추가해 근거를 충족시키지 않는다.
+
+### T6의 별도 평가
+
+T6는 52문항이며 T1~T5의 주 지표 평균에 섞지 않는다.
+
+- **라벨 1이 있는 질문:** 같은 nDCG@10 공식으로 유용한 배경의 순위를 평가하고 T6 결과로 별도 집계한다.
+- **라벨 1도 없는 질문:** 이상적 DCG가 0이므로 nDCG는 N/A로 두고 해당 문항 수를 표시한다.
+- T6의 Recall@5·MRR@10·All-Evidence Hit@10은 N/A다. 임의의 0점이나 1점을 넣지 않는다.
+- 유용한 배경을 검색해도 원질문의 직접 근거를 확보한 것으로 간주하지 않는다.
+- 별도의 대안 근거 Hit 지표나 T6 하위 분류를 추가하지 않는다.
+
+T6 nDCG는 **대안 설명에 활용할 배경을 찾았는지**를 측정한다.
+대안 설명의 작성 품질이나 근거 채택·거절 능력을 측정하지 않는다.
+항상 top-k를 반환하는 검색기에서 결과가 비어 있지 않다는 사실만으로 실패로 판단하지 않는다.
+
+### 집계와 실패 처리
+
+전체 평균과 유형별·전시품별 결과를 함께 보고한다.
+특히 **T4의 52문항에 대한 All-Evidence Hit@10**을 별도로 제시한다.
+
+정상 완료했지만 검색 결과가 비어 있으면 T1~T5의 네 지표는 0이다.
+라벨 1이 있는 T6에서 빈 결과는 nDCG 0이다.
+오류·시간 초과·취소·누락은 정상적인 빈 검색과 구분하고 품질 평균에서 제외하되,
+예정 문항 수·정상 완료 수·실패 수·지표별 실제 표본 수를 반드시 함께 표시한다.
+비교 집합이 달라졌다면 같은 질문에서의 비교 결과도 별도로 제시한다.
+
+## 5. 고정 문맥과 질의 재작성 비교
+
+### T5의 고정 history
+
+T5는 사전에 작성·검토한 history와 작품 문맥을 모든 실행에 동일하게 제공한다.
+각 질문은 저장된 문맥에서 시작하며 앞선 평가 질문의 실행 결과를 이어받지 않는다.
+T1~T4와 T6는 빈 history와 고정 작품 문맥으로 실행한다.
+
+대명사·생략된 대상을 해석할 정보는 포함하되, 현재 질문에서 새로 찾아야 할 답을 미리 넣지 않는다.
+실행 중 초기 해설이나 선행 답변을 생성하지 않는다. 질문과 history를 합쳐 해석해도 모호하면 질문을 수정한다.
+
+### 비교 실험의 통제 조건
+
+| 비교 목적 | 고정하는 것 | 변경하는 것 |
 | --- | --- | --- |
-| `RAG_DENSE_CANDIDATES` | `20` | Dense 후보 청크 수 |
-| `RAG_BM25_CANDIDATES` | `20` | BM25 후보 청크 수 |
-| `RAG_FINAL_K` | `5` | 최종 근거 청크 수 |
-| `RAG_RRF_K` | `2` | Hybrid 순위 결합 상수 |
-| `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | 조건부 검색·재작성의 생략을 허용하는 판단 confidence |
-| `RAG_TIMEOUT_SECONDS` | `30` | 개별 외부 단계의 시간 제한 |
-| `RAG_EMBEDDING_MODEL`, `RAG_EMBEDDING_DIMENSIONS` | `text-embedding-3-small`, `1536` | 질의 임베딩 설정. 문서 색인과 일치해야 함 |
-| `RAG_REWRITE_MODEL` | `gpt-6-luna` | 질의 재작성 모델 |
-| `RAG_DECISION_MODEL` | `jev-1.14.0` | 조건부 정책 판단 모델 |
+| 검색 방식 비교 | 원질문·문맥·실제 검색어·KB·검색 범위·각 방식의 후보 설정·최종 K | Dense / BM25 / Hybrid |
+| 재작성 효과 비교 | 원질문·문맥·검색 방식·KB·검색 범위·후보 설정·최종 K | 재작성 off / always / conditional |
+| 재정렬 효과 비교 | 검색어·검색 후보 목록·KB·질문·정답 라벨 | 재정렬 적용 여부와 설정 |
 
-Dense/Hybrid에는 `RAG_EMBEDDING_API_KEY`가 필요하다.
-`dialogue`에서 재작성 모드가 `always` 또는 `conditional`일 때만 `RAG_LLM_API_KEY`가 필요하다.
-검색 또는 재작성 정책 중 하나라도 `conditional`이면 `RAG_DECISION_API_KEY`도 필요하다.
-재작성은 `RAG_LLM_API_KEY`를 사용하지만 답변 생성은 호출하지 않는다.
-`always/off/BM25` 조합은 임베딩·LLM·판단 키 없이 실행할 수 있다.
-`RAG_LLM_MODEL`은 이번 평가에서 호출하지 않으며, 실제 재작성 모델은 `RAG_REWRITE_MODEL`이다. `RAG_RERANK_ENABLED=true`는 현재 평가에서 지원하지 않는다.
-턴 전체 제한은 별도 CLI 옵션 `--turn-timeout`(기본 120초)으로 지정한다.
+재작성 질의로 검색 방식만 비교할 때는 **질문별 판단·재작성 결과를 한 번 확정해 저장하고 세 검색기에 공통으로 사용한다.**
+각 검색 방식 실행마다 재작성 모델을 다시 호출하면 검색어가 달라질 수 있으므로 검색기만의 비교로 해석하지 않는다.
 
-## 208개 독립 질문으로 평가하기
+재작성 효과 비교에서는 off일 때 원질문을 사용하고, always/conditional은 동일한 원질문·고정 문맥을 입력받는다.
+고정 history를 재작성에 사용했는지, 실제 검색기에 어떤 문자열이 전달됐는지를 기록한다.
+T5에서 재작성 off의 결과는 문맥을 해석해 질의를 보완한 경우와 비교하는 기준선이며,
+이 결과만으로 대화 문맥을 이해하는 검색기의 성능을 주장하지 않는다.
 
-v2는 `gta-evaluation-cases-v2` 스키마와 `annotation_unit=parent_document`를 사용한다.
-질문은 관람 상황을 가정해 작성한 합성 자료이며, 실제 관람객 발화 수집 자료나 전문가 검토 완료본은 아니다.
-기존 65문항 파일과 실행 결과는 변경하지 않는다.
+검색은 항상 수행한다. 재작성 조건부 판단과 검색 생략 정책을 섞지 않는다.
+모델·프롬프트·후보 예산 등 다른 조건도 동시에 변경하지 않는다.
+공통 질의를 재사용한 검색 지연과 실제 판단·재작성까지 포함한 처리 지연을 구분해 기록한다.
+반복 횟수와 각 실행을 남기고, 단일 실행의 작은 차이를 안정적인 우위로 단정하지 않는다.
 
-| 답변 가능성 | 문항 수 | 공식 검색 순위 평균 |
-| --- | ---: | --- |
-| 완전 | 115 | 포함 |
-| 명시적 미상 | 2 | 포함 |
-| 부분 | 52 | 제외; 확인 가능한 하위 사실의 문서 라벨 보존 |
-| 근거 없음 | 39 | 제외; 직접 정답 문서 없음 |
+## 6. 질문 작성과 의미적 검증
 
-모든 질문의 `setup`은 빈 배열이다. 검색 전용 실행에서는 원질문을 그대로 사용하고
-이전 대화·자동 해설·생성 모델·재작성 호출 없이 현재 작품의 전시실 범위에서 검색한다.
-작품명이나 정답 내용을 검색 질의에 자동으로 덧붙이지 않는다. 비교할 때 동일 KB·질문·설정을 사용한다.
-`dialogue`를 명시하면 작품 문맥을 이용한 판단·재작성을 설정할 수 있으며, 역시 답변은 생성하지 않는다.
+전시품 하나의 24문항을 먼저 작성·검토해 기준을 점검한 뒤 나머지 전시품으로 확장한다.
+자료가 부족한 유형을 채우기 위해 근거 없는 설명이나 불필요한 필수 문서를 만들지 않는다.
 
-- `qrels`: 문서별 관련도 2(직접 근거)와 1(보완 근거).
-- `gold_document_groups`: 필수 문서 그룹. 그룹 사이는 AND, 그룹의 대체 경로 사이는 OR이며 경로 안의 문서는 모두 필요하다.
-- `document_references`: 문서 제목·유형·본문 해시·작품/전시실 연결. 같은 제목의 문서도 ID로 구분한다.
-- `gold_groups`와 `references`: 청크 정답을 임의로 만들지 않으므로 비워 둔다.
+1. **사실과 질문을 정렬한다.** 실제 KB에서 확인 가능한 사실을 목록화하고 질문이 요구하는 최소 사실을 확정한다.
+   질문에 이미 주어진 전제나 묻지 않은 세부 사항을 필수 근거로 추가하지 않는다.
+2. **대체 근거를 찾는다.** 기존 정답 후보와 여러 검색 방식의 결과뿐 아니라 같은 전시실의 다른 청크도 검토한다.
+   T6는 전체 KB도 확인해 근거 부재와 검색 범위 제약을 구분한다.
+3. **라벨을 판정한다.** 인용문이 질문의 필수 사실을 직접 입증하는지, 유용한 배경인지, 무관한지를 구분한다.
+   일반 지식과 특정 유물의 이력, 추정과 확정을 혼동하지 않는다.
+4. **근거 조합을 검토한다.** 각 허용 경로로 필요한 사실을 모두 입증할 수 있는지 확인한다.
+   충분한 대체 청크의 누락과 과도한 AND 조건을 점검한다. T4는 실제 최소 근거 청크 수가 2개 이상인지 확인한다.
+5. **출처를 대조한다.** 청크·부모 ID, 본문 해시, 인용문 포함 여부, 검색 범위를 검증한다.
+   출처 일치만으로 의미적 정답성이 검증됐다고 보고하지 않는다.
+6. **라벨을 고정한다.** 가능하면 작성자와 다른 검토자가 검색 방식·점수를 보지 않고 검토하고,
+   불일치를 해결한 뒤 평가셋과 라벨 버전을 확정한다.
 
-v2의 Recall@5·MRR@10·nDCG@10은 기존과 같은 부모 문서 순위를 사용한다.
-문서 그룹 충족은 별도의 `all_documents_hit_at_10`·`final_documents_complete`로 확인한다.
-**청크 단위 `all_evidence_hit_at_10`·`final_evidence_complete`는 v2에서 미측정(`null`)**이다.
-문서가 검색됐다고 정답 구간까지 검색됐다고 간주하지 않으며, 기존 13개 다중 근거 질문의 점수와 직접 비교하지 않는다.
-문서 그룹 지표도 공식 검색 대상에 대해 계산하며 부분·근거 없음 문항은 평균에서 제외한다.
+추가 유효 근거를 발견하면 모든 검색 방식에 공통으로 적용할 라벨을 갱신하고 같은 기준으로 재평가한다.
+성능을 높이기 위해 질문이나 정답을 특정 검색 결과에 맞추지 않는다.
 
-저장소 루트에서 자료를 확인하고 새 파일명으로 실행한다. 아래 명령은 사용 예시다.
-Qdrant가 실행되어 있어야 한다. 로컬 Compose를 사용하는 경우 `docker compose up -d qdrant`로 준비한다.
-호스트의 uv 실행에서는 컨테이너 전용 이름인 `qdrant` 대신 공개 포트 주소를 사용한다.
-아래 `env RAG_QDRANT_URL=...`는 `.env` 파일을 바꾸지 않고 이번 실행의 주소만 지정한다.
-6333 이외의 포트나 원격 DB를 사용하면 실제 접속 주소로 바꾼다.
+## 7. 실험 기록과 결과 보고
+
+### 실행별 기록
+
+- 평가셋·정답 라벨·KB·청크·색인·프롬프트 버전과 해시, 실행 ID·시각·반복 번호.
+- 모델, 검색 방식·범위, 후보 수, 결합 설정, 재정렬 여부, 최종 K, 재작성 정책.
+- 원질문, 고정 작품 문맥·history, 재작성 여부·결과, 실제 검색어, 공통 질의 재사용 여부.
+- 원래 후보 목록과 중복 제거한 평가 순위, 청크 ID·부모 ID·본문·점수, 최종 5개 목록.
+- 실행 상태·단계별 시간, 지표별 점수·표본 수·N/A 및 제외 사유.
+
+정답 정보는 검색 입력과 분리해 채점 시에만 결합한다.
+답변 생성은 비활성화하고 답변 및 첫 답변 토큰 지연은 미측정으로 기록한다.
+기존 결과를 덮어쓰지 않고 원시 검색 결과와 집계 결과를 함께 보관한다.
+
+### 보고할 결과
+
+| 구분 | 보고 내용 |
+| --- | --- |
+| 실행 현황 | 전체 예정 312개, 완료·오류·시간 초과·취소·누락 수 |
+| T1~T5 전체 | 네 지표 평균, 예정 260개와 실제 지표별 표본 수 |
+| 유형별 | T1~T5 각각 예정 52개, 네 지표와 실제 표본 수 |
+| 복수 근거 | T4 All-Evidence Hit@10 및 실패한 필수 사실·근거 조합 |
+| T6 | 라벨 1이 있는 질문의 nDCG@10, 평가 대상 수·실제 채점 수·N/A·실패 수 |
+| 전시품별 | 유형 구성 및 지표별 결과 |
+| 해석 조건 | 공통 질문 집합, 반복 변동, 공유 근거·표현 변형, 후보 예산 차이 |
+
+T6의 N/A 수와 실행 실패 수를 혼합하지 않는다.
+진행률 100%는 모든 질문을 처리했다는 뜻이며, 검색 품질 합격이나 모든 실행의 성공을 뜻하지 않는다.
+
+## 8. 실행 방법
+
+### 준비와 옵션
+
+아래 명령은 모두 **저장소 루트**에서 실행한다. 기본 데이터는 `data/scenrio_cases_v2.json`이며,
+기본 KB는 `data/artifacts/knowledge-index/chunks.jsonl`이다. `--cases`와 `--chunks`로 경로를 지정할 수 있다.
+`validate`와 `score`는 API 설정·네트워크 없이 실행한다. `run`에는 Qdrant와 선택한 모델의 API 설정이 필요하다.
+
+Core 환경과 `apps/core/.env`를 준비하고 Qdrant를 실행한다. 호스트에서 실행할 때는 컨테이너 이름 대신
+공개 주소를 사용한다. 아래 예시는 `http://127.0.0.1:6333`이며 실제 서버·포트에 맞게 변경한다.
+출력 부모 디렉터리는 미리 존재해야 하고, 매번 새 출력 파일명을 사용한다. 기존 파일은 덮어쓰지 않는다.
+
+| 옵션 | 사용법 |
+| --- | --- |
+| `--mode retrieval` | 원질문 또는 저장된 검색어로 검색. `always/off`만 허용하며 판단·재작성 호출 없음 |
+| `--mode dialogue` | 고정 작품 문맥·history로 판단·재작성을 적용한 뒤 검색. 답변·선행 해설 생성 없음 |
+| `--retrieval-mode` | `dense`, `bm25`, `hybrid`; 기본값 `dense` |
+| `--retrieval-policy` | 새 평가에서는 `always`만 허용 |
+| `--rewrite-mode` | `off`, `always`, `conditional`; 기본값 `off` |
+| `--queries-from` | 동일 데이터셋·KB로 실행한 원시 JSONL의 실제 검색어를 재사용. `retrieval/always/off`에서만 허용 |
+| `--case-id` | 질문 ID 선택. 여러 번 지정 가능 |
+| `--question-type` | T1~T6 중 선택. 여러 번 지정 가능하며 `--case-id`와 함께 쓰면 교집합 |
+| `--turn-timeout` | 질문 전체 제한 시간(초), 기본 120 |
+| `--repeat-index` | manifest에 기록할 양의 반복 번호, 기본 1. 실행을 자동 반복하지는 않음 |
+| `--no-progress` | stderr의 tqdm 진행 표시 비활성화 |
+
+검색 방식·정책·재작성 정책은 CLI 값이 적용되므로 `.env` 값에만 의존하지 않는다.
+후보 수·최종 K·RRF·모델·개별 API 제한 시간은 `RAG_*` 설정을 사용하고 manifest에 기록한다.
+현재 운영 검색 조립은 재정렬을 지원하지 않으므로 `RAG_RERANK_ENABLED=false`로 실행한다.
+재정렬을 켠 실험은 해당 기능 구현 후 별도 비교한다.
+
+- Dense·Hybrid: `RAG_EMBEDDING_API_KEY` 필요.
+- 재작성 `always`·`conditional`: `RAG_LLM_API_KEY` 필요. 사용 모델은 `RAG_REWRITE_MODEL`이다.
+- 재작성 `conditional`: `RAG_DECISION_API_KEY`도 필요.
+- BM25 원질문 검색 또는 검색어 재사용: 임베딩·재작성·판단 모델 키가 필요하지 않다.
+- 재사용 실행은 `RAG_REWRITE_MODEL`을 다시 호출하지 않는다. source의 재작성 정보와 이번 실행 설정을 구분해 기록한다.
+
+### 8.1. 검증과 세 검색 방식 일괄 실행
+
+준비된 Core 가상환경과 `apps/core/.env`를 사용해 다음 순서로 실행한다.
+
+1. 로컬 시나리오·KB 검증.
+2. 조건부 재작성과 Dense 검색으로 공통 검색어를 한 번 준비.
+3. 저장된 동일 검색어로 Dense·BM25·Hybrid를 순차 실행.
 
 ```bash
-uv run --project apps/core --locked python -m glance_core.rag.evaluation validate \
-  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v2.json
-
-uv run --project apps/core --locked --env-file apps/core/.env \
-  env RAG_QDRANT_URL=http://127.0.0.1:6333 \
-  python -m glance_core.rag.evaluation run --mode retrieval --retrieval-mode hybrid \
-  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v2.json \
-  --output data/artifacts/knowledge-index/v2-hybrid.jsonl \
-  --report data/artifacts/knowledge-index/v2-hybrid-summary.json
-
-uv run --project apps/core --locked python -m glance_core.rag.evaluation score \
-  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v2.json \
-  --input data/artifacts/knowledge-index/v2-hybrid.jsonl \
-  --output data/artifacts/knowledge-index/v2-hybrid-rescored.json
+bash apps/core/src/glance_core/rag/evaluation/validate.sh
 ```
 
-`score`에서도 실행에 사용한 v2 파일을 지정해야 한다. `--case-id S05-07`처럼 일부만 선택할 수 있다.
-입력 KB의 해시가 달라지면 정답 문서·답변 가능 상태를 재검토하고 평가셋 버전도 갱신한다.
-현재 지표는 미등재 문서를 관련도 0으로 계산하므로, 새로 발견한 유효 근거는 공통 라벨에 반영한 뒤 비교한다.
+**기본 실행은 외부 API·Qdrant를 호출한다.** 검색어 준비 1회와 비교 3회로 총 4번의 평가 실행을 수행한다.
+실행마다 `data/artifacts/knowledge-index/evaluation-날짜시각-고유값/`에 새 결과 디렉터리를 만든다.
+시각은 한국 시간이며, 그 안에 `query-source.jsonl`, `dense.jsonl`, `bm25.jsonl`, `hybrid.jsonl`과
+각 `*-summary.json`을 저장한다. 비교 대상은 `dense`·`bm25`·`hybrid`의 세 summary다.
 
-## 실행 진행 표시
+[validate.sh](validate.sh)는 실행 위치와 관계없이 저장소 루트를 찾아 이동한다.
+상대 경로 인자는 저장소 루트 기준이고, 공백이 있는 경로는 따옴표로 감싼다.
+Core 가상환경이 없다면 먼저 `uv sync --project apps/core --locked`로 준비한다.
+실험 단계는 `uv run --offline --no-sync`로 이미 설치된 환경과 dotenv 설정을 사용하며 의존성을 자동 설치하지 않는다.
 
-`run`은 tqdm으로 준비 상태, 현재 질문 ID, 처리한 질문 수와 정상 완료/기타 결과 수를 표시한다.
-진행률의 전체 개수는 선택한 평가 대상 수이며, 전체 v2 실행은 208개다.
-실패·timeout·전제 미충족도 결과 행을 저장한 후 처리 수에 포함한다. 100%는 모든 질문을 처리했다는 뜻이며
-답변 품질 합격이나 모든 요청의 성공을 뜻하지 않는다. 선행 대화는 별도 질문 개수로 더하지 않는다.
+| 셸 옵션 | 의미 |
+| --- | --- |
+| `--validate-only` | 로컬 검증만 실행. API·Qdrant·dotenv·uv 없이 사용 가능하며 결과 디렉터리를 만들지 않음 |
+| `--rewrite-mode off` | 준비 단계를 생략하고 원질문으로 세 검색 방식만 실행 |
+| `--rewrite-mode always` | 공통 검색어 준비 시 항상 재작성. 기본값은 `conditional` |
+| `--queries-from FILE` | 기존 원시 JSONL을 공통 검색어로 사용. 준비 단계를 생략하고 세 방식만 실행; 이 옵션이 재작성 모드보다 우선 |
+| `--env-file FILE` | 기본 `apps/core/.env` 대신 사용할 설정 파일 |
+| `--qdrant-url URL` | 사용할 서버 주소. 기본은 환경변수 `RAG_QDRANT_URL`, 없으면 `http://127.0.0.1:6333` |
+| `--output-dir DIR` | 새 결과 디렉터리 지정. 이미 존재하면 종료하며 기존 결과를 덮어쓰지 않음 |
+| `--cases`, `--chunks` | 검증과 모든 실험에 공통으로 적용할 입력 경로 |
+| `--case-id`, `--question-type` | 모든 실험에 동일하게 적용할 문항 선택. 데이터 검증 자체는 전체 파일 대상 |
+| `--turn-timeout`, `--repeat-index`, `--no-progress` | 모든 실험에 전달할 실행 옵션 |
 
-진행 표시는 stderr에 출력하며 stdout의 요약 JSON과 결과 JSONL에는 섞이지 않는다.
-stderr가 터미널이 아니면 자동으로 숨기고 `--no-progress`로 명시적으로 끌 수 있다.
-취소·초기화 실패 때도 진행바를 닫으며, 중단한 질문을 완료 처리하지 않는다.
-
-## 로컬 자료 검증
-
-아래 명령은 저장소 루트에서 실행한다. validate와 score는 환경변수·API 키를 읽거나
-네트워크 요청을 하지 않는다. 설치된 Core 환경이 있으면 uv 대신
-apps/core/.venv/bin/python을 사용할 수 있다.
+예를 들어 한 문항으로 연결을 확인하거나 원질문 기준선을 실행할 수 있다.
 
 ```bash
+bash apps/core/src/glance_core/rag/evaluation/validate.sh --case-id S01-T5-01
+bash apps/core/src/glance_core/rag/evaluation/validate.sh --rewrite-mode off
+```
+
+검증·검색어 준비·비교 중 어느 단계든 실패하면 다음 단계를 실행하지 않는다.
+이미 저장된 결과는 남기며, 실패한 실행을 새 파일로 다시 수행하거나 성공한 source를 `--queries-from`으로 재사용한다.
+셸은 Qdrant를 자동 기동하지 않는다. `.env`의 다른 설정은 사용하되 재정렬은 끔으로 고정한다.
+
+**로컬 데이터 검증만 필요한 경우** 다음 중 하나를 실행한다.
+
+```bash
+bash apps/core/src/glance_core/rag/evaluation/validate.sh --validate-only
 uv run --project apps/core --locked python -m glance_core.rag.evaluation validate
 ```
 
-기본 청크 파일은 data/artifacts/knowledge-index/chunks.jsonl이다.
---cases와 --chunks로 위치를 바꿀 수 있다. KB 해시가 다르면 실행하지 않는다.
-KB 변경 시 정답 문서·청크·답변 가능 여부를 검토하고 데이터 버전과 해시를 함께 갱신한다.
+정상 결과는 312문항·460청크, T1~T6 각각 52개다. 전체 전시실 qrels, T4 최소 근거 수,
+T5 history, T6 조건, 청크·원문 해시와 실제 인용문을 검사한다.
+이 검사는 저장한 라벨의 구조·출처 정합성 검사이며 추가 대체 근거의 의미적 검토를 대신하지 않는다.
 
-## 검색 기준선 실행
+### 8.2. 원질문 기준선
 
 ```bash
 uv run --project apps/core --locked --env-file apps/core/.env \
-  env RAG_QDRANT_URL=http://127.0.0.1:6333 \
+  env RAG_QDRANT_URL=http://127.0.0.1:6333 RAG_RERANK_ENABLED=false \
   python -m glance_core.rag.evaluation run \
   --mode retrieval --retrieval-mode dense \
-  --output data/artifacts/knowledge-index/eval-dense.jsonl \
-  --report data/artifacts/knowledge-index/eval-dense-summary.json
+  --retrieval-policy always --rewrite-mode off \
+  --output data/artifacts/knowledge-index/retrieval-312-dense-raw.jsonl \
+  --report data/artifacts/knowledge-index/retrieval-312-dense-raw-summary.json
 ```
 
---retrieval-mode를 bm25 또는 hybrid로 바꾸면 같은 평가셋을 비교할 수 있다.
-매 실행은 새 출력 파일명을 사용한다. 부모 디렉터리는 미리 존재해야 하며 기존 파일을 덮어쓰지 않는다.
-한 실행은 한 설정을 고정한다. --case-id S07-E1처럼 일부만 선택할 수 있고 옵션을 반복해 여러 개를 지정한다.
+BM25·Hybrid는 `--retrieval-mode`와 두 출력 파일명을 함께 바꾼다.
+T5의 고정 history는 기록하지만 원질문 검색에서는 검색어에 합치거나 모델로 해석하지 않는다.
+이 기준선과 재작성 실행을 비교해 문맥을 반영한 질의 보완의 효과를 확인한다.
 
-retrieval 모드는 빈 history·원질문·always/off를 사용하며 LLM·Jev·사전 해설을 호출하지 않는다.
-Dense/Hybrid는 질의 임베딩 키, BM25는 준비된 native BM25 색인이 필요하다.
-기본은 65개를 모두 검색하되 공식 지표의 기본 분모는 34개이며, 제외 사례도 원시 기록에 남는다.
-부분 답변 사례의 검색 결과를 저장했다고 답변 품질까지 평가한 것은 아니다.
-후보 수·최종 K·모델 등은 RAG_* 설정을 사용하고 실행 manifest에 기록한다. 재정렬은 지원하지 않는다.
+### 8.3. 고정 문맥을 사용하는 재작성 실험
 
-기동 시 collection 계약과 전체 청크의 ID·본문·임베딩 입력 해시·메타데이터를 로컬 corpus와
-대조한다. DB에는 쓰지 않는다. 실행 중 반환 근거도 다시 대조한다. 실행 중 색인 변경은 피한다.
+다음 실행은 모든 질문에서 검색하고, 필요 여부를 판단해 재작성한다.
+T5는 데이터의 history를 사용하고 다른 유형은 빈 history를 사용한다.
 
-## 재작성 기반 Retrieval 실행과 기록
+```bash
+uv run --project apps/core --locked --env-file apps/core/.env \
+  env RAG_QDRANT_URL=http://127.0.0.1:6333 RAG_RERANK_ENABLED=false \
+  python -m glance_core.rag.evaluation run \
+  --mode dialogue --retrieval-mode dense \
+  --retrieval-policy always --rewrite-mode conditional \
+  --output data/artifacts/knowledge-index/retrieval-312-query-source.jsonl \
+  --report data/artifacts/knowledge-index/retrieval-312-query-source-summary.json
+```
 
-위 `dialogue` 예시에서 `--rewrite-mode`만 바꾸어 비교한다. 검색은 항상 수행하도록
-`--retrieval-policy always`를 유지하면 재작성의 영향을 분리하기 쉽다. 같은 KB·질문·작품 문맥·후보 예산·
-최종 K를 사용하고 출력 파일명은 실행마다 다르게 정한다. 재정렬은 현재 지원하지 않는다.
+`--rewrite-mode always`는 판단 없이 항상 재작성하고, `off`는 판단·재작성을 생략한다.
+정책을 바꿀 때는 출력 파일명도 바꾼다. 이 결과는 재작성과 Dense 검색을 포함한 실행이며,
+원시 JSONL을 다음의 공통 검색어 비교에도 사용할 수 있다.
 
-새 결과에는 다음을 기록한다.
+처음에는 `--case-id S01-T5-01`과 별도의 출력 이름으로 한 문항을 확인할 수 있다.
+일부 문항만 실행한 파일은 해당 문항의 재사용에만 쓸 수 있으며 전체 312문항의 검색어를 대신하지 않는다.
 
-- `question`·`original_query`: 원질문.
-- `rewritten_query`: 실제 재작성 문자열. 재작성 생략 시 null, 빈 재작성은 원질문으로 검색한다.
-- `retrieval_query`: 검색에 적용한 질의. 검색 생략·불가이면 null.
-- `candidates`·`final_evidence`: 검색 후보와 최종 생성 입력에 해당하는 근거. 실제 답변 생성에는 전달하지 않는다.
-- `events`: 판단·재작성·검색의 실제 관찰 결과와 단계 시간. 정답 라벨은 모델 입력에 넣지 않는다.
-- `answer=null`, `answer_generation=false`, `first_text_ms=null`: 답변과 첫 답변 토큰 시간은 미생성·미측정이다.
-- `elapsed_ms`: 해당 질문의 판단·재작성·전시실 조회·검색·결과 처리 시간. 답변 생성 시간과 기동 시 corpus 검사는 포함하지 않는다.
+### 8.4. 동일 검색어로 Dense·BM25·Hybrid 비교
 
-진행 중 답변 텍스트가 없어도 정상 검색 완료로 처리한다. 검색 결과 없음은 `empty`,
-조건부 검색 생략은 `not_requested`다. 재작성·검색 오류와 시간 초과는 실패로 기록하고 다음 질문을 처리한다.
-질문 전체 제한은 `--turn-timeout`(기본 120초)이며 취소·중단된 질문을 완료로 집계하지 않는다.
+위에서 저장한 **동일한 원시 JSONL**을 세 실행 모두에 지정한다. summary JSON이 아니다.
+세 실행에서는 재작성·판단을 다시 호출하지 않고 저장된 `retrieval_query`를 그대로 검색한다.
 
-Manifest의 `answer_generation=false`, `history_policy=empty`, `intro_policy=disabled`와
-`mode_semantics=rewrite_retrieval_only`로 새 `dialogue`의 실행 의미를 표시한다.
-`retrieval`은 `mode_semantics=raw_retrieval_only`다. 순위 지표 계산은 기존 방식을 유지한다.
+```bash
+for mode in dense bm25 hybrid; do
+  uv run --project apps/core --locked --env-file apps/core/.env \
+    env RAG_QDRANT_URL=http://127.0.0.1:6333 RAG_RERANK_ENABLED=false \
+    python -m glance_core.rag.evaluation run \
+    --mode retrieval --retrieval-mode "$mode" \
+    --retrieval-policy always --rewrite-mode off \
+    --queries-from data/artifacts/knowledge-index/retrieval-312-query-source.jsonl \
+    --output "data/artifacts/knowledge-index/retrieval-312-${mode}-replay.jsonl" \
+    --report "data/artifacts/knowledge-index/retrieval-312-${mode}-replay-summary.json"
+done
+```
 
-기존 2026-11-13 보고서는 **답변 생성과 선행 대화 재현을 포함한 이전 실행 결과**다.
-그 원시 기록·보고서는 수정하지 않으며 `score`로 계속 재채점할 수 있다.
-새 실행의 지연·history 조건과 과거 결과를 동일 조건의 실험으로 비교하지 않는다.
+재사용 전에 데이터셋·KB 해시, 원질문·작품 문맥·history, 실행 ID와 중복을 검사한다.
+선택한 문항의 source 기록이 누락·실패했거나 실제 검색어가 없으면 외부 연결 전에 거절한다.
+일부 문항만 성공한 source를 사용할 때는 `--case-id` 또는 `--question-type`으로 성공한 범위를 명시한다.
+잘못된 문항을 자동으로 원질문 검색으로 대체하지 않는다.
 
-## 저장된 결과 재채점
+현재 실행에서는 `original_query`·고정 history를 유지하고, 실제 검색어와 원래 재작성 문자열,
+`query_reused=true`, source 파일 해시·run ID·설정을 기록한다.
+재사용 실행의 지연에는 source의 판단·재작성 시간이 포함되지 않는다.
+
+### 8.5. 결과 재채점과 확인
 
 ```bash
 uv run --project apps/core --locked python -m glance_core.rag.evaluation score \
-  --input data/artifacts/knowledge-index/eval-dense.jsonl \
-  --output data/artifacts/knowledge-index/eval-dense-rescored.json
+  --input data/artifacts/knowledge-index/retrieval-312-hybrid-replay.jsonl \
+  --output data/artifacts/knowledge-index/retrieval-312-hybrid-replay-rescored.json
 ```
 
-네트워크와 원천 청크 파일 없이 평가 JSON과 원시 결과로 계산한다.
-dataset/corpus 해시, run ID, 중복·예상 밖 사례를 검증한다. 중단되어 사례가 빠졌으면
-complete=false와 missing_case_ids를 반환한다. 손상된 JSONL 행은 무시하지 않고 오류로 알린다.
-complete는 모든 대상의 결과 행이 있다는 뜻이며 전부 성공했다는 뜻은 아니다.
-score는 모든 행이 있으면 0, 누락이 있으면 2로 종료한다. 오류 수는 summary를 확인한다.
+재채점은 데이터셋과 원시 기록만 사용하며 외부 서비스를 호출하지 않는다.
+후보·최종 청크의 ID·부모·본문 해시와 판정 범위를 검사하므로, 미검토·범위 밖·변조된 청크를 0점으로 숨기지 않는다.
+모든 문항의 결과 행이 있으면 `complete=true`지만, 오류가 없는지는 `status_counts`로 별도 확인한다.
 
-- Recall@5·MRR@10: 최초 등장 순서로 중복 제거한 부모 문서, 관련도 2 기준.
-- nDCG@10: 관련도 0/1/2, gain=2^rel−1. 전체 정답 라벨의 이상 순위를 사용.
-- All-Evidence Hit@10: 대상 13개에서 상위 10개 부모에 속한 반환 청크의
-  chunk ID·부모 ID·본문 해시로 필수 사실의 AND/OR 조건을 확인.
-- final_evidence_complete: 실제 최종 5청크의 근거 충족을 별도로 진단.
-- 부분·근거 없음·명확화·재표현과 실행 실패는 검색 평균에서 제외하고 분모·제외 수를 표시.
+| 결과 위치 | 확인할 내용 |
+| --- | --- |
+| `summary` | 예정·완료·실패·누락 수와 T1~T5 네 지표. 정상 전체 실행 시 각 `n=260` |
+| `summary.t6_ndcg_at_10` | T6만의 nDCG. 현재 데이터에서 정상 전체 실행 시 `n=52` |
+| `summary.t6_no_background_cases` | 배경 정답도 없어 N/A인 T6 수. 실행 실패 수와 별개 |
+| `by_question_type.T4.all_evidence_hit_at_10` | 복수 근거 52문항의 성공률 |
+| `by_question_type`, `by_scenario` | 유형별·전시품별 결과와 실제 표본 수 |
+| 각 지표의 `case_ids` | 해당 평균에 사용한 질문 목록. 실행 간 공통 집합 비교에 사용 |
+| `cases[].metrics.evaluation_ranking` | 최초 등장 청크 ID만 남긴 실제 평가 순위 |
+| `cases[].metrics.missing_facts_at_10` | 상위 10청크에서 확보하지 못한 필수 사실 |
+| `cases[].metrics.missing_facts_final` | 최종 5청크에서 확보하지 못한 필수 사실 |
 
-조건부 검색 생략은 not_requested로 남기며 검색 대상 질문의 검색 점수는 0이다.
-history에 이미 답이 있어서 생략한 경우도 있으므로 이것만으로 답변 오류라고 판단하지 않는다.
-유형·작품·답변 가능 상태별 집계와 원시 질문·history·후보·최종 근거·프롬프트·답변·시간을 함께 본다.
-새 실행의 지연은 질문별 재작성·검색 처리 시간이며 음성 E2E 지연이 아니다.
-과거 생성 포함 실행의 선행 턴 기록은 기존 steps에 보존한다.
+`run`은 모든 선택 문항이 정상 완료하면 종료 코드 0, 실패가 있으면 2다.
+`score`는 결과 행이 모두 있으면 0, 누락이 있으면 2이며 실행 실패 수는 별도로 보고한다.
+반복 실험은 같은 설정·질문 집합으로 새 파일명과 `--repeat-index`를 지정해 실행하고 run ID·시각을 함께 보관한다.
 
-보고서 review_rubric에는 기대 동작과 근거를 보존한다. 새 실행의 답변 품질은
-`answer_quality=not_applicable; answer generation disabled`로 표시한다.
-과거 생성 포함 기록의 답변 검토 상태는 유지하며, 검색 지표를 답변의 사실성 점수로 읽지 않는다.
+## 9. 구현 구성과 로컬 검증
 
-## 검증
+| 파일 | 역할 |
+| --- | --- |
+| [cases.py](cases.py) | 새 청크 스키마와 KB·라벨·고정 문맥 검증. 제출한 최초 스키마 로드도 유지 |
+| [metrics.py](metrics.py) | 실제 상위 청크의 네 지표, T6 분리, 유형·전시품·표본 수·누락 근거 집계 |
+| [runner.py](runner.py) | 운영 검색 workflow를 통한 고정 입력 실행, 정답 정보 분리, 답변 생성 차단 |
+| [queries.py](queries.py) | 저장된 검색어와 원질문·문맥의 정합성 검증 및 재사용 |
+| [__main__.py](__main__.py) | validate / run / score, 질문 선택·검색어 재사용·tqdm 진행 표시 |
 
 ```bash
 uv run --project apps/core --locked python -m unittest discover \
   -s apps/core/src/glance_core/rag/tests -p 'test_evaluation*.py' -v
 ```
 
-계산은 고정 순위로, 실행 경로는 대역·HTTP MockTransport로 검사한다.
-로컬 corpus가 없으면 해당 파일 검증 두 건만 skip한다. 이 단위 테스트는 실제 공급자나 Qdrant를 호출하지 않는다.
-실제 지표·답변 품질은 run으로 별도 측정해야 한다.
+2026-11-17 로컬 검증에서 평가 관련 테스트 70개가 통과했다.
+312문항·460청크 검증과 대역 검색기를 사용한 전체 312문항 실행·채점·검색어 재사용도 확인했다.
+대역 실행의 네 주 지표 표본 수는 260, T6 nDCG 표본 수는 52였다.
+이는 코드 검증이며 실제 검색 품질 측정이 아니다. 외부 API·Qdrant 실험은 실행하지 않았다.
+
+검사는 청크 순위와 부모 문서 순위의 차이, AND/OR 대체 근거, T6 N/A·분리 집계,
+빈 검색과 실행 실패, 고정 history 전달, 검색어 재사용 시 재작성 호출 없음 등을 포함한다.
+셸의 준비·세 비교 실행 순서, 공통 검색어 전달, 검증 실패·준비 실패 시 중단, 기존 결과 보호는
+가짜 uv 명령을 사용해 검사했으며 실제 실험 API는 호출하지 않았다.
+최초 65문항의 데이터·보고서·결과는 변경하지 않으며, 새 평가와 직접 증감 비교하지 않는다.

@@ -60,7 +60,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_dialogue_setup_is_rejected_before_backend_or_output(self):
         backend, output = FakeBackend(), io.StringIO()
-        with self.assertRaisesRegex(EvaluationInputError, "scenario_cases_v2"):
+        with self.assertRaisesRegex(EvaluationInputError, "independent cases"):
             await run_case(self.data, self.cases["S01-Q2"], backend, mode="dialogue")
         with self.assertRaises(EvaluationInputError):
             await run_suite(self.data, [self.cases["S01-Q1"]], backend, output,
@@ -284,8 +284,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             with patch("glance_core.rag.evaluation.__main__.LiveBackend", side_effect=AssertionError("network")), \
                  patch("glance_core.rag.evaluation.__main__.RagSettings.from_env", side_effect=AssertionError("config")), \
                  patch("sys.stdout", new_callable=io.StringIO), patch("sys.stderr", new_callable=io.StringIO):
-                self.assertEqual(main(["score", "--input", str(raw), "--output", str(report)]), 0)
-                self.assertEqual(main(["score", "--input", str(raw), "--output", str(report)]), 2)
+                self.assertEqual(main(["score", "--cases", str(DATA), "--input", str(raw), "--output", str(report)]), 0)
+                self.assertEqual(main(["score", "--cases", str(DATA), "--input", str(raw), "--output", str(report)]), 2)
             saved = json.loads(report.read_text())
             self.assertTrue(saved["complete"])
             self.assertEqual(saved["summary"]["recall_at_5"]["n"], 1)
@@ -321,7 +321,7 @@ class CliTests(unittest.TestCase):
             args = parser().parse_args(["run", "--mode", "dialogue", "--output", str(output)])
             with patch("glance_core.rag.evaluation.__main__.RagSettings.from_env",
                        side_effect=AssertionError("configuration must not be read")):
-                with self.assertRaisesRegex(EvaluationInputError, "scenario_cases_v2"):
+                with self.assertRaisesRegex(EvaluationInputError, "independent cases"):
                     asyncio.run(execute(args, data, {}))
             self.assertFalse(output.exists())
 

@@ -26,6 +26,7 @@ from ..prompt import REWRITE_INSTRUCTIONS
 from ..runtime import build_retrieval_workflow, build_retriever
 from ..schemas import RagRequest, RetrievalScope
 from .cases import digest
+from .queries import context_digest, input_context
 
 
 def public_settings(settings):
@@ -218,6 +219,13 @@ class LiveBackend:
                 record["sources"] = [item.source_label() for item in result.evidence]
 
             record["status"] = "completed"
+            self._validate_evidence(record["final_evidence"], case)
+            if record["final_evidence"] and not record["candidates"]:
+                raise ValueError("Missing candidate ranking trace")
+            if self.dataset.get("schema_version") == "gta-retrieval-cases-v2":
+                if (record["retrieval_status"] not in ("found", "empty")
+                        or (record["retrieval_status"] == "found") != bool(record["candidates"])):
+                    raise ValueError("Invalid retrieval result for chunk evaluation")
 
         except asyncio.CancelledError:
             record["status"] = "cancelled"
@@ -249,17 +257,31 @@ def validate_execution_cases(selected, mode):
         raise EvaluationInputError("Unknown evaluation mode")
     if mode == "dialogue" and any(case.get("setup") or case.get("precondition") for case in selected):
         raise EvaluationInputError("dialogue is now rewrite-and-retrieve only; use independent cases "
-                                   "(--cases .../scenario_cases_v2.json), without setup or preconditions")
+                                   "without setup or preconditions")
 
 
-async def run_case(dataset, case, backend, *, mode, turn_timeout=120):
+async def run_case(dataset, case, backend, *, mode, turn_timeout=120, query_replay=None):
     """독립 질문 한 개를 실행합니다. 초기 해설·선행 답변·정답 이력은 사용하지 않습니다."""
     validate_execution_cases([case], mode)
-    history = DialogueHistory()
+    chunk_case = dataset.get("schema_version") == "gta-retrieval-cases-v2"
+    public = input_context(case) if chunk_case else None
+    messages = public["history"] if chunk_case else []
+    history = DialogueHistory(max_messages=max(8, len(messages)))
+    for message in messages:
+        if message["role"] == "user":
+            history.add_user(message["content"])
+        else:
+            history.add_assistant(message["content"])
+    # The backend receives no qrels, gold groups, expected facts or annotations.
+    backend_case = ({**public, "id": case["id"], "type": case["type"],
+                     "scenario_id": case["scenario_id"]} if chunk_case else case)
+    question = query_replay["retrieval_query"] if query_replay is not None else case["question"]
+    if query_replay is not None and mode != "retrieval":
+        raise EvaluationInputError("Query replay requires retrieval mode")
     backend.last_record = {}
     try:
         async with asyncio.timeout(turn_timeout):
-            step = await backend.execute(case, case["question"], history)
+            step = await backend.execute(backend_case, question, history)
     except TimeoutError:
         step = {**getattr(backend, "last_record", {}), "status": "timeout"}
     except asyncio.CancelledError:
@@ -271,13 +293,21 @@ async def run_case(dataset, case, backend, *, mode, turn_timeout=120):
     step.setdefault("candidates", [])
     step.setdefault("final_evidence", [])
     step.setdefault("retrieval_status", "not_run")
+    if chunk_case:
+        step.update(question=case["question"], original_query=case["question"],
+                    history=input_context(case)["history"], input_context_sha256=context_digest(case),
+                    query_reused=query_replay is not None)
+        if query_replay is not None:
+            step.update(retrieval_query=question, rewritten_query=query_replay["rewritten_query"],
+                        origin="replayed_retrieval")
     return {**step, "case_id": case["id"], "question": case["question"],
             "steps": [{**step, "step_id": case["id"]}],
             "review": {"status": "not_applicable", "reason": "answer_generation_disabled"}}
 
 
 async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_timeout=120,
-                    progress: Callable[[str, str | None], None] | None = None):
+                    progress: Callable[[str, str | None], None] | None = None,
+                    query_replay=None, query_source=None, repeat_index=1):
     """
     실행 조건을 담은 manifest를 기록하고 선택한 사례를 순차 실행해 JSONL로 저장합니다.
     사례별 실패도 남기고 다음 독립 사례로 진행하며, 취소·저장 오류는 호출자에게 전파합니다.
@@ -285,6 +315,14 @@ async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_
     (case_id, status)를 전달합니다. 선행 턴은 별도 진행 개수로 세지 않습니다.
     """
     validate_execution_cases(selected, mode)
+    if type(repeat_index) is not int or repeat_index < 1:
+        raise EvaluationInputError("Repetition number must be positive")
+    chunk_dataset = dataset.get("schema_version") == "gta-retrieval-cases-v2"
+    if chunk_dataset and settings.retrieval_policy != "always":
+        raise EvaluationInputError("Chunk evaluation requires retrieval-policy always")
+    if query_replay is not None and (mode != "retrieval" or settings.rewrite_mode != "off"
+                                     or set(query_replay) != {c["id"] for c in selected}):
+        raise EvaluationInputError("Query replay requires raw retrieval and all selected queries")
     manifest = {"type": "manifest", "schema_version": "gta-evaluation-run-v1", "run_id": str(uuid4()),
         "started_at": datetime.now(timezone.utc).isoformat(),
         "dataset_sha256": dataset["sha256"], "corpus_sha256": dataset["corpus_sha256"],
@@ -292,8 +330,14 @@ async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_
         "history_policy": "empty", "answer_generation": False,
         "mode_semantics": "rewrite_retrieval_only" if mode == "dialogue" else "raw_retrieval_only",
         "expected_case_ids": [c["id"] for c in selected], "settings": public_settings(settings),
-        "intro_policy": "disabled", "turn_timeout": turn_timeout,
+        "intro_policy": "disabled", "turn_timeout": turn_timeout, "repeat_index": repeat_index,
         "prompt_sha256": {"rewrite": digest(REWRITE_INSTRUCTIONS) if mode == "dialogue" else None}}
+    if chunk_dataset:
+        manifest.update(dataset_schema_version=dataset["schema_version"],
+                        ranking_unit="chunk_id_first_occurrence", history_policy="fixed_per_case",
+                        evaluation_cutoff="ranked_candidates_before_final_k", query_source=query_source,
+                        query_input_policy="replay" if query_replay is not None else "live",
+                        input_context_sha256={c["id"]: context_digest(c) for c in selected})
     
     def write(row):
         """
@@ -307,7 +351,8 @@ async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_
     for case in selected:
         if progress is not None:
             progress(case["id"], None)
-        row = await run_case(dataset, case, backend, mode=mode, turn_timeout=turn_timeout)
+        kwargs = {"query_replay": query_replay[case["id"]]} if query_replay is not None else {}
+        row = await run_case(dataset, case, backend, mode=mode, turn_timeout=turn_timeout, **kwargs)
         write({**row, "type": "case", "run_id": manifest["run_id"]})
         if progress is not None:
             progress(case["id"], row["status"])
