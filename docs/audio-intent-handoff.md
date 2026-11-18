@@ -38,6 +38,19 @@ Core 담당자는 다음 경계를 구현한다.
 
 출력만 보류하는 동안 서버의 기존 RAG/TTS는 계속 진행할 수 있다. Web은 용량 상한을 넘으면 오류로 종료하므로 이 실험이 무제한 음성 보관을 제공하는 것은 아니다. 판별 대기 동안의 추가 생성 비용도 실측한다.
 
+## Core 구현 현황 (feat/core-candidate-audio)
+
+Core가 후보 발화를 처리한다. Web 연결은 아직 없다.
+
+- `session.created`의 `capabilities.candidate_input`이 true일 때만 `candidate_*`를 처리한다. `CANDIDATE_INPUT_ENABLED=0`으로 끄면 false로 알리고 기존처럼 `UNSUPPORTED_EVENT`로 거절한다.
+- `candidate_start`는 해설 턴을 취소하지 않는다. 새 후보가 시작되면 이전 후보(판별 중 포함)의 결과는 버려진다. 오디오는 기존 15초 상한 안에서 여러 binary 프레임으로 나누어 보내도 누적한다.
+- `candidate_end`: Core가 STT를 1회 실행한다(시간 초과 2초, `CANDIDATE_STT_TIMEOUT_S`).
+  - 빈 전사 → `candidate_result(ignore)`만 보낸다. 대화 이력·`auto_done`·턴 기록은 바뀌지 않는다.
+  - 전사 있음 → `candidate_result(request)` → (보류 턴이 진행 중이면) `turn_cancel(barge_in)` → `turn_start(trigger=user_speech, client_utterance_id=후보 ID)` → `transcript` … 순서. 같은 전사를 쓰므로 Web은 `speech_start`·PCM을 다시 보내지 않는다.
+  - 실패 → `candidate_result(error)`, `reason`에 코드(`RATE_LIMIT`, `CANDIDATE_STT_TIMEOUT`, `INTERNAL_ERROR`, `AUDIO_LENGTH_MISMATCH`, `AUDIO_FORMAT_MISMATCH`, `CANDIDATE_TOO_LONG`, `VOICE_NOT_CONFIGURED`, `CANDIDATE_MISMATCH`, `CANDIDATE_INVALIDATED`). 해설 턴은 그대로다. `uncertain`은 아직 보내지 않는다.
+- 작품 변경·보류 턴 교체·`candidate_cancel`·연결 종료는 후보를 폐기한다. 폐기된 판별의 늦은 결과는 `CANDIDATE_INVALIDATED`로 알리고 새 턴을 만들지 않는다.
+- 후보 결과마다 `candidate_result session_id=… candidate_id=… decision=… stt_ms=… audio_bytes=… error=…` 로그 1줄을 남긴다.
+
 ## 이벤트 연결 제안
 
 아래 이름과 필드는 **제안이며 아직 wire 계약이 아니다**. 정본인 `apps/core/src/glance_core/api/events.py`에서 확정한 뒤 생산자·소비자를 함께 연결한다.
