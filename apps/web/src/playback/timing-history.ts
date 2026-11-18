@@ -56,8 +56,8 @@ export function clearTimingHistory(storage: Storage): void {
 
 export function csvCell(value: string | number | null | undefined): string {
   let text = value == null ? "" : String(value);
-  // CSV를 스프레드시트로 열 때 식별자나 경로가 수식으로 실행되지 않게 한다.
-  if (/^[\s]*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;
+  // CSV를 스프레드시트로 열 때 식별자나 경로가 수식으로 실행되지 않게 한다. 숫자(음수 포함)는 수식이 아니므로 그대로 둔다.
+  if (typeof value !== "number" && /^[\s]*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;
   return '"' + text.replaceAll('"', '""') + '"';
 }
 

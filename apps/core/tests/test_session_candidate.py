@@ -150,6 +150,48 @@ class SessionCandidateTest(unittest.TestCase):
         self.assertEqual(s.cancel_candidate("other").code, CANDIDATE_MISMATCH)
         self.assertEqual(s.candidate.client_utterance_id, "c1")
 
+    def test_audio_accumulates_and_end_hands_candidate_to_pending_decision(self):
+        s = make_session()
+        s.start_candidate("c1", "held")
+        self.assertTrue(s.add_candidate_audio("c1", b"\x01\x00\x02").ok)
+        self.assertTrue(s.add_candidate_audio("c1", b"\x00").ok)
+        ended = s.end_candidate("c1")
+        self.assertTrue(ended.ok)
+        self.assertEqual(bytes(ended.candidate.pcm), b"\x01\x00\x02\x00")
+        self.assertEqual(ended.candidate.byte_length, 4)
+        self.assertIsNone(s.candidate)
+        self.assertIs(s.pending_decision, ended.candidate)
+
+    def test_over_limit_audio_is_not_kept(self):
+        s = make_session()
+        s.start_candidate("c1")
+        chunk = b"\x00\x00" * (MAX_CANDIDATE_BYTES // 2)
+        self.assertTrue(s.add_candidate_audio("c1", chunk).ok)
+        self.assertEqual(s.add_candidate_audio("c1", b"\x00\x00").code, CANDIDATE_TOO_LONG)
+        self.assertEqual(len(s.candidate.pcm), MAX_CANDIDATE_BYTES)
+        ended = s.end_candidate("c1")
+        self.assertEqual((ended.ok, ended.code), (False, CANDIDATE_TOO_LONG))
+        self.assertEqual(ended.candidate.pcm, bytearray())  # 오류 후보는 오디오를 붙들지 않는다.
+        self.assertIsNone(s.pending_decision)
+
+    def test_pending_decision_dropped_by_new_candidate_cancel_and_artwork_switch(self):
+        s = make_session()
+        show(s, "a")
+        s.start_candidate("c1")
+        s.end_candidate("c1")
+        s.start_candidate("c2")
+        self.assertIsNone(s.pending_decision)  # 새 후보가 이전 판별을 무효화한다.
+
+        s.end_candidate("c2")
+        self.assertTrue(s.cancel_candidate("c2").ok)  # 판별 중 취소
+        self.assertIsNone(s.pending_decision)
+
+        s.start_candidate("c3")
+        s.end_candidate("c3")
+        show(s, "b")
+        self.assertTrue(s.invalidate_stale_candidate())
+        self.assertIsNone(s.pending_decision)
+
 
 if __name__ == "__main__":
     unittest.main()

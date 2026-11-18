@@ -44,7 +44,8 @@ class PlaybackEndEvent(BaseModel):
     turn_id: str = Field(min_length=1, max_length=128)
 
 
-# 후보 발화: 해설 턴을 유지한 채 요청 여부를 판별받는 입력. 아직 Core가 처리하지 않는다(UNSUPPORTED_EVENT).
+# 후보 발화: 해설 턴을 유지한 채 요청 여부를 판별받는 입력. capabilities.candidate_input이 true일 때만 처리하고,
+# 꺼져 있으면 UNSUPPORTED_EVENT로 거절한다. 처리는 orchestration/candidate_audio.py.
 class CandidateStartEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["candidate_start"]

@@ -18,7 +18,8 @@ class SessionSocketTest(unittest.TestCase):
         self.ws = context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
         created = self.ws.receive_json()
-        self.assertEqual(set(created), {"type", "session_id", "mode"})  # capabilities는 아직 광고하지 않는다.
+        self.assertEqual(set(created), {"type", "session_id", "mode", "capabilities"})
+        self.assertEqual(created["capabilities"], {"candidate_input": True})  # 기본은 켜짐
         self.assertEqual(created["type"], "session.created")
 
     def expect_event(self, event_type):
@@ -62,21 +63,6 @@ class SessionSocketTest(unittest.TestCase):
         error = self.ws.receive_json()
         self.assertEqual(error["code"], "UNSUPPORTED_EVENT")
         self.assertIn("speech_start", error["message"])
-
-    def test_candidate_events_are_still_unsupported_without_side_effects(self):
-        turn_id = self.start("U1")
-        for message in (
-            {"type": "candidate_start", "client_utterance_id": "C1", "held_turn_id": turn_id},
-            {"type": "candidate_end", "client_utterance_id": "C1", "byte_length": 320},
-            {"type": "candidate_cancel", "client_utterance_id": "C1"},
-        ):
-            self.ws.send_json(message)
-            error = self.ws.receive_json()
-            self.assertEqual(error["code"], "UNSUPPORTED_EVENT")
-        # 기존 턴은 그대로여서 같은 발화의 misfire가 여전히 그 턴을 취소한다.
-        self.ws.send_json({"type": "speech_misfire", "client_utterance_id": "U1"})
-        cancel = self.expect_event("turn_cancel")
-        self.assertEqual(cancel["payload"]["turn_id"], turn_id)
 
     def test_speech_start_issues_turn_id(self):
         first = self.start("U1")

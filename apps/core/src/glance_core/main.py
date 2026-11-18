@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from glance_core.api.events import (
     MAX_SPEECH_BYTES,
+    Capabilities,
     CandidateCancelEvent,
     CandidateEndEvent,
     CandidateStartEvent,
@@ -31,9 +32,10 @@ from glance_core.api.events import (
 )
 from glance_core.api.turn_records import router as turn_records_router
 from glance_core.clients.fake_vision import FakeVision
-from glance_core.clients.vision import VisionClient
+from glance_core.clients.vision import TIMING_STAGES, VisionClient
 from glance_core.config import Settings
 from glance_core.orchestration.auto_commentary import AutoCommentary
+from glance_core.orchestration.candidate_audio import CandidateResolver, candidate_input_enabled
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.turn_record import TurnRecorder
 from glance_core.orchestration.voice_turn import run_voice_turn
@@ -66,7 +68,8 @@ MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
 UNSUPPORTED_EVENT_MESSAGE = (
     "현재 ping, speech_start, speech_end, speech_misfire, playback_end만 구현되어 있습니다. "
-    "candidate_start, candidate_end, candidate_cancel은 정의만 있고 아직 처리하지 않습니다."
+    "candidate_start, candidate_end, candidate_cancel은 session.created의 "
+    "capabilities.candidate_input이 true일 때만 처리합니다."
 )
 
 
@@ -168,14 +171,23 @@ async def ready():
     raise HTTPException(503, detail="인식·음성·RAG 구현은 아직 연결되지 않았습니다.")
 
 
-def vision_timing(milliseconds: float) -> str:
-    return f'vision;dur={milliseconds:.1f};desc="Core-Vision gRPC round trip"'
+def server_timing(core_ms: float, vision_ms: float, stages: dict[str, float] | None = None) -> str:
+    """개발용 측정 헤더. core=요청 수신→응답 직전, vision=Core↔Vision gRPC 왕복, v_*=Vision이 알린 단계별 처리 시간."""
+    items = [
+        f'core;dur={core_ms:.1f};desc="Core handling"',
+        f'vision;dur={vision_ms:.1f};desc="Core-Vision gRPC round trip"',
+    ]
+    for stage in TIMING_STAGES:
+        if stages and stage in stages:
+            items.append(f"v_{stage};dur={stages[stage]:.1f}")
+    return ", ".join(items)
 
 
 @app.post("/api/sessions/{session_id}/frames")
 async def recognize_frame(
     session_id: str, request: Request, http_response: Response, frame_seq: int = Query(ge=0)
 ):
+    core_started = time.perf_counter()
     session = request.app.state.sessions.get(session_id)
     if session is None:
         raise HTTPException(404, detail="활성 세션이 없습니다.")
@@ -194,12 +206,16 @@ async def recognize_frame(
     # Vision 왕복 시간: gRPC 요청 전송 시작부터 응답 도착까지(전송·Vision 처리 포함). 개발용 측정값으로
     # 응답 본문 계약은 바꾸지 않고 Server-Timing 헤더로 알린다.
     started = time.perf_counter()
+
+    def elapsed_ms(since: float) -> float:
+        return (time.perf_counter() - since) * 1000
+
     try:
-        response = await request.app.state.vision.recognize(
+        reply = await request.app.state.vision.recognize(
             session_id, str(uuid4()), frame_seq, bytes(image)
         )
     except grpc.aio.AioRpcError as error:
-        vision_ms = (time.perf_counter() - started) * 1000
+        vision_ms = elapsed_ms(started)
         status = {
             grpc.StatusCode.UNIMPLEMENTED: 501,
             grpc.StatusCode.DEADLINE_EXCEEDED: 504,
@@ -210,15 +226,17 @@ async def recognize_frame(
         raise HTTPException(
             status,
             detail={"code": error.code().name, "message": error.details()},
-            headers={"Server-Timing": vision_timing(vision_ms)},
+            headers={"Server-Timing": server_timing(elapsed_ms(core_started), vision_ms)},
         ) from error
-    vision_ms = (time.perf_counter() - started) * 1000
-    http_response.headers["Server-Timing"] = vision_timing(vision_ms)
+    vision_ms = elapsed_ms(started)
+    response = reply.response
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
     change = session.artwork.observe(response.outcome, selected)
+    session.invalidate_stale_candidate()  # 작품이 바뀌면 후보 발화(수신·판별 중 포함)를 폐기한다.
     # 자동해설은 WebSocket 연결이 붙인 실행기가 처리한다.
     if session.auto is not None:
         await session.auto.on_observation(response.outcome, change)
+    http_response.headers["Server-Timing"] = server_timing(elapsed_ms(core_started), vision_ms, reply.timings)
     return MessageToDict(response, preserving_proto_field_name=True)
 
 
@@ -272,6 +290,17 @@ async def session_socket(websocket: WebSocket):
         if not task.cancelled():
             task.exception()
 
+    candidate_enabled = candidate_input_enabled()
+    candidate_tasks: set[asyncio.Task] = set()
+    resolver = CandidateResolver(
+        session,
+        send_event=send_json,
+        send_binary=send_bytes,
+        get_voice=lambda: getattr(websocket.app.state, "voice", None),
+        get_rag=lambda: websocket.app.state.rag,
+        get_recorder=lambda: getattr(websocket.app.state, "turn_recorder", None),
+    )
+
     session.auto = AutoCommentary(
         session,
         send_event=send_json,
@@ -282,14 +311,21 @@ async def session_socket(websocket: WebSocket):
     )
 
     try:
-        await send_json(SessionCreatedEvent(session_id=session.session_id).to_wire())
+        await send_json(
+            SessionCreatedEvent(
+                session_id=session.session_id, capabilities=Capabilities(candidate_input=candidate_enabled)
+            ).to_wire()
+        )
         while True:
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
                 break
             data = message.get("bytes")
             if data is not None:
-                if not utterance_open:
+                if candidate_enabled and not utterance_open and session.candidate is not None:
+                    # 후보 발화 오디오. 상한 초과 등 오류는 candidate_end의 candidate_result로 알린다.
+                    session.add_candidate_audio(session.candidate.client_utterance_id, data)
+                elif not utterance_open:
                     await reject("NO_ACTIVE_UTTERANCE", "speech_start 없이 오디오를 보냈습니다.")
                 elif pcm is not None:
                     await reject("AUDIO_DUPLICATE", "한 발화에 오디오를 두 번 보냈습니다.")
@@ -316,7 +352,22 @@ async def session_socket(websocket: WebSocket):
                 )
                 continue
             if isinstance(event, (CandidateStartEvent, CandidateEndEvent, CandidateCancelEvent)):
-                # 이벤트는 정의됐지만 처리는 후속 단계에서 구현한다. 기존 거절 응답과 같다.
+                if candidate_enabled:
+                    if isinstance(event, CandidateStartEvent):
+                        # 해설 턴은 취소하지 않는다. 이전 후보가 있으면 최신 후보로 교체된다.
+                        session.start_candidate(event.client_utterance_id, event.held_turn_id)
+                    elif isinstance(event, CandidateCancelEvent):
+                        session.cancel_candidate(event.client_utterance_id)  # 이미 폐기된 후보의 취소는 무시한다.
+                    else:
+                        ended = session.end_candidate(event.client_utterance_id)
+                        task = asyncio.create_task(
+                            resolver.resolve(event.client_utterance_id, event.byte_length, ended)
+                        )
+                        candidate_tasks.add(task)
+                        task.add_done_callback(candidate_tasks.discard)
+                        task.add_done_callback(consume_turn_result)
+                    continue
+                # 기능이 꺼져 있으면 정의만 있는 이벤트로 취급한다. 기존 거절 응답과 같다.
                 await send_json(
                     {
                         "type": "error",
@@ -390,6 +441,12 @@ async def session_socket(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        # 판별 중인 후보 task를 먼저 멈춰야 연결이 닫힌 뒤 새 턴이 시작되지 않는다.
+        for candidate_task in list(candidate_tasks):
+            candidate_task.cancel()
+        if candidate_tasks:
+            await asyncio.gather(*candidate_tasks, return_exceptions=True)
+        session.pending_decision = session.candidate = None
         turn_task = session.turn_task
         session.auto = None
         session.cancel_turn("disconnect")
