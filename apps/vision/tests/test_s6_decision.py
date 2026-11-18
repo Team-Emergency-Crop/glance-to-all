@@ -72,7 +72,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(catalog["art_01"].artwork_id, "760_85")
         # 17점 모두 확정. RAG 자료에 제목이 없는 record_id는 title이 비어 있다.
         self.assertTrue(all(entry.artwork_id for entry in catalog.values()))
-        self.assertEqual((catalog["art_10"].artwork_id, catalog["art_10"].title), ("760_50000", None))
+        self.assertEqual((catalog["art_10"].artwork_id, catalog["art_10"].title), ("760_50000", "제의에 사용한 용기"))
 
     def test_rejects_bad_values(self):
         with self.assertRaises(ValueError):
