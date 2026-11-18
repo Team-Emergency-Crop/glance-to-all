@@ -174,7 +174,8 @@ OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자�
 | --- | --- | --- |
 | `RAG_RETRIEVAL_POLICY` | `conditional` | `always` 검색 사용 / `conditional` Jev의 검색 필요 여부 사용 |
 | `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 검색 경로에서 재작성 / `conditional` 필요할 때만 |
-| `RAG_RETRIEVAL_MODE` | `dense` | `dense` / `bm25` / `hybrid` |
+| `RAG_RETRIEVAL_MODE` | `hybrid` | `dense` / `bm25` / `hybrid` |
+| `RAG_SEARCH_SCOPE` | `room` | `room`: 현재 전시관·전시실 / `corpus`: 설정한 컬렉션 전체 |
 | `RAG_RERANK_ENABLED` | `false` | `true`일 때 후보를 재정렬한 뒤 최종 개수 제한 |
 | `RAG_DENSE_CANDIDATES`, `RAG_BM25_CANDIDATES` | 각 `20` | 검색기별 최대 후보 수 |
 | `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `5` | 재정렬 후보 수와 최종 근거 수 |
@@ -189,7 +190,8 @@ DB 주소·collection, 모델·차원·공급자별 키는 `.env.example`에 명
 이 값들은 어댑터 연결용 설정이며 설정만 바꿔 실제 SDK나 BM25 색인이 생기지는 않습니다.
 Hybrid 결합은 현재 RRF만 구현했으며 DBSF·가중 결합은 후속 실험입니다.
 
-`RAG_RETRIEVAL_POLICY`는 검색 **수행 여부**, 기존 `RAG_RETRIEVAL_MODE`는 검색 **방식**입니다.
+`RAG_RETRIEVAL_POLICY`는 검색 **수행 여부**, `RAG_RETRIEVAL_MODE`는 검색 **방식**,
+`RAG_SEARCH_SCOPE`는 검색 **대상 범위**입니다.
 검색과 재작성 정책은 독립적이며, 조건부 정책이 하나라도 있으면 `DecisionModel.decide()`를 한 번 호출합니다.
 검색을 생략하면 재작성도 무조건 생략합니다. `always` 검색에서는 Jev의 검색 생략 판단을 적용하지 않습니다.
 
@@ -204,6 +206,39 @@ Hybrid 결합은 현재 RRF만 구현했으며 DBSF·가중 결합은 후속 실
 
 조건부 정책인데 Jev 판단 어댑터가 없거나 재작성을 켰는데 rewriter가 없으면 생성 시 설정 오류를 냅니다.
 BM25/reranker도 선택한 어댑터가 없으면 명시적으로 실패하며 Dense로 몰래 대체하지 않습니다.
+
+### 전시실 검색과 전체 KB 검색
+
+Core에 주입하는 환경변수에서 다음 중 하나를 선택한다. 설정은 RAG 인스턴스 생성 시 읽으므로
+변경한 뒤 앱을 재시작한다. `.env` 파일을 사용하는 실행에서는 RAG 설정 영역에 추가하면 된다.
+
+```dotenv
+# 기존 동작: 현재 작품과 전시관·전시실이 모두 같은 청크
+RAG_SEARCH_SCOPE=room
+```
+
+```dotenv
+# 설정한 RAG_QDRANT_COLLECTION 안의 모든 청크
+RAG_SEARCH_SCOPE=corpus
+```
+
+`room`은 현재 작품의 전시실을 조회하고 Dense·BM25에 같은 nested 필터를 적용한다.
+`corpus`는 전시실 조회와 검색 위치 필터를 생략하고 같은 컬렉션 전체에서 검색한다.
+Hybrid의 두 분기도 같은 범위를 사용한다. 전체 KB 모드가 다른 Qdrant 컬렉션까지 검색하거나
+모든 청크를 반환한다는 뜻은 아니다. 후보 수·RRF·최종 K는 별도 설정을 그대로 사용한다.
+
+전체 KB 모드에서도 현재 `artwork_id`·연결 `record_ids`와 질문·history를 보존한다.
+`linked_to_current_artwork`는 반환 근거가 현재 작품과 연결됐는지를 계속 구분한다.
+다른 작품·시대의 정보는 소속을 명시한 비교·배경 설명에 사용하며 현재 작품의 사실로 옮기지 않는다.
+UNKNOWN·미등록 작품 처리, 작품별 연결 자료 조회, 사전 자동 해설 조회는 기존 동작을 유지한다.
+Core의 입력·출력 계약을 변경하지 않으며 공통 RAG 서비스의 환경 설정으로 선택한다.
+
+생략 시 `room`을 사용하며, 오타·빈 값 등 지원하지 않는 값은 설정 오류로 거절한다.
+전시실 조회 실패를 전체 KB 검색으로 자동 전환하지 않는다.
+Evaluation에서도 `--search-scope room|corpus`를 선택할 수 있다.
+기존 전시실 정답 파일을 corpus에서 사용하면 품질 지표는 N/A다.
+범위 비교에는 [전체 KB 정답 파일](evaluation/data/scenario_cases_v2_corpus.json)을 `--cases`로 지정한다.
+두 범위에서 같은 정답 집합을 사용하며, 실행 방법과 라벨 검토 내용은 [평가 안내](evaluation/README.md)를 따른다.
 
 ### 이전 환경변수에서 전환
 
@@ -247,11 +282,12 @@ Jev 어댑터를 연결하며, 실제 호출에는 유효한 키와 외부 서�
   새 출처를 주장하지 않고, 지칭 대상이나 이전 답변이 없으면 LLM이 확인 질문을 하도록 합니다.
 - 재작성 결과는 검색에만 사용합니다. 생성기는 원래 질문과 원래 문맥을 받습니다.
   빈 재작성은 원질의로 돌아가고, 호출 실패나 잘못된 출력은 예외로 전달합니다.
-- 실제 검색은 현재 작품이 속한 전시관·전시실을 공통 범위로 사용합니다. 현재 작품의
+- `room` 검색은 현재 작품이 속한 전시관·전시실을 공통 범위로 사용합니다. 현재 작품의
   `record_ids`로 `doc_type=exhibit` 자료만 조회하여 `metadata.rooms`의 위치 한 쌍을 확정하고,
   Dense·BM25에 동일한 nested 필터를 전달합니다. 같은 방의 다른 작품과 배경 지식도 후보가 됩니다.
   위치 누락·복수 위치·문서 간 불일치는 오류이며, 전체 검색으로 대체하지 않습니다.
-  전시실 밖의 근거·같은 청크 ID의 내용 충돌도 어댑터 오류입니다.
+  이 모드에서 전시실 밖의 근거는 어댑터 오류입니다. `corpus`는 위치 제한을 적용하지 않으며,
+  두 모드 모두 같은 청크 ID의 내용 충돌·잘못된 근거 형식을 오류로 처리합니다.
 - 생성 입력에는 검색 범위와 근거의 `record_ids`, `rooms`, `linked_to_current_artwork`를 전달합니다.
   다른 작품의 제작 시기·재질·출토지를 현재 작품의 사실로 적용하지 않도록 구분합니다.
   실험실의 연결 자료 목록은 현재 작품의 `record_ids` 필터를 유지합니다.
@@ -275,7 +311,7 @@ Jev 어댑터를 연결하며, 실제 호출에는 유효한 키와 외부 서�
 Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 `RagSettings.from_env()`로 읽고,
 실험실과 동일한 공통 조립·정책 검증을 사용합니다. 검색 `always`/`conditional`,
 재작성 `off`/`always`/`conditional`, Dense/BM25/Hybrid 검색 방식을 조합할 수 있습니다.
-기본값은 `conditional` 검색·`conditional` 재작성·Dense이며, `RAG_DECISION_API_KEY`가 필요합니다.
+기본값은 `conditional` 검색·`conditional` 재작성·전시실 Hybrid이며, `RAG_DECISION_API_KEY`가 필요합니다.
 환경변수로 검색·재작성 모두 고정 정책을 선택하면 Jev 키 없이 사용할 수 있습니다.
 조건부 검색에서 Jev가 검색을 생략하면 전시실 조회·임베딩·검색·재작성 없이 질문·문맥·이력으로 생성합니다.
 `always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다. 실제 reranker는 양쪽 모두 미지원입니다.

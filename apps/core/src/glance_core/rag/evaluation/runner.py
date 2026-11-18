@@ -20,7 +20,7 @@ from glance.v1 import common_pb2
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
 
 from ..adapters import QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
-from ..config import RagConfigurationError, RetrievalMode
+from ..config import RagConfigurationError, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor
 from ..prompt import REWRITE_INSTRUCTIONS
 from ..runtime import build_retrieval_workflow, build_retriever
@@ -34,7 +34,7 @@ def public_settings(settings):
     모델·검색 정책·후보 예산 등 결과 보고서에 공개할 실행 설정을 반환합니다.
     """
     # API 키나 개인 서버 주소가 섞이지 않도록 허용한 설정 이름만 명시합니다.
-    names = ("retrieval_policy", "rewrite_mode", "retrieval_mode", "rerank_enabled",
+    names = ("retrieval_policy", "rewrite_mode", "retrieval_mode", "search_scope", "rerank_enabled",
              "dense_candidates", "bm25_candidates", "final_k", "rrf_k", "bm25_field",
              "bm25_k1", "bm25_b", "embedding_model", "embedding_dimensions",
              "rewrite_model", "decision_model", "min_decision_confidence", "timeout_seconds",
@@ -150,13 +150,20 @@ class LiveBackend:
 
     def _validate_evidence(self, rows, case):
         """
-        검색 후보의 ID·부모 문서·본문을 기준 KB와 대조하고 시나리오의 전시실 범위를 검사합니다.
+        KB 정합성을 대조하고 room 모드에만 전시실 제한을 적용합니다.
         """
         for row in rows:
             expected = self.corpus.get(row["chunk_id"])
+            actual_rooms = row.get("rooms")
+            expected_rooms = expected.get("metadata", {}).get("rooms") if expected else None
             if (not expected or expected["parent_doc_id"] != row["parent_doc_id"]
-                    or expected["text"] != row["text"] or case["room"] not in row["rooms"]):
-                raise ValueError("Returned evidence differs from pinned corpus or room")
+                    or expected["text"] != row["text"]
+                    or not isinstance(actual_rooms, (list, tuple))
+                    or not isinstance(expected_rooms, (list, tuple))
+                    or list(actual_rooms) != list(expected_rooms)):
+                raise ValueError("Returned evidence differs from pinned corpus")
+            if self.settings.search_scope == SearchScope.ROOM and case["room"] not in row["rooms"]:
+                raise ValueError("Returned evidence is outside the selected room")
 
     async def execute(self, case, question, history, *, auto=False):
         """재작성·검색만 실행하고 후보·최종 근거·질의·시간을 기록합니다."""
@@ -169,6 +176,7 @@ class LiveBackend:
             "original_query": question, "rewritten_query": None, "retrieval_query": question,
             "candidates": [], "final_evidence": [], "retrieval_status": "not_run",
             "first_text_ms": None, "answer_generation": False, "status": "running",
+            "search_scope": self.settings.search_scope.value,
             "origin": "rewrite_retrieval" if self.mode == "dialogue" else "retrieval_only"}
         
         def observer(kind, data):
@@ -193,11 +201,13 @@ class LiveBackend:
         try:
             if self.mode == "retrieval":
                 async with asyncio.timeout(self.settings.timeout_seconds):
-                    scope = await QdrantRoomScopeResolver(self.settings, self.client).resolve(
-                        RetrievalScope(case["artwork_id"], (case["artwork_id"],)))
-                    
-                    if asdict(scope.room) != case["room"]:
-                        raise ValueError("Resolved room differs from scenario")
+                    scope = RetrievalScope(case["artwork_id"], (case["artwork_id"],),
+                                           search_scope=self.settings.search_scope)
+                    if self.settings.search_scope == SearchScope.ROOM:
+                        scope = await QdrantRoomScopeResolver(self.settings, self.client).resolve(scope)
+                        if scope.room is None or asdict(scope.room) != case["room"]:
+                            raise ValueError("Resolved room differs from scenario")
+                    record["retrieval_scope"] = asdict(scope)
                     
                     retriever = build_retriever(self.settings, client=self.client, observer=observer,
                                                lexical_processor=self.lexical)
@@ -212,8 +222,13 @@ class LiveBackend:
                 context = build_turn_context(str(uuid4()), str(uuid4()),
                     common_pb2.ArtworkRef(artwork_id=case["artwork_id"], title=case["title"]), 1, history)
                 result = await workflow.retrieve(RagRequest.from_core(context, question))
-                if result.scope is not None and asdict(result.scope.room) != case["room"]:
-                    raise ValueError("Resolved room differs from scenario")
+                if result.scope is not None:
+                    if result.scope.search_scope != self.settings.search_scope:
+                        raise ValueError("Resolved search scope differs from configuration")
+                    if (self.settings.search_scope == SearchScope.ROOM
+                            and (result.scope.room is None or asdict(result.scope.room) != case["room"])):
+                        raise ValueError("Resolved room differs from scenario")
+                    record["retrieval_scope"] = asdict(result.scope)
                 record["final_evidence"] = [asdict(item) for item in result.evidence]
                 record["retrieval_status"] = result.status.value
                 record["sources"] = [item.source_label() for item in result.evidence]
@@ -318,6 +333,8 @@ async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_
     if type(repeat_index) is not int or repeat_index < 1:
         raise EvaluationInputError("Repetition number must be positive")
     chunk_dataset = dataset.get("schema_version") == "gta-retrieval-cases-v2"
+    if not chunk_dataset and settings.search_scope != SearchScope.ROOM:
+        raise EvaluationInputError("Legacy evaluation supports room search only")
     if chunk_dataset and settings.retrieval_policy != "always":
         raise EvaluationInputError("Chunk evaluation requires retrieval-policy always")
     if query_replay is not None and (mode != "retrieval" or settings.rewrite_mode != "off"
@@ -327,6 +344,7 @@ async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_
         "started_at": datetime.now(timezone.utc).isoformat(),
         "dataset_sha256": dataset["sha256"], "corpus_sha256": dataset["corpus_sha256"],
         "scenario_version": dataset["scenario_version"], "mode": mode,
+        "search_scope": settings.search_scope.value,
         "history_policy": "empty", "answer_generation": False,
         "mode_semantics": "rewrite_retrieval_only" if mode == "dialogue" else "raw_retrieval_only",
         "expected_case_ids": [c["id"] for c in selected], "settings": public_settings(settings),
@@ -335,6 +353,7 @@ async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_
     if chunk_dataset:
         manifest.update(dataset_schema_version=dataset["schema_version"],
                         ranking_unit="chunk_id_first_occurrence", history_policy="fixed_per_case",
+                        judgment_scope=dataset["cases"][0].get("judgment_scope", "room"),
                         evaluation_cutoff="ranked_candidates_before_final_k", query_source=query_source,
                         query_input_policy="replay" if query_replay is not None else "live",
                         input_context_sha256={c["id"]: context_digest(c) for c in selected})
@@ -353,6 +372,7 @@ async def run_suite(dataset, selected, backend, output, *, mode, settings, turn_
             progress(case["id"], None)
         kwargs = {"query_replay": query_replay[case["id"]]} if query_replay is not None else {}
         row = await run_case(dataset, case, backend, mode=mode, turn_timeout=turn_timeout, **kwargs)
+        row["search_scope"] = settings.search_scope.value
         write({**row, "type": "case", "run_id": manifest["run_id"]})
         if progress is not None:
             progress(case["id"], row["status"])

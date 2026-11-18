@@ -18,12 +18,28 @@ from tqdm import tqdm
 
 from ..config import RagSettings
 from .cases import load_cases, load_corpus
-from .metrics import score_records
+from .metrics import judgment_coverage, score_records
 from .runner import EvaluationInputError, LiveBackend, run_suite, validate_execution_cases
 from .queries import load_query_replay
 
 DEFAULT_CASES = Path(__file__).resolve().parent / "data/scenrio_cases_v2.json"
 DEFAULT_CHUNKS = Path("data/artifacts/knowledge-index/chunks.jsonl")
+
+
+def label_coverage(dataset, selected, search_scope):
+    """Describe missing judgments without silently assigning zero relevance."""
+    rows = [judgment_coverage(case, dataset["references"], search_scope) for case in selected]
+    complete = sum(row["judgment_complete"] for row in rows)
+    return {"search_scope": search_scope, "cases": len(rows), "complete_cases": complete,
+            "incomplete_cases": len(rows) - complete,
+            "unjudged_chunk_judgments": sum(row["unjudged_scope_chunk_count"] for row in rows),
+            "metrics_ready": complete == len(rows)}
+
+
+def warn_incomplete(coverage):
+    if coverage["incomplete_cases"]:
+        print(f"평가 라벨 부족: {coverage['incomplete_cases']}문항의 검색 범위에 미판정 청크가 있습니다. "
+              "검색 기록은 저장하지만 해당 문항의 품질 지표는 N/A로 처리합니다.", file=sys.stderr)
 
 
 def save_report(path, value):
@@ -65,6 +81,8 @@ def parser():
 
         if name != "score":
             q.add_argument("--chunks", type=Path, default=DEFAULT_CHUNKS)
+            q.add_argument("--search-scope", choices=("room", "corpus"), default="room",
+                           help="Search scope; overrides RAG_SEARCH_SCOPE (default: room)")
 
         if name == "run":
             q.add_argument("--mode", choices=("retrieval", "dialogue"), required=True,
@@ -101,6 +119,9 @@ async def execute(args, dataset, corpus):
         raise ValueError("turn-timeout must be finite and positive")
     if getattr(args, "repeat_index", 1) < 1:
         raise EvaluationInputError("--repeat-index must be positive")
+    search_scope = getattr(args, "search_scope", "room")
+    if dataset.get("schema_version") != "gta-retrieval-cases-v2" and search_scope != "room":
+        raise EvaluationInputError("Legacy evaluation supports room search only")
     
     if args.mode == "retrieval" and (args.retrieval_policy != "always" or args.rewrite_mode != "off"):
         raise ValueError("Retrieval-only comparisons require always/off")
@@ -120,13 +141,16 @@ async def execute(args, dataset, corpus):
     if not selected:
         raise EvaluationInputError("No cases match the selection")
     validate_execution_cases(selected, args.mode)
+    if dataset.get("schema_version") == "gta-retrieval-cases-v2":
+        warn_incomplete(label_coverage(dataset, selected, search_scope))
     query_replay = query_source = None
     if getattr(args, "queries_from", None):
         if args.mode != "retrieval" or args.retrieval_policy != "always" or args.rewrite_mode != "off":
             raise EvaluationInputError("--queries-from requires --mode retrieval --retrieval-policy always --rewrite-mode off")
         query_replay, query_source = load_query_replay(args.queries_from, dataset, selected)
     settings = replace(RagSettings.from_env(), retrieval_mode=args.retrieval_mode,
-                       retrieval_policy=args.retrieval_policy, rewrite_mode=args.rewrite_mode)
+                       retrieval_policy=args.retrieval_policy, rewrite_mode=args.rewrite_mode,
+                       search_scope=search_scope)
     
     if settings.rerank_enabled:
         raise ValueError("Evaluation supports reranking disabled only")
@@ -186,11 +210,18 @@ def main(argv=None):
 
             return 0 if report["complete"] else 2
         
+        if dataset["schema_version"] != "gta-retrieval-cases-v2" and args.search_scope != "room":
+            raise EvaluationInputError("Legacy evaluation supports room search only")
         corpus = load_corpus(args.chunks, dataset)
         if args.command == "validate":
+            coverage = (label_coverage(dataset, dataset["cases"], args.search_scope)
+                        if dataset["schema_version"] == "gta-retrieval-cases-v2" else None)
+            if coverage is not None:
+                warn_incomplete(coverage)
             print(json.dumps({"cases": len(dataset["cases"]), "chunks": len(corpus),
                               "dataset_sha256": dataset["sha256"],
                               "schema_version": dataset["schema_version"],
+                              "label_coverage": coverage,
                               "by_type": dict(Counter(c.get("type") for c in dataset["cases"]))}))
             return 0
         

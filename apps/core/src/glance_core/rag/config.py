@@ -44,6 +44,15 @@ class RetrievalMode(str, Enum):
     HYBRID = "hybrid"
 
 
+class SearchScope(str, Enum):
+    """
+    검색할 청크의 범위. 전체 KB는 설정한 Qdrant 컬렉션 안으로 한정합니다.
+    """
+
+    ROOM = "room"
+    CORPUS = "corpus"
+
+
 class RagConfigurationError(ValueError):
     """
     설정이나 필요한 어댑터가 누락되어 선택한 경로를 실행할 수 없음
@@ -53,7 +62,7 @@ class RagConfigurationError(ValueError):
 @dataclass(frozen=True)
 class RagSettings:
     """
-    외부 호출 없이 생성 가능한 설정. 기본값은 조건부 검색·재작성과 Dense 검색입니다.
+    외부 호출 없이 생성 가능한 설정. 기본값은 조건부 검색·재작성과 전시실 Hybrid 검색입니다.
 
     후보 수는 검색/재정렬 예산이고 final_k는 LLM에 넘길 근거 수입니다.
     min_decision_confidence는 conditional 판단의 생략을 허용할 최소 confidence입니다.
@@ -63,6 +72,7 @@ class RagSettings:
     retrieval_policy: RetrievalPolicy = RetrievalPolicy.CONDITIONAL
     rewrite_mode: RewriteMode = RewriteMode.CONDITIONAL
     retrieval_mode: RetrievalMode = RetrievalMode.HYBRID
+    search_scope: SearchScope = SearchScope.ROOM
     rerank_enabled: bool = False
     dense_candidates: int = 20
     bm25_candidates: int = 20
@@ -94,7 +104,7 @@ class RagSettings:
         """
         for name, enum_type in (
             ("retrieval_policy", RetrievalPolicy), ("rewrite_mode", RewriteMode),
-            ("retrieval_mode", RetrievalMode),
+            ("retrieval_mode", RetrievalMode), ("search_scope", SearchScope),
         ):
             try:
                 object.__setattr__(self, name, enum_type(getattr(self, name)))
@@ -163,6 +173,7 @@ class RagSettings:
         string_fields = {
             "retrieval_policy": "RAG_RETRIEVAL_POLICY", "rewrite_mode": "RAG_REWRITE_MODE",
             "retrieval_mode": "RAG_RETRIEVAL_MODE",
+            "search_scope": "RAG_SEARCH_SCOPE",
             "bm25_field": "RAG_BM25_FIELD",
             "qdrant_url": "RAG_QDRANT_URL", "qdrant_collection": "RAG_QDRANT_COLLECTION",
             "embedding_model": "RAG_EMBEDDING_MODEL", "llm_model": "RAG_LLM_MODEL",

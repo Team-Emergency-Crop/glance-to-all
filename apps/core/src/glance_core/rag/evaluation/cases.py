@@ -14,6 +14,19 @@ from pathlib import Path
 
 CHUNK_SCHEMA = "gta-retrieval-cases-v2"
 QUESTION_TYPES = ("T1", "T2", "T3", "T4", "T5", "T6")
+JUDGMENT_SCOPES = {"all_chunks_in_case_gallery_and_room": "room",
+                   "all_chunks_in_corpus": "corpus"}
+
+
+def judgment_scope(data: dict) -> str:
+    """The annotation universe is independent of the runtime search filter."""
+    policy = data.get("judgment_policy", {})
+    if not isinstance(policy, dict):
+        raise ValueError("Invalid judgment policy")
+    declared = policy.get("qrels_scope", "all_chunks_in_case_gallery_and_room")
+    if not isinstance(declared, str) or declared not in JUDGMENT_SCOPES:
+        raise ValueError("Unsupported judgment scope")
+    return JUDGMENT_SCOPES[declared]
 
 
 def _text(value: object) -> bool:
@@ -67,12 +80,17 @@ def _validate_chunk_dataset(data: dict) -> None:
     policy = data.get("input_policy")
     if policy is not None:
         required = {"answer_generation": False, "intro_generation": False,
-                    "retrieval_policy": "always", "search_scope": "gallery_and_room",
+                    "retrieval_policy": "always",
                     "history": "fixed_per_case_T5_only"}
         if not isinstance(policy, dict) or any(
                 type(policy.get(key)) is not type(value) or policy[key] != value
                 for key, value in required.items()):
             raise ValueError("Incompatible retrieval input policy")
+        # Existing files describe the original room-filtered experiment. Runtime
+        # scope is now a run option, and must not be inferred from this metadata.
+        if policy.get("search_scope") not in ("gallery_and_room", "configurable"):
+            raise ValueError("Incompatible dataset search-scope metadata")
+    label_scope = judgment_scope(data)
     source = data.get("source_documents")
     if source is not None and (not isinstance(source, dict) or not _text(source.get("path"))
                                or not _hash(source.get("sha256"))
@@ -114,12 +132,12 @@ def _validate_chunk_dataset(data: dict) -> None:
         if case["scenario_id"] in scenarios and scenarios[case["scenario_id"]] != case["artwork_id"]:
             raise ValueError("Scenario maps to multiple artworks")
         artworks[case["artwork_id"]], scenarios[case["scenario_id"]] = context, case["artwork_id"]
-        _validate_chunk_case(case, refs)
+        _validate_chunk_case(case, refs, label_scope=label_scope)
     if "composition" in data:
         _validate_composition(data["composition"], cases)
 
 
-def _validate_chunk_case(case: dict, refs: dict) -> None:
+def _validate_chunk_case(case: dict, refs: dict, *, label_scope: str = "room") -> None:
     if (case.get("annotation_unit", "chunk") != "chunk"
             or case.get("setup", []) != [] or case.get("precondition") is not None):
         raise ValueError("Chunk cases must use fixed inputs without generated prerequisites")
@@ -133,9 +151,13 @@ def _validate_chunk_case(case: dict, refs: dict) -> None:
     qrels = case.get("qrels")
     if not isinstance(qrels, dict) or any(type(g) is not int or g not in (0, 1, 2) for g in qrels.values()):
         raise ValueError("Chunk qrels must contain integer grades 0, 1 or 2")
-    scoped = {key for key, ref in refs.items() if case["room"] in ref["rooms"]}
+    scoped = (set(refs) if label_scope == "corpus" else
+              {key for key, ref in refs.items() if case["room"] in ref["rooms"]})
     if set(qrels) != scoped:
-        raise ValueError("Qrels must judge every chunk in the search room, and no others")
+        raise ValueError("Qrels must judge every chunk in the declared judgment scope, and no others")
+    if case.get("judgment_scope", label_scope) != label_scope:
+        raise ValueError("Case judgment scope differs from dataset policy")
+    case["judgment_scope"] = label_scope
     exhibit = [ref for ref in refs.values() if ref["doc_type"] == "exhibit"
                and case["artwork_id"] in ref["record_ids"]]
     if not exhibit or any(ref["rooms"] != [case["room"]] for ref in exhibit):
