@@ -104,13 +104,29 @@ interface CoreSocketCallbacks {
   onError(message: string): void;
   onLog?(message: string): void;
   onTimings?(snapshot: TurnTimingSnapshot): void;
+  /** 후보 발화의 판별 결과. request면 Core가 이어서 turn_cancel → turn_start를 보낸다. */
+  onCandidateResult?(result: CandidateResultNotice): void;
+}
+
+export type CandidateDecision = "request" | "ignore" | "uncertain" | "error";
+export interface CandidateResultNotice {
+  candidateId: string;
+  decision: CandidateDecision;
+  /** error·uncertain의 사유 코드(예: CANDIDATE_INVALIDATED). */
+  reason: string | null;
 }
 
 /** 실제 WS와 기존 수신부를 연결한다. 세션·턴은 Core가 발급한다. */
 export class CoreAudioSocket {
   private socket: WebSocket | null = null;
   private currentSessionId: string | null = null;
-  private utterance: { id: string; state: "recording" | "submitted" | "discarded"; submittedAt?: number } | null = null;
+  private utterance: {
+    id: string; state: "recording" | "submitted" | "discarded"; submittedAt?: number;
+    /** 후보가 request로 확정돼 Core의 turn_start를 기다린다. 보류했던 해설의 turn_cancel이 이 발화를 폐기하지 않게 한다. */
+    awaitingTurn?: boolean;
+  } | null = null;
+  private candidateInput = false;
+  private candidate: { id: string; state: "recording" | "submitted"; submittedAt?: number } | null = null;
   private ref: AudioTurnRef | null = null;
   private lastSeq = -1;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -127,6 +143,8 @@ export class CoreAudioSocket {
 
   get ready() { return !!this.currentSessionId && this.socket?.readyState === WebSocket.OPEN; }
   get sessionId(): string | null { return this.ready ? this.currentSessionId : null; }
+  /** 열린 연결의 session.created가 capabilities.candidate_input = true를 알렸을 때만 true. */
+  get candidateReady(): boolean { return this.ready && this.candidateInput; }
 
   connect(url: string): void {
     if (this.disposed || this.socket) return;
@@ -147,6 +165,7 @@ export class CoreAudioSocket {
 
   speechStart(): string | null {
     if (!this.ready) return null;
+    this.candidateCancel();
     this.finishTimings("cancelled");
     const utteranceId = crypto.randomUUID();
     this.utterance = { id: utteranceId, state: "recording" };
@@ -174,6 +193,47 @@ export class CoreAudioSocket {
       this.discardSpeech();
       this.callbacks.onError(error instanceof Error ? error.message : "음성을 전송하지 못했습니다.");
     }
+  }
+
+  /** 후보 발화를 시작한다. 해설 턴은 취소하지 않으며 이전 후보는 Core가 최신 후보로 교체한다. */
+  candidateStart(heldTurnId: string | null): string | null {
+    if (!this.candidateReady) return null;
+    const candidateId = crypto.randomUUID();
+    const event: Record<string, unknown> = { type: "candidate_start", client_utterance_id: candidateId };
+    if (heldTurnId) event.held_turn_id = heldTurnId;
+    if (!this.send(event)) return null;
+    this.candidate = { id: candidateId, state: "recording" };
+    return candidateId;
+  }
+
+  /** 후보 PCM을 한 메시지로 보내고 candidate_end로 닫는다. 실패하면 후보를 취소하고 false. */
+  candidateEnd(segment: SpeechSegment): boolean {
+    const candidate = this.candidate;
+    if (!this.candidateReady || candidate?.state !== "recording") return false;
+    try {
+      if (segment.sampleRate !== VAD_SAMPLE_RATE || !segment.audio.length || segment.audio.length * 2 > MAX_INPUT_BYTES) {
+        throw new Error("Core 입력은 16kHz mono PCM16이며 최대 15초입니다.");
+      }
+      const pcm = float32ToPcm16(segment.audio);
+      if (this.socket!.bufferedAmount > MAX_INPUT_BYTES) throw new Error("Core 음성 전송이 밀렸습니다. 다시 연결하세요.");
+      this.socket!.send(pcm);
+      candidate.state = "submitted";
+      candidate.submittedAt = performance.now();
+      if (!this.send({ type: "candidate_end", client_utterance_id: candidate.id, byte_length: pcm.byteLength })) return false;
+      return true;
+    } catch (error) {
+      this.candidateCancel();
+      this.callbacks.onError(error instanceof Error ? error.message : "후보 음성을 전송하지 못했습니다.");
+      return false;
+    }
+  }
+
+  /** 진행 중인 후보를 버린다. 이미 결과를 받았거나 후보가 없으면 아무것도 보내지 않는다. */
+  candidateCancel(): void {
+    const candidate = this.candidate;
+    if (!candidate) return;
+    this.candidate = null;
+    if (this.ready) this.send({ type: "candidate_cancel", client_utterance_id: candidate.id });
   }
 
   discardSpeech(): void {
@@ -231,6 +291,8 @@ export class CoreAudioSocket {
     this.timer = null;
     this.currentSessionId = null;
     this.utterance = null;
+    this.candidate = null;
+    this.candidateInput = false;
     this.ref = null;
     this.lastSeq = -1;
     socket?.close();
@@ -310,6 +372,9 @@ export class CoreAudioSocket {
       if (this.timer !== null) clearTimeout(this.timer);
       this.timer = null;
       this.currentSessionId = event.session_id;
+      const capabilities = event.capabilities;
+      this.candidateInput = !!capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
+        && (capabilities as Record<string, unknown>).candidate_input === true;
       this.receiver.connect(this.currentSessionId);
       this.callbacks.onState("ready", "Core 세션 연결 완료.", this.currentSessionId);
       return;
@@ -338,6 +403,7 @@ export class CoreAudioSocket {
       this.finishTimings("cancelled");
       this.ref = ref;
       this.timingStartedAt = utteranceId == null ? performance.now() : this.utterance?.submittedAt ?? performance.now();
+      if (utteranceId != null && this.utterance) this.utterance.awaitingTurn = false;
       this.timings = {
         sessionId: ref.sessionId, turnId: ref.turnId,
         artworkId: id(payload.artwork_id) ? payload.artwork_id : null,
@@ -370,8 +436,24 @@ export class CoreAudioSocket {
         this.finishTimings("cancelled");
         this.receiver.cancel(this.ref!);
         this.ref = null;
-        if (this.utterance) this.utterance.state = "discarded";
+        if (this.utterance && !this.utterance.awaitingTurn) this.utterance.state = "discarded";
       }
+    } else if (event.type === "candidate_result") {
+      const candidateId = payload.client_utterance_id;
+      const decision = payload.result;
+      if (!id(candidateId) || (decision !== "request" && decision !== "ignore" && decision !== "uncertain" && decision !== "error")) {
+        throw new Error("Core 후보 결과가 올바르지 않습니다.");
+      }
+      const candidate = this.candidate;
+      if (!candidate || candidate.id !== candidateId) return; // 취소·교체된 후보의 늦은 결과
+      this.candidate = null;
+      const reason = typeof payload.reason === "string" ? payload.reason : null;
+      this.callbacks.onLog?.(`Core 후보 판별 · ${decision}${reason ? ` · ${reason}` : ""} · 후보=${candidateId}`);
+      if (decision === "request") {
+        // Core가 같은 전사로 사용자 턴을 열고 turn_cancel → turn_start를 보낸다. speech_start·PCM은 다시 보내지 않는다.
+        this.utterance = { id: candidateId, state: "submitted", submittedAt: candidate.submittedAt, awaitingTurn: true };
+      }
+      this.callbacks.onCandidateResult?.({ candidateId, decision, reason });
     } else if (event.type === "error") {
       if (payload.turn_id && !this.currentTurn(payload.turn_id)) return;
       if (payload.client_utterance_id && (payload.client_utterance_id !== this.utterance?.id || this.utterance.state === "discarded")) return;
