@@ -235,6 +235,7 @@ dependencies = [
     { name = "httpx" },
     { name = "kiwipiepy" },
     { name = "pydantic" },
+    { name = "tqdm" },
     { name = "uvicorn" },
     { name = "websockets" },
 ]
@@ -249,6 +250,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "kiwipiepy", specifier = "==0.24.1" },
     { name = "pydantic", specifier = ">=2.10,<3" },
+    { name = "tqdm", specifier = ">=4.67,<5" },
     { name = "uvicorn", specifier = ">=0.35,<1" },
     { name = "websockets", specifier = ">=15,<17" },
 ]

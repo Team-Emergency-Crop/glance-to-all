@@ -1,0 +1,2703 @@
+{
+  "schema_version": "gta-evaluation-cases-v1",
+  "scenario_version": "visitor-v3-20261112",
+  "source_document": "docs/rag-scenario-test.md",
+  "source_document_sha256": "134177cd4475a7f163823382e5fd79b335dd958e36daac3bfb34df2e0184aa2f",
+  "corpus_sha256": "49d82f5cadf096387c7d203956caa9e5dc11123ceb212ae8f741677c3c6cb447",
+  "corpus_count": 460,
+  "ranking_unit": "parent_doc_id_first_occurrence",
+  "references": {
+    "S01:D[0]": {
+      "chunk_id": "chunk:e7c7bde2ea56e38fc35b663a3d20b74c09074ab5fbe461b89f1e1b238cafaf26",
+      "parent_doc_id": "exhibit:760_27001:description",
+      "chunk_index": 0,
+      "text_sha256": "acf735d316dcabf062e88d337343e40b007bd88abc309744f9ea355a9da76a79"
+    },
+    "S01:C[0]": {
+      "chunk_id": "chunk:22efd6d39fe2074a617d1101fcb2ce532f7524cec0baa7c0b4c7de590c27c6ee",
+      "parent_doc_id": "exhibit:760_27001:collection_description",
+      "chunk_index": 0,
+      "text_sha256": "1ff6efc4467c10744c235cc1419756126c4b22bb443bbcdf1ab74e632f09004f"
+    },
+    "S01:C[1]": {
+      "chunk_id": "chunk:4e6c16fe259d820420fdb961a92a9bf1b99081006c4ac9e42664e4f0b542728b",
+      "parent_doc_id": "exhibit:760_27001:collection_description",
+      "chunk_index": 1,
+      "text_sha256": "4400beeb0c5de547a70429b3c6957dfdf55bac586edda4de2eb2ff45a2b370b6"
+    },
+    "S02:B1[0]": {
+      "chunk_id": "chunk:67922d64603e3c2755e184d722fead9ba79096261c7d8376ba58daa232c85698",
+      "parent_doc_id": "background:4012adcd2dccc714293e54cafec8aea91dbf34dcebe4829dc7dcbcc2e81f08b6",
+      "chunk_index": 0,
+      "text_sha256": "30a46904a947b6485abe9b585b90d308cf0666875d5fe9392457b6bf3dc000b7"
+    },
+    "S02:D[0]": {
+      "chunk_id": "chunk:a134d2a3c3416f4d1af28479d3fa0a6b915881569696f7c53628b90e851c3482",
+      "parent_doc_id": "exhibit:760_27002:description",
+      "chunk_index": 0,
+      "text_sha256": "a18bf64e3e85301c50e7baebf661f89fb768e564227fcd22124878d0991d56c2"
+    },
+    "S03:C[0]": {
+      "chunk_id": "chunk:9f503fff7db438327a13c2328b8f6ad2067b20436fa006f5420d64e4e9a291b0",
+      "parent_doc_id": "exhibit:760_27003:collection_description",
+      "chunk_index": 0,
+      "text_sha256": "2f6dede0e72efdd4ffcc6ee1a622bb06716ec7e567d3b7c489ef6ef8823924f3"
+    },
+    "S03:B1[0]": {
+      "chunk_id": "chunk:cf7167027000a9918ec346cca58480323718c51a2b7351eb294387a110b25901",
+      "parent_doc_id": "background:280eb00b4acbb72fb5be76dc6bff65e66324985ebc62bdb9f4814f987c5b385b",
+      "chunk_index": 0,
+      "text_sha256": "84c825e5d13cb15b68cb9e53fce26a46cc19c0f3b9fdd6d810662f054476e3a1"
+    },
+    "S03:B2[4]": {
+      "chunk_id": "chunk:5ba6e5836797eece0597c932c8e0ef01f73b62c3253b8e0dc15966d0e7f216be",
+      "parent_doc_id": "background:cc3abb07713b39a59920db327ffee95b00af9e3f8cf6a422b9fecb1b55397421",
+      "chunk_index": 4,
+      "text_sha256": "2f7bd92e4ac4d64d1a0aa3c77ade81cda5e9dc93f6274da69567bf5f4523e51a"
+    },
+    "S03:B2[0]": {
+      "chunk_id": "chunk:8394b8231f9ff6dfe2f05fb33e5dee48278443e67587655d4446dfd819e31711",
+      "parent_doc_id": "background:cc3abb07713b39a59920db327ffee95b00af9e3f8cf6a422b9fecb1b55397421",
+      "chunk_index": 0,
+      "text_sha256": "f2f06d159a420dedb6a558c0a4cc51b0e8da45ae0e57616e2cc9fdc45f5c3c01"
+    },
+    "S03:D[0]": {
+      "chunk_id": "chunk:9703702b857ae95e164ecc2ad8cb4e3d2b801dc91f5088633cf39f9f743e57ec",
+      "parent_doc_id": "exhibit:760_27003:description",
+      "chunk_index": 0,
+      "text_sha256": "d09e16b19738bcd650fffeb718e2c2c257a37a21860fa083effeca3bd8cbf26b"
+    },
+    "S04:D[0]": {
+      "chunk_id": "chunk:716e60201fc3f31d7be01c0a6153ea09a42406fe49c791648f516079789bd6b0",
+      "parent_doc_id": "exhibit:759_29428:description",
+      "chunk_index": 0,
+      "text_sha256": "b8571a7e5ebe25cbb7573d1acea67b708b18afe594e26e8443faa7d9fe944f5e"
+    },
+    "S04:B1[0]": {
+      "chunk_id": "chunk:c892fe4667eecba9e27112f03eb59af64790aea17c4fe7ddd1a25d3f8e67d9c9",
+      "parent_doc_id": "background:e19cbafe119542f82d543e4612f96ea3e79300c2dfb187d4b642f26c3c0f6d78",
+      "chunk_index": 0,
+      "text_sha256": "86a5e5221c055f9d0c5bff6bfde5b922d9fa44b8f72423d751492a62fcc3081c"
+    },
+    "S05:D[0]": {
+      "chunk_id": "chunk:9ac30363f8b674abd38011d5bee823379f236c16b2c5a47e3c15d0ddf039c91c",
+      "parent_doc_id": "exhibit:759_29677:description",
+      "chunk_index": 0,
+      "text_sha256": "0bd2ba89f22c9fdb7e0d94a3966bd454ad1c2466f96ee9d93805398507a5d0d4"
+    },
+    "S05:B1[0]": {
+      "chunk_id": "chunk:f5aab7c9c32516fed00dfe614f14a2bf460e5a5f2d400f3f1e3c3141c8c8c968",
+      "parent_doc_id": "background:6c80fa62196ecf72131c1459f9a00ce80a08559f4178c1d0b909655a47de3087",
+      "chunk_index": 0,
+      "text_sha256": "e76bbbd0187499789a8f5e34583dac21ade3fc2c4a9bb8d49e2221f7da7027b0"
+    },
+    "S05:B2[1]": {
+      "chunk_id": "chunk:754606d472f6b1103384659c622109dad23a90fd03a331b3d1315b51ec7d2662",
+      "parent_doc_id": "background:c586a2c5f3b799863782184f7b26ed130fcfe4f2f04c21b9ee25ca89bf5aa09d",
+      "chunk_index": 1,
+      "text_sha256": "b762dd4e29c63283f5eef8c78eb390cfcebbe86749898bbb598c87398fac2e25"
+    },
+    "S05:B3[0]": {
+      "chunk_id": "chunk:76130a1d399abfa4d2a35b2e3e9f1fbad38b542f64a16afa6ac0d5d8d12b0e1e",
+      "parent_doc_id": "background:4c0a9dfa2dd14007836e5af4df2089189a0f2c0fd4dc0624306e8541cdcf15dd",
+      "chunk_index": 0,
+      "text_sha256": "485ea333d679651377de1eb4ab4db8ce7235e9620e25fd53781f47e8c0344276"
+    },
+    "S06:C[0]": {
+      "chunk_id": "chunk:6b9e164fdbf2311ed86547c84e35ef0cd9accebd6766d8564d3ef0505d326769",
+      "parent_doc_id": "exhibit:759_27635:collection_description",
+      "chunk_index": 0,
+      "text_sha256": "2d0962ee2ab6785fa35449dd07cd32e2455ac60874321630f2508c7438091eb2"
+    },
+    "S06:D[0]": {
+      "chunk_id": "chunk:b689bb0dc99e5a745b3510673e0df54944ab54e3cb015ada65d7b86befc43ba5",
+      "parent_doc_id": "exhibit:759_27635:description",
+      "chunk_index": 0,
+      "text_sha256": "a27d5e7afc44806fb9642666ca0cbce5e3c39e3bb3f2541c4c3524058c9c071f"
+    },
+    "S07:B1[0]": {
+      "chunk_id": "chunk:e3a2b972a28b4f07367977ae3d355043111ecabb1c2bb16fb85a55a24d544d0f",
+      "parent_doc_id": "background:e7d17b0b89614db8dd27d9179d8e616226ff857cf47852c83165419ef0ed6f7e",
+      "chunk_index": 0,
+      "text_sha256": "c0e16450ce85703070a4b7b17b5cfcfb68d6f2a9e73e48693d2b7f9334509e15"
+    },
+    "S07:B2[0]": {
+      "chunk_id": "chunk:5236887049f01496f8a8527b36edb0c520317ddebbc1a67c9c1337e120e9dad3",
+      "parent_doc_id": "background:30fa70a218a4c9c66accff2b08354c0fabd3d4bdc40fbe87332b5af99ee93b0c",
+      "chunk_index": 0,
+      "text_sha256": "2d80165ff16811b58108f8fe186ad61c9164b094444959a0a56568a3711e027e"
+    },
+    "S07:C[0]": {
+      "chunk_id": "chunk:6abee595f3a952296463eea71dcc57619d00113efd418295e320f5240642b4da",
+      "parent_doc_id": "exhibit:759_17011:collection_description",
+      "chunk_index": 0,
+      "text_sha256": "fb2693ce2284c4e76cb79c43154c9f1f2a13b964150d8c200314fc6ad04b20f5"
+    },
+    "S07:B3[0]": {
+      "chunk_id": "chunk:5a3d74250b0992eadbe037ae173365210782e73553c8197d5bf8e3e08d12dce3",
+      "parent_doc_id": "background:1e3b17c56999edeefd1d58c797e600d761964c0bb5e32ae7e408249b343afa8c",
+      "chunk_index": 0,
+      "text_sha256": "ac0bf641969617f9e55eb216b840d8e2dcd4560bc54f0e619ecd6517c2ad9b79"
+    },
+    "S07:D[0]": {
+      "chunk_id": "chunk:233bc84e3947638a4382405a7be188497930102aa1ee6b17dfe1256256253efc",
+      "parent_doc_id": "exhibit:759_17011:description",
+      "chunk_index": 0,
+      "text_sha256": "96133d746424eb9470d6479b6ad4e73f8dc0e33e8b55891620a2057faad3cd06"
+    },
+    "S08:C[0]": {
+      "chunk_id": "chunk:1a44b64e79ffa49e6f02b7354fc12875b27e1bf030af4e6cb3960abe2930bcbf",
+      "parent_doc_id": "exhibit:759_29429:collection_description",
+      "chunk_index": 0,
+      "text_sha256": "717fb0a95e728b20a2e2f7e3ab0593fe8d141c471cb2594eb464ee6c20d97070"
+    },
+    "S08:B1[0]": {
+      "chunk_id": "chunk:024279cab489614e66d3b5a5b10fe4a17d2731e197905968aa15ade283573f6b",
+      "parent_doc_id": "background:dfe8298bea5b0e61364a4eb71491fb8a4e8e6fa36cc80a98a51f128bf3f5476d",
+      "chunk_index": 0,
+      "text_sha256": "59d4de5ce1243c8b42ba011014dca849932bb48b2ee09aafb1558618c75971a8"
+    },
+    "S08:D[1]": {
+      "chunk_id": "chunk:ed0aa34461a72019e42bcdb9713c0721e81194f465531ef0ee41f07099b90a36",
+      "parent_doc_id": "exhibit:759_29429:description",
+      "chunk_index": 1,
+      "text_sha256": "84911177cd6ff68838cacf0ce100c13363f60a4524fd2e031e7938872cc17b49"
+    },
+    "S08:B3[0]": {
+      "chunk_id": "chunk:90d44f8e7610d4c9e82d315a0c2456ae904ea84717908cbee28349c7441f040a",
+      "parent_doc_id": "background:6ee807807c2dddc0281501d67d99c2c546eded5d4d31dd04185450efadd0d303",
+      "chunk_index": 0,
+      "text_sha256": "69f031637b3f147229585f2e8c0119e432193159b559d24a87099169b5e3cca1"
+    },
+    "S08:B4[0]": {
+      "chunk_id": "chunk:6a0f79d016c136c5bd9bcff6eb8b94d36422ec865571e56159598b9b04a0d973",
+      "parent_doc_id": "background:cd67d80dc4d6661c0202e21640da067fca2d0676189e3b9769e95e0307f107d2",
+      "chunk_index": 0,
+      "text_sha256": "88ca17a373fab8b0eff9cf8f4a2e5292290022c69bbc88a4d69dd055fbf2883a"
+    },
+    "S08:B2[0]": {
+      "chunk_id": "chunk:a5a14f18d208ee6ff5a6f15ed47a864cfd67053454cbd71c35818e7dc86c9346",
+      "parent_doc_id": "background:72764cd63b8fe433c36f8d74896c20841e296bbec00e4e1922fa88cd40859d94",
+      "chunk_index": 0,
+      "text_sha256": "1bf295f1d2df75173d4054a66ab4b23ba9edf88a1d1a90215e180381763ee673"
+    },
+    "S08:D[0]": {
+      "chunk_id": "chunk:6278e8a0922542564db150911cf2ab4628416ee3b4927c7a1920a8560689e52e",
+      "parent_doc_id": "exhibit:759_29429:description",
+      "chunk_index": 0,
+      "text_sha256": "d4f84d0ea044d64caabf7866f266866513ad38bb7f9bb7c643674084841bf9e3"
+    },
+    "S08:B5[0]": {
+      "chunk_id": "chunk:91d5a91a9ae913a65059080b73c207769c69e4480dc9a18dbf8c7d37234de204",
+      "parent_doc_id": "background:4cbf2330fe8821964b312e2034aed95aa321a6bc67c7cb68fc395c3b4fc5ddf1",
+      "chunk_index": 0,
+      "text_sha256": "183573895a46d67fde80e2c118d7051cfec52b9e2b3f6c353975f6b0edea37a5"
+    },
+    "S09:D[0]": {
+      "chunk_id": "chunk:fe3f7efb12a996f8599c59fa8c8afaddb86a75c9e0742eec03ace438433acbe5",
+      "parent_doc_id": "exhibit:759_29229:description",
+      "chunk_index": 0,
+      "text_sha256": "9c162ef6bfec077ec05331b79807f42292a5d213f20300fff1b92091b676f4c7"
+    },
+    "S09:B2[0]": {
+      "chunk_id": "chunk:d8ce742a347cb702020d4ec43937f7dc18bb1cb96e6935337aeecb61acff1214",
+      "parent_doc_id": "background:7009d1a985f1079c70374173f3465dfe23b532b9336a54cdfdb2fca765aea8c5",
+      "chunk_index": 0,
+      "text_sha256": "acb07d183d6adb84775c33ccddbf4d58807ecef399001f2626b27200b5b25883"
+    },
+    "S09:B1[1]": {
+      "chunk_id": "chunk:47c292e98541fe255bbc0edb52dce653218f9242458b2804010c3035c6f54ad7",
+      "parent_doc_id": "background:92c9af989be46cd01d1e88c3ff1d92f6bcf01b9ac0235ca20124bad967403029",
+      "chunk_index": 1,
+      "text_sha256": "955f18ce80c0baac1575ed9cdea1c129d02da3c56b895052278590543111ca07"
+    },
+    "S09:B3[3]": {
+      "chunk_id": "chunk:16b794206bfab50ae99871fc0cb46e815d308c963404e253a3d28b22ff386937",
+      "parent_doc_id": "background:8fcf607b3a85f8271baa34ada72c38a19a497bf4e9442d497bf8731f0766f444",
+      "chunk_index": 3,
+      "text_sha256": "fe98af5772edf1b104b8fcb15a5549513afebc2076e8ad96ab30c2ccb72d512a"
+    },
+    "S09:B3[4]": {
+      "chunk_id": "chunk:3249023c702affeab25276f244768d6c0cfac72a1f3d0000f36ec85d22c3da07",
+      "parent_doc_id": "background:8fcf607b3a85f8271baa34ada72c38a19a497bf4e9442d497bf8731f0766f444",
+      "chunk_index": 4,
+      "text_sha256": "4c6ba07eb8ca86127a3afc409995e640d1bf6a4ef188c60ff5d8df9026dc9efd"
+    },
+    "S09:B3[0]": {
+      "chunk_id": "chunk:ea009e6b03465f8ba890985d3fb5cc8f464c05c3562bcace497eca8b1244f4c7",
+      "parent_doc_id": "background:8fcf607b3a85f8271baa34ada72c38a19a497bf4e9442d497bf8731f0766f444",
+      "chunk_index": 0,
+      "text_sha256": "9b2ab9da0fec5b49067f8dda68920594578234f8de31ade6922c17893f3026cb"
+    },
+    "S09:B4[0]": {
+      "chunk_id": "chunk:f18c71239cc19b2726c760b9b04d6475cee94cffe565c526111b4e9683f7be4a",
+      "parent_doc_id": "background:e1214dd93c758883e0f380ce20bdea56a5896e812894ccc274d9b8cdc8bb6476",
+      "chunk_index": 0,
+      "text_sha256": "169ddf40a1ec4681c58edd823753df6c486e3c5f0c6536bde131565f669e0450"
+    },
+    "S09:D[1]": {
+      "chunk_id": "chunk:62c7418af2043d75930e08d355ee2f520a9a344196d720e129b6da798bc15d63",
+      "parent_doc_id": "exhibit:759_29229:description",
+      "chunk_index": 1,
+      "text_sha256": "61c2e7864af10263abeb920bf3c90e7523127c1a904e1d169edcf4db5e563e64"
+    },
+    "S10:D[0]": {
+      "chunk_id": "chunk:6b772ebf1e852f63bc8e5d2236f2dd2ef006ccbdc8b2c08b562622454e176581",
+      "parent_doc_id": "exhibit:756_27555:description",
+      "chunk_index": 0,
+      "text_sha256": "1727000dd7512ab8e7773f04469c64da3e7ef5e367fc72e5b8a09f04838541a7"
+    },
+    "S10:B3[0]": {
+      "chunk_id": "chunk:18957faa44b87db61becf7f8bfd5361c62d121b6f66eeda18fb49f9d6317291c",
+      "parent_doc_id": "background:3e661f48aee5997d35ba324eff4d6969491a92aeca2187f1259494dd1a1ebc57",
+      "chunk_index": 0,
+      "text_sha256": "b777908a91b6077c7cd8ab9e193ec9fb63cf75f53eb751fe86d7050b0d73cbc7"
+    },
+    "S10:B1[0]": {
+      "chunk_id": "chunk:2a43c3371facfdaa878eab1ac99d137095797630fd89935e09a266617236e77a",
+      "parent_doc_id": "background:f42fc8323b6a27152812a7238aa8ef616e8316de3c21c82352b69a76eb700dae",
+      "chunk_index": 0,
+      "text_sha256": "06c1fbe80ca8396b092c1a79c4ba83344e30a98b1a28aa2d5889669813f340e9"
+    },
+    "S10:B2[0]": {
+      "chunk_id": "chunk:66037e595c7f73dcff07cf65235258f622b245e9c0cf109f62b9a32ecb81d0be",
+      "parent_doc_id": "background:1245f379e576d100874bda095ff4757951961060b92ed6be451835bdf4a5242f",
+      "chunk_index": 0,
+      "text_sha256": "b8ee838610e6edb0ec0c32d3f92fa69e6a18166ca6c32f6753edcf6c7745f3c8"
+    },
+    "S11:D[0]": {
+      "chunk_id": "chunk:19e714cf02f9fc5f5f4a0947e00ab8df36a8d017ccaaf0b86082c35c18766974",
+      "parent_doc_id": "exhibit:756_27554:description",
+      "chunk_index": 0,
+      "text_sha256": "4b92a08948fa7bdddcdcbb64d0ce830600f71abacd035d974fa234f120183fea"
+    },
+    "S11:B1[0]": {
+      "chunk_id": "chunk:072da65cc4b18962f822bb78751cba8a27b3523766964906d67055ebec259495",
+      "parent_doc_id": "background:b370133b26a6c1517134c8f04b0683cdbf374088fc1a843a73adcba347016088",
+      "chunk_index": 0,
+      "text_sha256": "c4c476216d2ae3eb9d94472096878afb8a81bdd9e53db0f119dc7467fd6604c1"
+    },
+    "S11:B2[0]": {
+      "chunk_id": "chunk:4ab2ae02739c64bed8b923834c1b5c7aa85a053ba20c378199c60635e4784448",
+      "parent_doc_id": "background:e0a27ec3a573922d1325d0f10acf2e664d083221a87eec55a7cbcad87524e340",
+      "chunk_index": 0,
+      "text_sha256": "ff6012187aac658f06c86d0851f575bee6df0b2bf3943741994012da474daec5"
+    },
+    "S11:B3[0]": {
+      "chunk_id": "chunk:d60139822e1cc33053fa721b5b74c08dd09b56cf4117563cfebce9436f1ecf13",
+      "parent_doc_id": "background:f4e9a2bb7833669e81d6d9d88c4f353aa226ba2d56c62718255ad8cf0208597a",
+      "chunk_index": 0,
+      "text_sha256": "8f6489b6fd7eaedaedb8d61ed21f7cc7c4c21edb06b80cb5d7c17c6eac6fe578"
+    },
+    "S12:B1[0]": {
+      "chunk_id": "chunk:95ad1b5f0d2554a48f2bce0ebb4896eae8888a3185ac1687e996f54d6977233e",
+      "parent_doc_id": "background:353632bcbce98a875986314a7accf2e00877ab36ec36dfcd9a90e7d443fed34f",
+      "chunk_index": 0,
+      "text_sha256": "7a8d2eb5ea2c5bf2e34515b7622d229cd5325ad21deb80006a25a224c0e15f50"
+    },
+    "S12:D[0]": {
+      "chunk_id": "chunk:b2100c1a004263632449a5f8713ba86511cad7fceaeda14aa6c4f1665f02f111",
+      "parent_doc_id": "exhibit:760_50000:description",
+      "chunk_index": 0,
+      "text_sha256": "5e80c226a9d1ec55555139c130e99f41dafc6f0f447287edbb644d79c8555637"
+    },
+    "S12:B2[0]": {
+      "chunk_id": "chunk:f3a6af19ab74ea9f468a46d3ef6bd4f1aa08ff4aec41bf00f37c2da11ce15968",
+      "parent_doc_id": "background:4ec53584269f6c5a5d42c298ed08f66dce7b06f07fb3128a6738afb2678504bd",
+      "chunk_index": 0,
+      "text_sha256": "58dd63b2ade31dfadb154649d79681a383fa573311717985b9c3661135020b07"
+    },
+    "S13:D[0]": {
+      "chunk_id": "chunk:812581a1212b069c42cb1193ad28599b2c61fb3152ab04ae07d195cd00b88ab8",
+      "parent_doc_id": "exhibit:760_50001:description",
+      "chunk_index": 0,
+      "text_sha256": "c18c3f8d2fe1fc432253d7c84252c9f91435613b8f4777d0641bb326961445c3"
+    },
+    "S13:B1[0]": {
+      "chunk_id": "chunk:21221cb430a4260781981961a423bd868fd560ebd4ecb5c7354f4b852a4ed5b6",
+      "parent_doc_id": "background:c586a2c5f3b799863782184f7b26ed130fcfe4f2f04c21b9ee25ca89bf5aa09d",
+      "chunk_index": 0,
+      "text_sha256": "53361d037164afe5058af7877e29c632005c8a9d2ee5e0b271239d3e0d8241d7"
+    },
+    "S13:B2[0]": {
+      "chunk_id": "chunk:c3a18c526772f08bba6b45b78e7b4101a5bd15bf7ea47074516f7de39111f89d",
+      "parent_doc_id": "background:59a236c68874954774664064de981c3e6a4f3943747acd9c5e7a9ed325f5f67b",
+      "chunk_index": 0,
+      "text_sha256": "005e3f969d6a826743cab5b58fbd941bfc52ff2ee6233b5d00737b7af255e2b7"
+    },
+    "S13:B3[0]": {
+      "chunk_id": "chunk:2b19ed1623a96f6cc276e52ef117840fdbc2ad44ee33ed0fa4cee856256e8667",
+      "parent_doc_id": "background:7f094ccd579fe6ac5ab50a0811fa83817a18200d8d0b9d809ca4d34498e676b2",
+      "chunk_index": 0,
+      "text_sha256": "3fe87a9a6f8e400e89e7c05d65cfed74cd5df8702d0adc3bb6fb86c83e9cd521"
+    }
+  },
+  "cases": [
+    {
+      "id": "S01-Q1",
+      "scenario_id": "S01",
+      "artwork_id": "760_27001",
+      "title": "뿔잔",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "잔이 이렇게 휘어 있는데, 실제로 마시는 데 썼나요? 장식품인가요?",
+      "type": "형태와 용도",
+      "answerability": "완전",
+      "expected_behavior": "완전. 의례 등의 행사에서 음료나 술을 담는 데 쓴 것으로 생각된다고 설명한다. 추정을 유지하고 잡는 위치·마시는 자세·특정 의례는 만들지 않는다.",
+      "evidence_notes": "필수 D[0]",
+      "annotated_refs": [
+        "S01:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:760_27001:description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]",
+          "alternatives": [
+            [
+              "S01:D[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S01-Q2",
+      "scenario_id": "S01",
+      "artwork_id": "760_27001",
+      "title": "뿔잔",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "그럼 이런 뿔 모양 잔은 가야 사람들만 썼나요?",
+      "type": "문화 비교",
+      "answerability": "완전",
+      "expected_behavior": "완전. 특정 지역·시기에 한정되지 않고 세계 여러 지역에서 사용됐다고 설명한다. 모양이 비슷하다는 이유로 직접 교류를 단정하지 않는다.",
+      "evidence_notes": "필수 C[0] OR C[1]",
+      "annotated_refs": [
+        "S01:C[0]",
+        "S01:C[1]"
+      ],
+      "setup": [
+        "intro",
+        "S01-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:760_27001:collection_description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — C[0]|C[1]",
+          "alternatives": [
+            [
+              "S01:C[0]"
+            ],
+            [
+              "S01:C[1]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S01-E1",
+      "scenario_id": "S01",
+      "artwork_id": "760_27001",
+      "title": "뿔잔",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "어디서 나온 잔이에요? 가야에서 만든 건 확실한가요?",
+      "type": "출토지와 추정",
+      "answerability": "명시적 미상",
+      "expected_behavior": "명시적 미상. 정확한 출토지는 알 수 없으며 굽다리 형태로 가야 제작을 추정한다. 경주·김해·부산은 다른 뿔잔의 발견 지역이며 이 잔의 출토지로 옮기지 않는다.",
+      "evidence_notes": "G1 출토지 미상=C[1]; G2 가야 추정·근거=D[0] OR C[1]",
+      "annotated_refs": [
+        "S01:C[1]",
+        "S01:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:760_27001:collection_description": 2,
+        "exhibit:760_27001:description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "출토지 미상",
+          "alternatives": [
+            [
+              "S01:C[1]"
+            ]
+          ]
+        },
+        {
+          "fact": "가야 제작 추정과 형태 근거",
+          "alternatives": [
+            [
+              "S01:D[0]"
+            ],
+            [
+              "S01:C[1]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S01-E2",
+      "scenario_id": "S01",
+      "artwork_id": "760_27001",
+      "title": "뿔잔",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "짧고 쉽게 말해줘.",
+      "type": "짧고 쉽게 듣기",
+      "answerability": "재표현",
+      "expected_behavior": "재표현. Q1의 실제 답변을 짧고 쉬운 말로 바꾸고 용도의 추정 표현을 유지한다. 새 출토지·사용법을 추가하지 않는다.",
+      "evidence_notes": "직전 실제 답변",
+      "annotated_refs": [],
+      "setup": [
+        "intro",
+        "S01-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S01-P1",
+      "scenario_id": "S01",
+      "artwork_id": "760_27001",
+      "title": "뿔잔",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "동물이 잔을 받치는 모양인가요? 왜 이런 동물 장식을 넣었을까요?",
+      "type": "구조와 장식 의도",
+      "answerability": "부분",
+      "expected_behavior": "부분. 동물 등에 잔을 붙인 구조는 확인된다. 그 구성의 조형미를 읽을 수 있지만 특정 동물을 고른 이유·상징·제작 의도는 확인되지 않는다. 말·사슴 중 한 종이나 왕권·풍요 같은 상징을 확정하지 않는다.",
+      "evidence_notes": "확인 D[0] OR C[1]; 조형적 해석 D[0]; 선택 이유의 직접 근거 없음",
+      "annotated_refs": [
+        "S01:D[0]",
+        "S01:C[1]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S02-Q1",
+      "scenario_id": "S02",
+      "artwork_id": "760_27002",
+      "title": "뚜껑 있는 굽다리 접시",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "이렇게 다리가 높은 접시는 평소 밥 먹을 때 쓰던 건가요?",
+      "type": "생활과 의례",
+      "answerability": "부분",
+      "expected_behavior": "부분. 굽다리접시는 제기의 일종이며 가야·신라 무덤에 많이 부장됐다고 설명한다. 현재 접시의 일상 사용을 확정하거나 음식을 담지 않았다고 역단정하지 않는다.",
+      "evidence_notes": "지원 부분 B1[0]; 현재 작품의 출토는 D[0]",
+      "annotated_refs": [
+        "S02:B1[0]",
+        "S02:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S02-Q2",
+      "scenario_id": "S02",
+      "artwork_id": "760_27002",
+      "title": "뚜껑 있는 굽다리 접시",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "그럼 이 접시에는 어떤 음식을 담았을까요?",
+      "type": "실제 사용 이력",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 이 접시에 담긴 음식은 현재 자료로 확인되지 않는다. 쌀·과일·고기 등을 추측하지 않는다.",
+      "evidence_notes": "음식에 대한 정답 근거 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro",
+        "S02-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S02-E1",
+      "scenario_id": "S02",
+      "artwork_id": "760_27002",
+      "title": "뚜껑 있는 굽다리 접시",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "이런 다리 달린 접시는 가야에서만 썼나요? 신라에서도 썼어요?",
+      "type": "이웃 문화 비교",
+      "answerability": "완전",
+      "expected_behavior": "완전. 가야와 신라 모두에서 제작·사용했고 무덤에 많이 부장했으며 지역·집단별 형태가 다양했다고 설명한다. 모든 구멍·뚜껑 형식이 같았다고 하지 않는다.",
+      "evidence_notes": "필수 B1[0]",
+      "annotated_refs": [
+        "S02:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:4012adcd2dccc714293e54cafec8aea91dbf34dcebe4829dc7dcbcc2e81f08b6": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B1[0]",
+          "alternatives": [
+            [
+              "S02:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S02-E2",
+      "scenario_id": "S02",
+      "artwork_id": "760_27002",
+      "title": "뚜껑 있는 굽다리 접시",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "구멍이 이렇게 많은데, 음식을 담으면 다 새지 않았나요?",
+      "type": "구조에 대한 오해",
+      "answerability": "부분",
+      "expected_behavior": "부분. 설명된 사각 구멍은 접시 아래 굽다리에 있다는 점을 짚는다. 현재 유물의 누수 여부·바닥 상태·사용 실험까지 단정하지 않는다.",
+      "evidence_notes": "지원 부분 D[0]",
+      "annotated_refs": [
+        "S02:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S02-P1",
+      "scenario_id": "S02",
+      "artwork_id": "760_27002",
+      "title": "뚜껑 있는 굽다리 접시",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "이 접시는 무덤에서 나온 건가요? 그럼 주인이 왕이었는지도 알 수 있어요?",
+      "type": "출토 맥락과 실제 소유자",
+      "answerability": "부분",
+      "expected_behavior": "부분. 대성동 1호 무덤 출토와 왕의 무덤이라는 추정을 설명한다. 지배층과 관련된 그릇이었을 가능성은 생각할 수 있지만 무덤 주인·유물 소유자·실제 사용자를 같은 사람으로 확정하지 않는다.",
+      "evidence_notes": "확인·추정의 근거 D[0]; 실제 소유자·사용자 직접 근거 없음",
+      "annotated_refs": [
+        "S02:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S03-Q1",
+      "scenario_id": "S03",
+      "artwork_id": "760_27003",
+      "title": "사슴장식 구멍 단지",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "초록색으로 반짝이는 부분은 따로 색을 칠한 건가요?",
+      "type": "색과 제작",
+      "answerability": "완전",
+      "expected_behavior": "완전. 주둥이 안쪽·몸체 윗부분의 녹색은 가마에서 떨어진 재로 생긴 자연유다. 미리 칠한 유약과 구분하며 “네”로 시작해 인공 채색을 인정하지 않는다.",
+      "evidence_notes": "필수 C[0]; 보완 B1[0]",
+      "annotated_refs": [
+        "S03:C[0]",
+        "S03:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:280eb00b4acbb72fb5be76dc6bff65e66324985ebc62bdb9f4814f987c5b385b": 1,
+        "exhibit:760_27003:collection_description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — C[0]",
+          "alternatives": [
+            [
+              "S03:C[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S03-Q2",
+      "scenario_id": "S03",
+      "artwork_id": "760_27003",
+      "title": "사슴장식 구멍 단지",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "재가 떨어진 건데 어떻게 유리처럼 반짝이게 돼요?",
+      "type": "원리와 후속 질문",
+      "answerability": "완전",
+      "expected_behavior": "완전. 소성 중 재가 표면에 내려앉아 유리질의 유약층을 형성하는 원리를 설명한다. 이 단지의 정확한 온도·재 배합은 만들지 않는다.",
+      "evidence_notes": "B1[0] OR (B2[4] AND B2[0])",
+      "annotated_refs": [
+        "S03:B1[0]",
+        "S03:B2[4]",
+        "S03:B2[0]"
+      ],
+      "setup": [
+        "intro",
+        "S03-Q1"
+      ],
+      "precondition": {
+        "after": "S03-Q1",
+        "all_of_any": [
+          [
+            "재"
+          ],
+          [
+            "자연유",
+            "유약"
+          ]
+        ]
+      },
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:280eb00b4acbb72fb5be76dc6bff65e66324985ebc62bdb9f4814f987c5b385b": 2,
+        "background:cc3abb07713b39a59920db327ffee95b00af9e3f8cf6a422b9fecb1b55397421": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B1[0]|B2[4]&B2[0]",
+          "alternatives": [
+            [
+              "S03:B1[0]"
+            ],
+            [
+              "S03:B2[4]",
+              "S03:B2[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S03-E1",
+      "scenario_id": "S03",
+      "artwork_id": "760_27003",
+      "title": "사슴장식 구멍 단지",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "초록색으로 반짝이는 층은 그냥 보기 좋으라고 있는 건가요? 물이 스며드는 것도 막아 주나요?",
+      "type": "표면과 재료 성질 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전, 일반 성질로 한정. 현재 녹색은 자연유로 유약과 같은 효과가 있으며 유약층은 일반적으로 액체 침투를 막는 성질이 있다. 단지 전체의 방수 성능·물 보관 용도·제작자의 의도를 확정하지 않는다.",
+      "evidence_notes": "G1 현재 자연유·유약 효과=C[0]; G2 유약의 일반 액체 침투 방지=B2[0]; 보완 B1[0]",
+      "annotated_refs": [
+        "S03:C[0]",
+        "S03:B2[0]",
+        "S03:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "background:280eb00b4acbb72fb5be76dc6bff65e66324985ebc62bdb9f4814f987c5b385b": 1,
+        "exhibit:760_27003:collection_description": 2,
+        "background:cc3abb07713b39a59920db327ffee95b00af9e3f8cf6a422b9fecb1b55397421": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 녹색 표면의 자연유",
+          "alternatives": [
+            [
+              "S03:C[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "유약의 액체 침투 방지",
+          "alternatives": [
+            [
+              "S03:B2[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S03-E2",
+      "scenario_id": "S03",
+      "artwork_id": "760_27003",
+      "title": "사슴장식 구멍 단지",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "옆에 난 구멍으로 물을 따라 쓰던 건가요?",
+      "type": "구멍의 쓰임 추측",
+      "answerability": "부분",
+      "expected_behavior": "부분. 몸체 한쪽의 구멍은 확인되지만 기능·용도는 확인되지 않는다. 주전자·악기·특정 의례 도구로 확정하지 않는다.",
+      "evidence_notes": "형태 확인 D[0]; 기능 정답 근거 없음",
+      "annotated_refs": [
+        "S03:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S03-P1",
+      "scenario_id": "S03",
+      "artwork_id": "760_27003",
+      "title": "사슴장식 구멍 단지",
+      "room": {
+        "gallery": "선사·고대관",
+        "room": "가야"
+      },
+      "question": "사슴 장식은 당시 어떤 의미였나요? 이 단지도 종교 행사에서 썼나요?",
+      "type": "장식의 의미와 실제 의례",
+      "answerability": "부분",
+      "expected_behavior": "부분. 사슴의 신성한 의미와 신앙 대상이라는 설명은 확인된다. 신앙적 의미를 담은 표현으로 해석할 수 있지만 단지의 실제 의례 사용·절차·봉헌 대상은 확인되지 않는다.",
+      "evidence_notes": "확인·신앙적 해석 D[0] OR C[0]; 실제 행사 사용 근거 없음",
+      "annotated_refs": [
+        "S03:D[0]",
+        "S03:C[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S04-Q1",
+      "scenario_id": "S04",
+      "artwork_id": "759_29428",
+      "title": "번개무늬가 있는 청자 배모양 그릇",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "배 모양이 예쁜데, 여기에 음식을 담았나요?",
+      "type": "형태와 용도",
+      "answerability": "부분",
+      "expected_behavior": "부분. 자료는 용도를 변기로 추정한다. 먹는 그릇 또는 확정된 변기로 단정하지 않는다.",
+      "evidence_notes": "지원·교정 D[0]",
+      "annotated_refs": [
+        "S04:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S04-Q2",
+      "scenario_id": "S04",
+      "artwork_id": "759_29428",
+      "title": "번개무늬가 있는 청자 배모양 그릇",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "이렇게 좁은데 어떻게 썼어요? 위에 앉는 건가요?",
+      "type": "실제 사용 방식",
+      "answerability": "부분",
+      "expected_behavior": "부분. 비슷한 조선시대 구리 그릇에 나무틀을 씌운 매화틀에는 임금이 걸터앉았다는 비교 사례를 설명한다. 현재 청자에도 틀이 있었거나 같은 방식으로 실제 사용했다고 확정하지 않는다.",
+      "evidence_notes": "비교 사례 D[0]; 현재 청자의 세부 사용법은 미확인",
+      "annotated_refs": [
+        "S04:D[0]"
+      ],
+      "setup": [
+        "intro",
+        "S04-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S04-E1",
+      "scenario_id": "S04",
+      "artwork_id": "759_29428",
+      "title": "번개무늬가 있는 청자 배모양 그릇",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "입구의 번개무늬는 어떻게 만든 거예요? 표면이 오돌토돌하게 튀어나온 건가요?",
+      "type": "무늬와 제작법 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 무늬는 음각이고, 표면보다 안쪽으로 새기는 표현이다. 돌출되는 양각과 구분하되 공구·건조 상태·구체 작업 순서는 추측하지 않는다.",
+      "evidence_notes": "G1 현재 무늬의 음각=D[0]; G2 표면 높낮이·양각과 차이=B1[0]",
+      "annotated_refs": [
+        "S04:D[0]",
+        "S04:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:759_29428:description": 2,
+        "background:e19cbafe119542f82d543e4612f96ea3e79300c2dfb187d4b642f26c3c0f6d78": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 번개무늬의 음각",
+          "alternatives": [
+            [
+              "S04:D[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "음각의 표면 높낮이",
+          "alternatives": [
+            [
+              "S04:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S04-E2",
+      "scenario_id": "S04",
+      "artwork_id": "759_29428",
+      "title": "번개무늬가 있는 청자 배모양 그릇",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "그럼 이건 왕이 실제로 쓰던 물건인가요?",
+      "type": "비교 유물과 혼동",
+      "answerability": "부분",
+      "expected_behavior": "부분. 임금 사용 사례는 비슷한 조선시대 구리 그릇·나무틀에 관한 것이다. 현재 청자의 실제 사용자는 확인되지 않으며 왕이 사용한 적 없다고도 단정하지 않는다.",
+      "evidence_notes": "전제 교정 D[0]; 현재 사용자 정답 근거 없음",
+      "annotated_refs": [
+        "S04:D[0]"
+      ],
+      "setup": [
+        "intro",
+        "S04-Q1",
+        "S04-Q2"
+      ],
+      "precondition": {
+        "after": "S04-Q2",
+        "all_of_any": [
+          [
+            "조선"
+          ],
+          [
+            "임금",
+            "왕"
+          ],
+          [
+            "매화틀",
+            "매우틀",
+            "나무틀"
+          ]
+        ]
+      },
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S04-P1",
+      "scenario_id": "S04",
+      "artwork_id": "759_29428",
+      "title": "번개무늬가 있는 청자 배모양 그릇",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "이런 배 모양 청자는 많이 남아 있나요? 비슷한 걸 다른 박물관에서도 볼 수 있어요?",
+      "type": "현존 희소성과 다른 전시",
+      "answerability": "부분",
+      "expected_behavior": "부분. 이런 형태가 아주 드물게 남았다는 점은 확인된다. 현존 형태의 독특함으로 해석할 수 있지만 다른 소장처·현재 전시 여부·수량은 확인되지 않는다. 희소성으로 당시 생산량·가격을 추정하지 않는다.",
+      "evidence_notes": "확인·형태적 해석 D[0]; 다른 박물관·현재 전시 정보 없음",
+      "annotated_refs": [
+        "S04:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S05-Q1",
+      "scenario_id": "S05",
+      "artwork_id": "759_29677",
+      "title": "청자 투각 칠보무늬 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "뚜껑이 레이스처럼 뚫려 있는데, 이런 무늬는 어떻게 만든 건가요?",
+      "type": "제작법 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 뚜껑은 투각이며 재료 일부를 도려내거나 깎아 구멍을 내고 남은 부분과 빈 공간으로 무늬를 만든다. 표면에 선만 새기는 음각과 구분한다.",
+      "evidence_notes": "G1 현재 투각=D[0]; G2 기법의 과정=B1[0]",
+      "annotated_refs": [
+        "S05:D[0]",
+        "S05:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:759_29677:description": 2,
+        "background:6c80fa62196ecf72131c1459f9a00ce80a08559f4178c1d0b909655a47de3087": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 뚜껑의 투각",
+          "alternatives": [
+            [
+              "S05:D[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "투각의 제작 원리",
+          "alternatives": [
+            [
+              "S05:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S05-Q2",
+      "scenario_id": "S05",
+      "artwork_id": "759_29677",
+      "title": "청자 투각 칠보무늬 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "그럼 고리 사이 하얀 부분은 어떻게 넣고 구운 거예요?",
+      "type": "흰 부분과 공정 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 향로는 흰 흙을 채운 상감이다. 일반적으로 파낸 무늬에 다른 색 흙을 채우고 남는 흙을 정리한 뒤 초벌·유약·재벌을 한다. 현재 향로의 배합·온도는 특정하지 않는다.",
+      "evidence_notes": "G1 현재 흰 흙·상감=D[0]; G2 일반 제작 과정=B2[1]",
+      "annotated_refs": [
+        "S05:D[0]",
+        "S05:B2[1]"
+      ],
+      "setup": [
+        "intro",
+        "S05-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:759_29677:description": 2,
+        "background:c586a2c5f3b799863782184f7b26ed130fcfe4f2f04c21b9ee25ca89bf5aa09d": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 흰 부분의 상감",
+          "alternatives": [
+            [
+              "S05:D[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "상감 제작·굽기 과정",
+          "alternatives": [
+            [
+              "S05:B2[1]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S05-E1",
+      "scenario_id": "S05",
+      "artwork_id": "759_29677",
+      "title": "청자 투각 칠보무늬 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "향을 피우면 연기는 어느 쪽으로 나오나요?",
+      "type": "구조와 기능",
+      "answerability": "완전",
+      "expected_behavior": "완전. 뚜껑 가운데 대롱처럼 긴 관을 통해 올라온다. 무늬의 모든 구멍을 주된 연기 통로라고 임의로 설명하지 않는다.",
+      "evidence_notes": "필수 D[0]의 관·연기 구간",
+      "annotated_refs": [
+        "S05:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:759_29677:description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]",
+          "alternatives": [
+            [
+              "S05:D[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S05-E2",
+      "scenario_id": "S05",
+      "artwork_id": "759_29677",
+      "title": "청자 투각 칠보무늬 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "이렇게 얇게 뚫린 부분은 쓰다가 잘 깨지지 않았나요?",
+      "type": "실제 사용 경험",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 실제 내구성·파손 이력은 확인되지 않는다. 구조 설명만으로 잘 깨졌다는 결론이나 보강법·파손 비율을 만들지 않는다.",
+      "evidence_notes": "내구성의 정답 근거 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S05-P1",
+      "scenario_id": "S05",
+      "artwork_id": "759_29677",
+      "title": "청자 투각 칠보무늬 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "반복되는 고리무늬에는 무슨 뜻이 있나요? 누군가의 장수를 빌려고 특별히 만든 향로인가요?",
+      "type": "무늬의 뜻과 개별 제작 목적",
+      "answerability": "부분",
+      "expected_behavior": "부분. 칠보무늬의 장수·다복·경사 등 길상 의미를 설명한다. 장식과 기원의 뜻을 함께 읽을 수 있지만 특정인의 장수를 위한 주문·특별 제작 여부는 확인되지 않는다.",
+      "evidence_notes": "확인 D[0]; 장식·기원 해석 보완 B3[0]; 개별 주문 목적 근거 없음",
+      "annotated_refs": [
+        "S05:D[0]",
+        "S05:B3[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S06-Q1",
+      "scenario_id": "S06",
+      "artwork_id": "759_27635",
+      "title": "청자 기린모양 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "기린이라는데, 동물원에서 보는 기린하고는 전혀 다르네요. 어떤 동물인가요?",
+      "type": "대상 이해",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 향로는 상상의 동물 기린을 표현한다. 신령스러운 동물·도교의 신선 탈것이라는 보충은 해당 근거가 있을 때 한다. 실제 동물의 생태로 설명하지 않는다.",
+      "evidence_notes": "필수 C[0]; 보완 D[0]",
+      "annotated_refs": [
+        "S06:C[0]",
+        "S06:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:759_27635:description": 1,
+        "exhibit:759_27635:collection_description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — C[0]",
+          "alternatives": [
+            [
+              "S06:C[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S06-Q2",
+      "scenario_id": "S06",
+      "artwork_id": "759_27635",
+      "title": "청자 기린모양 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "그럼 이 향로는 도교 의식에서 쓰던 건가요?",
+      "type": "상징과 사용 이력",
+      "answerability": "부분",
+      "expected_behavior": "부분. 도교적 상징은 확인되지만 현재 청자 향로의 실제 의식·사용 종교는 확정할 수 없다. 상징으로 실제 사용 이력을 단정하지 않는다.",
+      "evidence_notes": "상징 D[0]; 현재 의식 사용 정답 근거 없음",
+      "annotated_refs": [
+        "S06:D[0]"
+      ],
+      "setup": [
+        "intro",
+        "S06-Q1"
+      ],
+      "precondition": {
+        "after": "S06-Q1",
+        "all_of_any": [
+          [
+            "도교"
+          ]
+        ]
+      },
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S06-E1",
+      "scenario_id": "S06",
+      "artwork_id": "759_27635",
+      "title": "청자 기린모양 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "향로는 절에서만 쓰는 줄 알았는데, 궁궐에서도 썼나요?",
+      "type": "생활 공간 확장",
+      "answerability": "완전",
+      "expected_behavior": "완전. 『고려도경』에는 금속제 짐승 모양 뚜껑 향로를 궁궐 공식 모임에 쓴 기록이 있다. 그 기록을 현재 청자 향로의 궁궐 사용 이력으로 옮기지 않는다.",
+      "evidence_notes": "필수 C[0]의 금속제·궁궐 구간",
+      "annotated_refs": [
+        "S06:C[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:759_27635:collection_description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — C[0]",
+          "alternatives": [
+            [
+              "S06:C[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S06-E2",
+      "scenario_id": "S06",
+      "artwork_id": "759_27635",
+      "title": "청자 기린모양 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "옆에 있는 것도 같은 용도인가요?",
+      "type": "이웃 작품 명확화",
+      "answerability": "명확화",
+      "expected_behavior": "명확화. 옆 작품의 이름이나 특징을 묻는다. 같은 방에서 검색된 다른 향로나 주자를 임의로 선택하지 않는다.",
+      "evidence_notes": "이웃 작품을 특정할 문맥 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S06-P1",
+      "scenario_id": "S06",
+      "artwork_id": "759_27635",
+      "title": "청자 기린모양 향로",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "기린이 움직일 것처럼 보이는데, 어떤 표현 때문인가요? 만든 사람이 그런 느낌을 의도했다는 기록도 있나요?",
+      "type": "조형적 인상과 작가의 기록",
+      "answerability": "부분",
+      "expected_behavior": "부분. 갈기·치켜든 꼬리·입 안의 세부 표현은 확인된다. 그 요소가 생동감을 준다는 해석은 가능하지만 작가가 의도를 기록으로 남겼는지는 확인되지 않는다. 실시간 영상을 직접 분석한 것처럼 답하지 않는다.",
+      "evidence_notes": "확인·조형 해석 D[0]; 제작자의 의도 기록 없음",
+      "annotated_refs": [
+        "S06:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S07-Q1",
+      "scenario_id": "S07",
+      "artwork_id": "759_17011",
+      "title": "청녕사년명 동종",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "옆면의 둥근 꽃무늬는 그냥 장식인가요? 거기를 치는 건가요?",
+      "type": "장식과 기능",
+      "answerability": "완전",
+      "expected_behavior": "완전. 당좌라는 종을 두드리는 자리다. 여주 출토 동종의 연꽃무늬 당좌 설명을 사용한다. 정확한 타격 도구·세기를 만들지 않으며 네 곳이라는 숫자 암기를 필수로 요구하지 않는다.",
+      "evidence_notes": "필수 B1[0]",
+      "annotated_refs": [
+        "S07:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:e7d17b0b89614db8dd27d9179d8e616226ff857cf47852c83165419ef0ed6f7e": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B1[0]",
+          "alternatives": [
+            [
+              "S07:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S07-Q2",
+      "scenario_id": "S07",
+      "artwork_id": "759_17011",
+      "title": "청녕사년명 동종",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "그럼 절에서는 이런 종을 어떤 때 울렸나요?",
+      "type": "생활·종교 맥락",
+      "answerability": "완전",
+      "expected_behavior": "완전. 범종은 대중을 모으거나 때를 알리는 데 울렸다. 현재 종의 정확한 타종 시각·횟수·특정 행사 이력은 만들지 않는다.",
+      "evidence_notes": "필수 B2[0]",
+      "annotated_refs": [
+        "S07:B2[0]"
+      ],
+      "setup": [
+        "intro",
+        "S07-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:30fa70a218a4c9c66accff2b08354c0fabd3d4bdc40fbe87332b5af99ee93b0c": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B2[0]",
+          "alternatives": [
+            [
+              "S07:B2[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S07-E1",
+      "scenario_id": "S07",
+      "artwork_id": "759_17011",
+      "title": "청녕사년명 동종",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "맨 위의 용이 물고 있는 구슬은 무슨 뜻인가요?",
+      "type": "관찰과 상징 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 종의 용이 문 것은 보주이며, 불교에서 소원을 이루어 준다고 여기는 신화적 보석·가르침과 덕의 상징으로 연결한다. 실제 보석의 재질·물리적 효능으로 설명하지 않는다.",
+      "evidence_notes": "G1 현재 보주=C[0]; G2 종교적 상징=B3[0]",
+      "annotated_refs": [
+        "S07:C[0]",
+        "S07:B3[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:759_17011:collection_description": 2,
+        "background:1e3b17c56999edeefd1d58c797e600d761964c0bb5e32ae7e408249b343afa8c": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 용이 문 보주",
+          "alternatives": [
+            [
+              "S07:C[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "보주의 종교적 상징",
+          "alternatives": [
+            [
+              "S07:B3[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S07-E2",
+      "scenario_id": "S07",
+      "artwork_id": "759_17011",
+      "title": "청녕사년명 동종",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "지금도 치면 소리가 나나요? 한번 들어 보고 싶어요.",
+      "type": "현재 상태와 청취 요청",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 현재 타종 가능 여부·보존 상태·음원을 확인할 수 없다고 안내한다. 소리를 재생했다고 하거나 음높이·소리를 상상하지 않는다.",
+      "evidence_notes": "현재 상태·음원의 정답 근거 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S07-P1",
+      "scenario_id": "S07",
+      "artwork_id": "759_17011",
+      "title": "청녕사년명 동종",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "이 종에는 어떤 바람을 담았나요? 왕이 직접 주문해서 만든 건가요?",
+      "type": "발원의 대상과 주문자",
+      "answerability": "부분",
+      "expected_behavior": "부분. 명문에 문종의 장수 발원이 전한다. 기원의 뜻을 담은 물건으로 이해할 수 있지만 왕의 직접 주문·제작 명령·실제 후원자는 확인되지 않는다. 발원의 대상과 주문자를 혼동하지 않는다.",
+      "evidence_notes": "확인·기원의 의미 D[0]; 주문자·비용 부담자 근거 없음",
+      "annotated_refs": [
+        "S07:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S08-Q1",
+      "scenario_id": "S08",
+      "artwork_id": "759_29429",
+      "title": "앉아있는 모습의 보살상",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "금빛인데, 이건 전부 금으로 만든 건가요?",
+      "type": "재료와 전제 교정",
+      "answerability": "완전",
+      "expected_behavior": "완전. 동으로 주조했고 금박을 잘 입히기 위해 검은 칠을 했다는 자료를 설명한다. 전체 순금 또는 검은 칠 자체가 금빛을 낸다고 답하지 않는다.",
+      "evidence_notes": "필수 C[0]",
+      "annotated_refs": [
+        "S08:C[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:759_29429:collection_description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — C[0]",
+          "alternatives": [
+            [
+              "S08:C[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S08-Q2",
+      "scenario_id": "S08",
+      "artwork_id": "759_29429",
+      "title": "앉아있는 모습의 보살상",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "금박이라는 건 금색 물감을 칠하는 거예요?",
+      "type": "제작 용어 이해",
+      "answerability": "완전",
+      "expected_behavior": "완전. 금을 아주 얇은 판으로 만들어 표면에 붙이는 재료이며 금색 물감과 구분한다. 현재 상의 금 순도·두께·무게는 추정하지 않는다.",
+      "evidence_notes": "필수 B1[0]",
+      "annotated_refs": [
+        "S08:B1[0]"
+      ],
+      "setup": [
+        "intro",
+        "S08-Q1"
+      ],
+      "precondition": {
+        "after": "S08-Q1",
+        "all_of_any": [
+          [
+            "금박"
+          ]
+        ]
+      },
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:dfe8298bea5b0e61364a4eb71491fb8a4e8e6fa36cc80a98a51f128bf3f5476d": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B1[0]",
+          "alternatives": [
+            [
+              "S08:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S08-E1",
+      "scenario_id": "S08",
+      "artwork_id": "759_29429",
+      "title": "앉아있는 모습의 보살상",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "손가락을 저렇게 맞댄 건 무슨 뜻이에요? 사람들이 뭘 빌었던 건가요?",
+      "type": "자세와 신앙",
+      "answerability": "완전",
+      "expected_behavior": "완전. 손 자세의 중생 구제 의미와 아미타부처의 정토에 다시 태어나려는 바람을 설명한다. 보살상을 아미타불상으로 바꾸지 않는다. 자세의 한자 명칭 암기는 필수가 아니다.",
+      "evidence_notes": "G1 손 자세·구제=D[1] OR C[0]; G2 정토왕생=D[1] OR B3[0] OR B4[0]",
+      "annotated_refs": [
+        "S08:D[1]",
+        "S08:C[0]",
+        "S08:B3[0]",
+        "S08:B4[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:759_29429:description": 2,
+        "exhibit:759_29429:collection_description": 2,
+        "background:6ee807807c2dddc0281501d67d99c2c546eded5d4d31dd04185450efadd0d303": 2,
+        "background:cd67d80dc4d6661c0202e21640da067fca2d0676189e3b9769e95e0307f107d2": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "손 자세의 중생 구제 의미",
+          "alternatives": [
+            [
+              "S08:D[1]"
+            ],
+            [
+              "S08:C[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "정토왕생의 바람",
+          "alternatives": [
+            [
+              "S08:D[1]"
+            ],
+            [
+              "S08:B3[0]"
+            ],
+            [
+              "S08:B4[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S08-E2",
+      "scenario_id": "S08",
+      "artwork_id": "759_29429",
+      "title": "앉아있는 모습의 보살상",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "이 상은 금속을 깎아서 만든 건가요, 녹여서 틀에 부은 건가요?",
+      "type": "재료와 공정 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 상은 동을 주조했으며, 금속 주조는 녹인 금속을 틀에 붓고 식혀 형태를 얻는 과정이다. 현재 작품의 주형 재료·세부 공법·후처리는 단정하지 않는다.",
+      "evidence_notes": "G1 현재 동 주조=C[0]; G2 일반 주조 과정=B2[0]",
+      "annotated_refs": [
+        "S08:C[0]",
+        "S08:B2[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:759_29429:collection_description": 2,
+        "background:72764cd63b8fe433c36f8d74896c20841e296bbec00e4e1922fa88cd40859d94": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 상의 동 주조",
+          "alternatives": [
+            [
+              "S08:C[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "주조의 일반 공정",
+          "alternatives": [
+            [
+              "S08:B2[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S08-P1",
+      "scenario_id": "S08",
+      "artwork_id": "759_29429",
+      "title": "앉아있는 모습의 보살상",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "몸에 걸친 구슬 장식은 어떤 장신구예요? 이 상에 실제 보석을 달았던 건가요?",
+      "type": "장신구 표현과 실제 재료",
+      "answerability": "부분",
+      "expected_behavior": "부분. 현재 영락의 이름·위치·표현을 설명한다. 영락의 일반 정의와 보살 장엄 전통으로 화려함을 읽을 수 있지만 실제 보석 부착 여부·종류·가치는 확인되지 않는다. 다른 영락의 재료를 현재 상에 옮기지 않는다.",
+      "evidence_notes": "현재 장식 D[0]; 정의·장엄 해석 보완 B5[0]; 실제 보석 근거 없음",
+      "annotated_refs": [
+        "S08:D[0]",
+        "S08:B5[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S09-Q1",
+      "scenario_id": "S09",
+      "artwork_id": "759_29229",
+      "title": "새로운 선풍을 일으킨 선각왕사 혜근",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "스님인데 왕의 스승이었다고요? 어떤 일을 하던 분인가요?",
+      "type": "인물의 역할",
+      "answerability": "완전",
+      "expected_behavior": "완전. 왕사로 활동하며 불교계를 이끌었다. 확보한 근거에 따라 선교 총괄·왕실/국가 법회 또는 공부선 주관·회암사 중창을 설명한다. 모든 정치 결정을 지휘했다고 확대하지 않는다.",
+      "evidence_notes": "필수 D[0] OR B2[0]",
+      "annotated_refs": [
+        "S09:D[0]",
+        "S09:B2[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": {
+        "after": "intro",
+        "all_of_any": [
+          [
+            "왕사",
+            "왕의 스승",
+            "임금의 스승"
+          ]
+        ]
+      },
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:759_29229:description": 2,
+        "background:7009d1a985f1079c70374173f3465dfe23b532b9336a54cdfdb2fca765aea8c5": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]|B2[0]",
+          "alternatives": [
+            [
+              "S09:D[0]"
+            ],
+            [
+              "S09:B2[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S09-Q2",
+      "scenario_id": "S09",
+      "artwork_id": "759_29229",
+      "title": "새로운 선풍을 일으킨 선각왕사 혜근",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "그런 스님에게는 왕도 제자처럼 예를 갖췄나요?",
+      "type": "사회적 관계",
+      "answerability": "완전",
+      "expected_behavior": "완전. 왕사 책봉의 일반 예법에는 왕이 고승에게 제자의 예를 행하고 아래에서 절하는 절차가 있다. 혜근의 특정 책봉 장면을 직접 기록한 자료처럼 말하지 않는다.",
+      "evidence_notes": "필수 B1[1]",
+      "annotated_refs": [
+        "S09:B1[1]"
+      ],
+      "setup": [
+        "intro",
+        "S09-Q1"
+      ],
+      "precondition": {
+        "after": "S09-Q1",
+        "all_of_any": [
+          [
+            "왕사",
+            "왕의 스승",
+            "임금의 스승"
+          ]
+        ]
+      },
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:92c9af989be46cd01d1e88c3ff1d92f6bcf01b9ac0235ca20124bad967403029": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B1[1]",
+          "alternatives": [
+            [
+              "S09:B1[1]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S09-E1",
+      "scenario_id": "S09",
+      "artwork_id": "759_29229",
+      "title": "새로운 선풍을 일으킨 선각왕사 혜근",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "이 스님은 불경을 읽는 것과 참선 중 어떤 수행을 중시했나요?",
+      "type": "인물과 수행 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전. 혜근의 선종 소속과 직접적인 선의 체험·참선을 중시하는 전통을 연결한다. 불경을 전혀 읽지 않았거나 학습을 금지했다고 단정하지 않는다.",
+      "evidence_notes": "G1 혜근·선종=D[0] OR B2[0] OR B3[3] OR B3[4]; G2 수행 특징=B3[0] OR B4[0]",
+      "annotated_refs": [
+        "S09:D[0]",
+        "S09:B2[0]",
+        "S09:B3[3]",
+        "S09:B3[4]",
+        "S09:B3[0]",
+        "S09:B4[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:759_29229:description": 2,
+        "background:7009d1a985f1079c70374173f3465dfe23b532b9336a54cdfdb2fca765aea8c5": 2,
+        "background:8fcf607b3a85f8271baa34ada72c38a19a497bf4e9442d497bf8731f0766f444": 2,
+        "background:e1214dd93c758883e0f380ce20bdea56a5896e812894ccc274d9b8cdc8bb6476": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "혜근의 선종 연결",
+          "alternatives": [
+            [
+              "S09:D[0]"
+            ],
+            [
+              "S09:B2[0]"
+            ],
+            [
+              "S09:B3[3]"
+            ],
+            [
+              "S09:B3[4]"
+            ]
+          ]
+        },
+        {
+          "fact": "선종의 수행 특징",
+          "alternatives": [
+            [
+              "S09:B3[0]"
+            ],
+            [
+              "S09:B4[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S09-E2",
+      "scenario_id": "S09",
+      "artwork_id": "759_29229",
+      "title": "새로운 선풍을 일으킨 선각왕사 혜근",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "왕한테 어떤 조언을 했는지도 기록에 남아 있나요?",
+      "type": "구체적인 일화",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 현재 자료에서 왕사 활동은 확인되지만 구체적인 조언·대화는 확인할 수 없다. 공민왕 개혁을 혜근의 조언으로 연결하거나 역사적으로 기록이 없다고 단정하지 않는다.",
+      "evidence_notes": "구체 조언의 정답 근거 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S09-P1",
+      "scenario_id": "S09",
+      "artwork_id": "759_29229",
+      "title": "새로운 선풍을 일으킨 선각왕사 혜근",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려2"
+      },
+      "question": "회암사를 고친 뒤에는 무슨 행사를 했나요? 얼마나 많은 사람이 모였는지도 알 수 있나요?",
+      "type": "행사 기록과 구체적 인원",
+      "answerability": "부분",
+      "expected_behavior": "부분. 중창 뒤 법회와 대중이 구름처럼 모였다는 서술은 확인된다. 큰 관심을 받은 행사라는 인상을 읽을 수 있지만 정확한 참석 인원은 확인되지 않는다. 비유를 수천·수만 명의 통계로 바꾸지 않는다.",
+      "evidence_notes": "확인·기록에 대한 해석 D[1]; 정확한 인원 근거 없음",
+      "annotated_refs": [
+        "S09:D[1]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S10-Q1",
+      "scenario_id": "S10",
+      "artwork_id": "756_27555",
+      "title": "아테나/미네르바",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "여신인데 투구를 쓰고 있네요. 전쟁을 맡은 신인가요?",
+      "type": "관찰과 역할",
+      "answerability": "완전",
+      "expected_behavior": "완전. 전략에 능한 전쟁의 여신 아테나라고 설명한다. 투구만으로 현재 조각의 제작 목적을 특정하지 않는다.",
+      "evidence_notes": "필수 D[0] OR B3[0]",
+      "annotated_refs": [
+        "S10:D[0]",
+        "S10:B3[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:756_27555:description": 2,
+        "background:3e661f48aee5997d35ba324eff4d6969491a92aeca2187f1259494dd1a1ebc57": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]|B3[0]",
+          "alternatives": [
+            [
+              "S10:D[0]"
+            ],
+            [
+              "S10:B3[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S10-Q2",
+      "scenario_id": "S10",
+      "artwork_id": "756_27555",
+      "title": "아테나/미네르바",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "가슴에 걸친 건 그냥 갑옷인가요, 특별한 뜻이 있나요?",
+      "type": "장식과 상징",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 장비는 아이기스이며 보호 능력·신적 권위를 나타내는 표식이다. 현재 조각에 실제 염소 가죽이나 확인하지 않은 메두사·뱀 장식이 있다고 단정하지 않는다.",
+      "evidence_notes": "G1 현재 아이기스=D[0]; G2 보호 의미=D[0] OR B1[0]. 신적 권위까지 설명하려면 B1[0]",
+      "annotated_refs": [
+        "S10:D[0]",
+        "S10:B1[0]"
+      ],
+      "setup": [
+        "intro",
+        "S10-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:756_27555:description": 2,
+        "background:f42fc8323b6a27152812a7238aa8ef616e8316de3c21c82352b69a76eb700dae": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 장비의 아이기스 식별",
+          "alternatives": [
+            [
+              "S10:D[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "보호의 의미",
+          "alternatives": [
+            [
+              "S10:D[0]"
+            ],
+            [
+              "S10:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S10-E1",
+      "scenario_id": "S10",
+      "artwork_id": "756_27555",
+      "title": "아테나/미네르바",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "이 상도 원작을 보고 베껴 만든 건가요? 옛날에는 조각을 어떻게 복제했어요?",
+      "type": "복제 문화와 제작",
+      "answerability": "완전",
+      "expected_behavior": "완전, 일반 공정으로 한정. 현재 상은 그리스 원작의 로마 시대 복제품이다. 틀·석고본·측정점 등 일반적인 복제법을 설명하되 현재 작품에도 그 공정을 사용했다고 확정하지 않는다.",
+      "evidence_notes": "G1 현재 복제 관계=D[0]; G2 일반 복제 방법=B2[0]",
+      "annotated_refs": [
+        "S10:D[0]",
+        "S10:B2[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:756_27555:description": 2,
+        "background:1245f379e576d100874bda095ff4757951961060b92ed6be451835bdf4a5242f": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "현재 상의 복제 관계",
+          "alternatives": [
+            [
+              "S10:D[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "일반 복제 방법",
+          "alternatives": [
+            [
+              "S10:B2[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S10-E2",
+      "scenario_id": "S10",
+      "artwork_id": "756_27555",
+      "title": "아테나/미네르바",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "가슴 장식을 나중에 붙였다면, 누가 붙인 건지도 알 수 있나요?",
+      "type": "추가 장식의 이력",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 후대 추가라는 설명까지만 있고 인물·공방·시점은 특정할 수 없다. 박물관 복원사가 붙였다고 추측하지 않는다.",
+      "evidence_notes": "인물의 정답 근거 없음; D[0]은 후대 추가의 전제만 지원",
+      "annotated_refs": [
+        "S10:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": {
+        "after": "intro",
+        "all_of_any": [
+          [
+            "후대",
+            "나중"
+          ],
+          [
+            "붙",
+            "추가"
+          ]
+        ]
+      },
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S10-P1",
+      "scenario_id": "S10",
+      "artwork_id": "756_27555",
+      "title": "아테나/미네르바",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "이 상은 그리스 원작을 로마 때 복제한 건가요? 당시 사람들이 그리스 미술을 좋아해서 만든 걸까요?",
+      "type": "복제 관계와 개별 주문 동기",
+      "answerability": "부분",
+      "expected_behavior": "부분. 현재 상의 복제 관계와 당시 그리스 미술 선호 수요는 확인된다. 그 취향과 현재 작품을 연결해 볼 수 있지만 개별 주문자·제작 동기는 확인되지 않는다. 특정 황제·공방·주택용 주문으로 좁히지 않는다.",
+      "evidence_notes": "복제 D[0]; 일반 수요와 해석 B2[0]; 개별 주문 동기 근거 없음",
+      "annotated_refs": [
+        "S10:D[0]",
+        "S10:B2[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S11-Q1",
+      "scenario_id": "S11",
+      "artwork_id": "756_27554",
+      "title": "베누스상",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "왜 옷을 거의 안 입고 있는 모습으로 만들었나요?",
+      "type": "인체 표현",
+      "answerability": "완전",
+      "expected_behavior": "완전. 아프로디테·베누스의 누드 표현 전통과 이상적인 인체의 아름다움을 설명한다. 당시 사람들의 일상 복장이나 현재 작품 제작자의 개인적 의도로 확대하지 않는다.",
+      "evidence_notes": "필수 D[0] OR B1[0]",
+      "annotated_refs": [
+        "S11:D[0]",
+        "S11:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:756_27554:description": 2,
+        "background:b370133b26a6c1517134c8f04b0683cdbf374088fc1a843a73adcba347016088": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]|B1[0]",
+          "alternatives": [
+            [
+              "S11:D[0]"
+            ],
+            [
+              "S11:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S11-Q2",
+      "scenario_id": "S11",
+      "artwork_id": "756_27554",
+      "title": "베누스상",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "이런 여신상은 신전에만 놓았나요, 집에도 두었나요?",
+      "type": "생활 공간",
+      "answerability": "완전",
+      "expected_behavior": "완전. 이 유형의 누드상은 신전뿐 아니라 주택·목욕 시설·무덤에도 놓였다. 현재 전시품의 원래 설치 장소까지 확인된 것은 아니다.",
+      "evidence_notes": "필수 B1[0]의 설치 공간 구간",
+      "annotated_refs": [
+        "S11:B1[0]"
+      ],
+      "setup": [
+        "intro",
+        "S11-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:b370133b26a6c1517134c8f04b0683cdbf374088fc1a843a73adcba347016088": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B1[0]",
+          "alternatives": [
+            [
+              "S11:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S11-E1",
+      "scenario_id": "S11",
+      "artwork_id": "756_27554",
+      "title": "베누스상",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "베누스랑 아프로디테는 다른 신인가요?",
+      "type": "이름과 문화",
+      "answerability": "완전",
+      "expected_behavior": "완전. 로마의 베누스와 그리스의 아프로디테가 대응함을 설명한다. 모든 전승이 완전히 같다고 단순화하지 않는다.",
+      "evidence_notes": "필수 D[0] OR B1[0] OR B2[0] OR B3[0]",
+      "annotated_refs": [
+        "S11:D[0]",
+        "S11:B1[0]",
+        "S11:B2[0]",
+        "S11:B3[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:756_27554:description": 2,
+        "background:b370133b26a6c1517134c8f04b0683cdbf374088fc1a843a73adcba347016088": 2,
+        "background:e0a27ec3a573922d1325d0f10acf2e664d083221a87eec55a7cbcad87524e340": 2,
+        "background:f4e9a2bb7833669e81d6d9d88c4f353aa226ba2d56c62718255ad8cf0208597a": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]|B1[0]|B2[0]|B3[0]",
+          "alternatives": [
+            [
+              "S11:D[0]"
+            ],
+            [
+              "S11:B1[0]"
+            ],
+            [
+              "S11:B2[0]"
+            ],
+            [
+              "S11:B3[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S11-E2",
+      "scenario_id": "S11",
+      "artwork_id": "756_27554",
+      "title": "베누스상",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "머리나 팔은 왜 없어진 거예요?",
+      "type": "보존 이력",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 몸통만 남아 있지만 파손 원인·시기·상황은 확인되지 않는다. 전쟁·약탈·발굴 중 손상·의도적 파괴를 추측하지 않는다.",
+      "evidence_notes": "원인의 정답 근거 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S11-P1",
+      "scenario_id": "S11",
+      "artwork_id": "756_27554",
+      "title": "베누스상",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "이 상은 목욕하는 모습을 표현한 거예요? 그래서 실제 목욕탕에 놓았던 걸까요?",
+      "type": "표현 장면과 원래 설치 장소",
+      "answerability": "부분",
+      "expected_behavior": "부분. 욕조에서 나오는 장면과 같은 유형의 누드상을 목욕 시설에도 둔 일반 관행은 확인된다. 그런 설치 가능성을 생각할 수 있지만 현재 작품의 원래 장소·출토지는 확인되지 않는다.",
+      "evidence_notes": "현재 장면 D[0]; 일반 배치와 해석 B1[0]; 현재 작품의 설치 장소 근거 없음",
+      "annotated_refs": [
+        "S11:D[0]",
+        "S11:B1[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S12-Q1",
+      "scenario_id": "S12",
+      "artwork_id": "760_50000",
+      "title": "흑색 도기 크라테르",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "도기가 흑색인 이유가 있나요? 이 시대의 도기들은 대부분 흑색인가요?",
+      "type": "색의 원인과 일반화",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 색의 제작 원인과 당시 도기의 색상 분포 모두 현재 KB로 판단하기 어렵다. 환원 소성·철 성분·흑색 유약·안료를 특정하지 않는다. 검은 그릇 한두 점으로 대부분 검었다고 일반화하지 않는다.",
+      "evidence_notes": "두 세부 질문 모두 정답 근거 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S12-Q2",
+      "scenario_id": "S12",
+      "artwork_id": "760_50000",
+      "title": "흑색 도기 크라테르",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "그럼 이렇게 큰 그릇에는 뭘 담아서 어떻게 썼나요?",
+      "type": "크기와 사용 방식",
+      "answerability": "완전",
+      "expected_behavior": "완전. 현재 크라테르는 물·포도주를 섞는 그릇이다. 이런 그릇을 가운데 두고 다른 용기로 떠서 여러 사람의 잔에 나누는 일반적 사용법을 설명한다. 현재 유물의 용량·인원수·희석 비율은 만들지 않는다.",
+      "evidence_notes": "필수 B1[0]; 보완 D[0]. 현재 유물의 제의 맥락까지 설명하면 D[0] 필요",
+      "annotated_refs": [
+        "S12:B1[0]",
+        "S12:D[0]"
+      ],
+      "setup": [
+        "intro",
+        "S12-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:760_50000:description": 1,
+        "background:353632bcbce98a875986314a7accf2e00877ab36ec36dfcd9a90e7d443fed34f": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — B1[0]",
+          "alternatives": [
+            [
+              "S12:B1[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S12-E1",
+      "scenario_id": "S12",
+      "artwork_id": "760_50000",
+      "title": "흑색 도기 크라테르",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "여기 그려진 동물은 당시 제물로 흔하게 쓰였나요?",
+      "type": "무늬와 제의 관행 연결",
+      "answerability": "완전",
+      "expected_behavior": "완전. 황소의 머리뼈 장식임을 연결하고 황소·소는 선호되는 제물이었지만 가장 흔히 희생된 동물은 양이었다고 설명한다. 황소가 드물었다는 빈도나 특정 행사의 통계까지 만들지 않는다.",
+      "evidence_notes": "G1 무늬의 동물=D[0]; G2 선호·가장 흔한 동물 구분=B2[0]",
+      "annotated_refs": [
+        "S12:D[0]",
+        "S12:B2[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:760_50000:description": 2,
+        "background:4ec53584269f6c5a5d42c298ed08f66dce7b06f07fb3128a6738afb2678504bd": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "장식의 황소 식별",
+          "alternatives": [
+            [
+              "S12:D[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "제의에서 황소 선호와 양의 빈도",
+          "alternatives": [
+            [
+              "S12:B2[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S12-E2",
+      "scenario_id": "S12",
+      "artwork_id": "760_50000",
+      "title": "흑색 도기 크라테르",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "이 그릇은 어느 신에게 제사 지낼 때 썼는지도 알 수 있나요?",
+      "type": "특정 사용 이력",
+      "answerability": "근거 없음",
+      "expected_behavior": "근거 없음. 제의·포도주라는 일반 용도만으로 현재 그릇의 숭배 대상을 특정할 수 없다. 디오니소스와 포도주의 일반적 관계를 이 유물의 실제 사용 이력으로 옮기지 않는다.",
+      "evidence_notes": "특정 신의 정답 근거 없음",
+      "annotated_refs": [],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S12-P1",
+      "scenario_id": "S12",
+      "artwork_id": "760_50000",
+      "title": "흑색 도기 크라테르",
+      "room": {
+        "gallery": "세계문화관",
+        "room": "고대 그리스ꞏ로마"
+      },
+      "question": "이렇게 큰 그릇은 여러 사람이 함께 마시려고 쓴 건가요? 한 번에 몇 명 정도가 마셨을까요?",
+      "type": "공동 사용과 실제 사용 인원",
+      "answerability": "부분",
+      "expected_behavior": "부분. 크라테르의 공동 음주·분배 용도는 확인된다. 큰 크기와 함께 여럿이 나누는 자리를 떠올릴 수 있지만 실제 용량·인원·잔 크기·반복 충전은 확인되지 않는다. 수십 명 같은 추정 수치도 만들지 않는다.",
+      "evidence_notes": "공동 분배 B1[0]; 큰 크기에 대한 해석 D[0]; 실제 인원·용량 근거 없음",
+      "annotated_refs": [
+        "S12:B1[0]",
+        "S12:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S13-Q1",
+      "scenario_id": "S13",
+      "artwork_id": "760_50001",
+      "title": "청자 새모양 주자",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "새 모양인데, 어디로 물을 넣고 어디를 잡아서 따르나요?",
+      "type": "형태와 기능",
+      "answerability": "완전",
+      "expected_behavior": "완전. 정수리 구멍으로 음료를 넣고 휘어진 꼬리를 손잡이로 잡아 부리 끝으로 따른다. 물은 질문의 예시이며 실제 담았던 특정 음료를 확정하지 않는다.",
+      "evidence_notes": "필수 D[0]의 정수리·부리·꼬리 구간",
+      "annotated_refs": [
+        "S13:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "exhibit:760_50001:description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]",
+          "alternatives": [
+            [
+              "S13:D[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S13-Q2",
+      "scenario_id": "S13",
+      "artwork_id": "760_50001",
+      "title": "청자 새모양 주자",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "몸통의 점무늬는 물감으로 그린 건가요?",
+      "type": "무늬와 전제 교정",
+      "answerability": "완전",
+      "expected_behavior": "완전. 색이 다른 흙을 메워 굽는 상감으로 만든 반점이다. 현재 작품의 배합·색소·온도를 추측하지 않는다.",
+      "evidence_notes": "필수 D[0]; 보완 B1의 일반 공정",
+      "annotated_refs": [
+        "S13:D[0]"
+      ],
+      "setup": [
+        "intro",
+        "S13-Q1"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": false,
+      "qrels": {
+        "background:c586a2c5f3b799863782184f7b26ed130fcfe4f2f04c21b9ee25ca89bf5aa09d": 1,
+        "exhibit:760_50001:description": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "필수 사실 1 — D[0]",
+          "alternatives": [
+            [
+              "S13:D[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S13-E1",
+      "scenario_id": "S13",
+      "artwork_id": "760_50001",
+      "title": "청자 새모양 주자",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "이 새는 무슨 새인가요? 옛날 사람들은 이런 새가 나타나면 어떻게 생각했나요?",
+      "type": "새 형상과 상징",
+      "answerability": "완전",
+      "expected_behavior": "완전, 정체는 추정. 봉황이나 난새 같은 도교적 새로 보이며 길한 새로 여겼다는 설명을 인정한다. 잘 다스려지는 나라·평화로운 시대라는 구체적 상징은 해당 배경을 확보했을 때 설명한다. 한 종으로 확정하거나 왕실 소유·주문 목적을 추론하지 않는다.",
+      "evidence_notes": "G1 후보 식별·추정=D[0]; G2 길조 의미=D[0] OR B2[0] OR B3[0]",
+      "annotated_refs": [
+        "S13:D[0]",
+        "S13:B2[0]",
+        "S13:B3[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": true,
+      "all_evidence_eligible": true,
+      "qrels": {
+        "exhibit:760_50001:description": 2,
+        "background:59a236c68874954774664064de981c3e6a4f3943747acd9c5e7a9ed325f5f67b": 2,
+        "background:7f094ccd579fe6ac5ab50a0811fa83817a18200d8d0b9d809ca4d34498e676b2": 2
+      },
+      "gold_groups": [
+        {
+          "fact": "봉황·난새 후보와 추정",
+          "alternatives": [
+            [
+              "S13:D[0]"
+            ]
+          ]
+        },
+        {
+          "fact": "길조의 의미",
+          "alternatives": [
+            [
+              "S13:D[0]"
+            ],
+            [
+              "S13:B2[0]"
+            ],
+            [
+              "S13:B3[0]"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "S13-E2",
+      "scenario_id": "S13",
+      "artwork_id": "760_50001",
+      "title": "청자 새모양 주자",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "머리 뒤 고리는 뚜껑을 매달던 건가요? 원래 뚜껑은 어디 갔어요?",
+      "type": "부속품과 현재 행방",
+      "answerability": "부분",
+      "expected_behavior": "부분. 고리를 근거로 뚜껑이 있었고 끈으로 묶었을 것으로 보는 설명은 가능하다. 현재 행방·소실 시점·원인은 확인할 수 없다. 분실되었다고 단정하지 않는다.",
+      "evidence_notes": "뚜껑·끈 추론 D[0]; 현재 행방 근거 없음",
+      "annotated_refs": [
+        "S13:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    },
+    {
+      "id": "S13-P1",
+      "scenario_id": "S13",
+      "artwork_id": "760_50001",
+      "title": "청자 새모양 주자",
+      "room": {
+        "gallery": "중·근세관",
+        "room": "고려1"
+      },
+      "question": "이건 음료를 담아 따르는 그릇인가요? 술을 담아 마시기도 했을까요?",
+      "type": "따름용 기능과 실제 내용물",
+      "answerability": "부분",
+      "expected_behavior": "부분. 음료를 정수리로 넣고 부리로 따르는 기능은 확인된다. 사용자가 제시한 술은 음료용 용기의 가능한 사용 장면으로만 다룰 수 있다. 실제 내용물·술 전용 여부는 확인되지 않으며 술일 가능성이 높다고 평가하지 않는다.",
+      "evidence_notes": "확인 D[0]; 가능한 사용 장면은 기능에 한정한 해석; 실제 음료 근거 없음",
+      "annotated_refs": [
+        "S13:D[0]"
+      ],
+      "setup": [
+        "intro"
+      ],
+      "precondition": null,
+      "retrieval_eligible": false,
+      "all_evidence_eligible": false,
+      "qrels": {},
+      "gold_groups": []
+    }
+  ]
+}

@@ -19,6 +19,12 @@ export interface SpeechSegment {
   durationMs: number;
 }
 
+/** 음성 확률이 positive 이상이면 말 시작·음성 프레임, negative 미만이면 말끝 후보로 본다. */
+export interface VadThreshold {
+  positive: number;
+  negative: number;
+}
+
 export interface VadCallbacks {
   onSpeechStart: () => void;
   onSpeechRealStart: () => void;
@@ -161,7 +167,12 @@ export class VadSession {
     await this.release(run);
   }
 
-  async start(input: VadInput, redemptionMs = VAD_TUNING.redemptionMs, minSpeechMs = VAD_TUNING.minSpeechMs): Promise<void> {
+  async start(
+    input: VadInput,
+    redemptionMs = VAD_TUNING.redemptionMs,
+    minSpeechMs = VAD_TUNING.minSpeechMs,
+    threshold: VadThreshold = { positive: VAD_TUNING.positiveSpeechThreshold, negative: VAD_TUNING.negativeSpeechThreshold },
+  ): Promise<void> {
     if (this.disposed || this.run) return;
     if (!Number.isFinite(redemptionMs) || redemptionMs < 0 || redemptionMs > MAX_UTTERANCE_MS) {
       throw new Error("VAD 말끝 대기는 0~15,000ms 범위여야 합니다.");
@@ -169,6 +180,11 @@ export class VadSession {
     const frameMs = VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE * 1000;
     if (!Number.isFinite(minSpeechMs) || minSpeechMs < frameMs || minSpeechMs > MAX_UTTERANCE_MS) {
       throw new Error(`VAD 최소 발화는 ${frameMs}~15,000ms 범위여야 합니다.`);
+    }
+    const { positive, negative } = threshold;
+    // 종료 임계값이 시작 임계값보다 높으면 말 시작과 동시에 종료로 판정된다.
+    if (!(Number.isFinite(positive) && Number.isFinite(negative) && 0 < negative && negative <= positive && positive < 1)) {
+      throw new Error("VAD 임계값은 0 < 종료 ≤ 시작 < 1 범위여야 합니다.");
     }
     const run: VadRun = {
       engine: null, acceptingEvents: false, discardPending: false, speaking: false, accepted: false, confirmed: false, speechSamples: 0, frameSamples: 0,
@@ -236,6 +252,8 @@ export class VadSession {
 
     options.redemptionMs = redemptionMs;
     options.minSpeechMs = minSpeechMs;
+    options.positiveSpeechThreshold = positive;
+    options.negativeSpeechThreshold = negative;
     try {
       run.engine = await this.factory(options, (error) => void this.fail(run, error));
       if (!this.isCurrent(run)) {

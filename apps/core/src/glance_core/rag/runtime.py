@@ -19,59 +19,89 @@ from .config import RagConfigurationError, RagSettings, RetrievalMode, RewriteMo
 from .llm import PromptAnswerGenerator, PromptQueryRewriter
 from .lexical import KiwiTextProcessor
 from .retriever import ConfigurableRetriever, StaticArtworkResolver
-from .service import RagService
+from .service import RagService, RetrievalWorkflow
 from .trace import TraceObserver
 
 
-def build_rag_service(
-    settings: RagSettings,
-    *,
-    client: httpx.AsyncClient,
-    artwork_to_record_ids: Mapping[str, Sequence[str]],
-    observer: TraceObserver | None = None,
-    lexical_processor=None,
-) -> RagService:
-    """
-    주입된 클라이언트로 선택한 검색 서비스를 조립합니다. 외부 호출이나 종료는 하지 않습니다.
-
-    조건부 정책·재작성은 설정에 따라 기존 어댑터를 연결합니다. collection 검사는
-    호출자가 실행 전에 수행하며, 한 턴의 취소로 공유 클라이언트를 닫지 않습니다.
-    """
+def build_retriever(settings: RagSettings, *, client: httpx.AsyncClient,
+                    observer: TraceObserver | None = None, lexical_processor=None) -> ConfigurableRetriever:
+    """운영·평가가 공유하는 검색기. 검색 전용 실행은 생성·판단 키를 요구하지 않습니다."""
     if settings.rerank_enabled:
-        raise RagConfigurationError("실제 RAG 조립은 재정렬 끔만 지원합니다")
-    if not artwork_to_record_ids:
-        raise RagConfigurationError("확정한 작품과 KB record_ids의 매핑이 필요합니다")
-    resolver = StaticArtworkResolver(artwork_to_record_ids)
+        raise RagConfigurationError("실제 검색 조립은 재정렬 끔만 지원합니다")
+    if client.is_closed:
+        raise RagConfigurationError("검색 조립에는 열린 HTTP 클라이언트가 필요합니다")
     dense = settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID)
     bm25 = settings.retrieval_mode in (RetrievalMode.BM25, RetrievalMode.HYBRID)
-    required = {"RAG_LLM_API_KEY": settings.llm_api_key}
-
-    if dense:
-        required["RAG_EMBEDDING_API_KEY"] = settings.embedding_api_key
-        
-    if settings.requires_decision:
-        required["RAG_DECISION_API_KEY"] = settings.decision_api_key
-    missing = [name for name, value in required.items() if not isinstance(value, str) or not value.strip()]
-    if missing:
-        raise RagConfigurationError("필수 RAG 설정 누락: " + ", ".join(missing))
-    if client.is_closed:
-        raise RagConfigurationError("RAG 조립에는 열린 HTTP 클라이언트가 필요합니다")
-
-    retriever = ConfigurableRetriever(
+    if dense and not settings.embedding_api_key.strip():
+        raise RagConfigurationError("필수 RAG 설정 누락: RAG_EMBEDDING_API_KEY")
+    return ConfigurableRetriever(
         settings, embedder=OpenAIQueryEmbedder(settings, client, observer=observer) if dense else None,
         dense_store=QdrantDenseStore(settings, client) if dense else None,
         bm25_store=QdrantBM25Store(settings, client, lexical_processor=lexical_processor, observer=observer) if bm25 else None,
         observer=observer,
     )
-    return RagService(
-        settings, resolver=resolver, retriever=retriever,
+
+
+def _retrieval_components(
+    settings: RagSettings, *, client: httpx.AsyncClient,
+    artwork_to_record_ids: Mapping[str, Sequence[str]],
+    observer: TraceObserver | None = None, lexical_processor=None,
+) -> dict:
+    """검색에 필요한 의존성만 검증·조립합니다. 네트워크 호출이나 종료는 하지 않습니다."""
+    if settings.rerank_enabled:
+        raise RagConfigurationError("실제 RAG 조립은 재정렬 끔만 지원합니다")
+    if not artwork_to_record_ids:
+        raise RagConfigurationError("확정한 작품과 KB record_ids의 매핑이 필요합니다")
+    resolver = StaticArtworkResolver(artwork_to_record_ids)
+    required = {}
+    if settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID):
+        required["RAG_EMBEDDING_API_KEY"] = settings.embedding_api_key
+    if settings.requires_decision:
+        required["RAG_DECISION_API_KEY"] = settings.decision_api_key
+    if settings.rewrite_mode != RewriteMode.OFF:
+        required["RAG_LLM_API_KEY"] = settings.llm_api_key
+    missing = [name for name, value in required.items() if not isinstance(value, str) or not value.strip()]
+    if missing:
+        raise RagConfigurationError("필수 RAG 설정 누락: " + ", ".join(missing))
+    if client.is_closed:
+        raise RagConfigurationError("RAG 조립에는 열린 HTTP 클라이언트가 필요합니다")
+    return dict(
+        settings=settings, resolver=resolver,
+        retriever=build_retriever(settings, client=client, observer=observer,
+                                  lexical_processor=lexical_processor),
         room_resolver=QdrantRoomScopeResolver(settings, client),
-        generator=PromptAnswerGenerator(OpenAITextModel(settings, client), observer=observer),
         decision_model=JevDecisionModel(settings, client) if settings.requires_decision else None,
         rewriter=PromptQueryRewriter(
             OpenAITextModel(settings, client, model=settings.rewrite_model), observer=observer,
         ) if settings.rewrite_mode != RewriteMode.OFF else None,
         observer=observer,
+    )
+
+
+def build_retrieval_workflow(
+    settings: RagSettings, *, client: httpx.AsyncClient,
+    artwork_to_record_ids: Mapping[str, Sequence[str]],
+    observer: TraceObserver | None = None, lexical_processor=None,
+) -> RetrievalWorkflow:
+    """답변 생성기 없이 공통 판단·재작성·검색만 조립합니다."""
+    return RetrievalWorkflow(**_retrieval_components(
+        settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
+        observer=observer, lexical_processor=lexical_processor,
+    ))
+
+
+def build_rag_service(
+    settings: RagSettings, *, client: httpx.AsyncClient,
+    artwork_to_record_ids: Mapping[str, Sequence[str]],
+    observer: TraceObserver | None = None, lexical_processor=None,
+) -> RagService:
+    """공통 검색 workflow에 답변 생성기를 연결합니다. 호출자가 클라이언트 수명을 소유합니다."""
+    if not isinstance(settings.llm_api_key, str) or not settings.llm_api_key.strip():
+        raise RagConfigurationError("필수 RAG 설정 누락: RAG_LLM_API_KEY")
+    return RagService(
+        **_retrieval_components(settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
+                               observer=observer, lexical_processor=lexical_processor),
+        generator=PromptAnswerGenerator(OpenAITextModel(settings, client), observer=observer),
     )
 
 

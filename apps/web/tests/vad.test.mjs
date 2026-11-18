@@ -102,6 +102,22 @@ test("standalone minimum speech applies per start and rejects settings shorter t
   assert.equal(minimums.length, 4);
 });
 
+test("standalone thresholds apply per start without changing the shared default", async () => {
+  const thresholds = [];
+  const env = harness(async settings => {
+    thresholds.push([settings.positiveSpeechThreshold, settings.negativeSpeechThreshold]);
+    return engine();
+  });
+  await env.session.start(input(), 1400, 400, { positive: 0.5, negative: 0.35 });
+  await env.session.stop();
+  await env.session.start(input()); await env.session.stop();
+  assert.deepEqual(thresholds, [[0.5, 0.35], [0.3, 0.25]]);
+  for (const [positive, negative] of [[0.3, 0.4], [0, 0], [1, 0.5], [0.5, 0], [NaN, 0.3]]) {
+    await assert.rejects(env.session.start(input(), 1400, 400, { positive, negative }), /임계값/);
+  }
+  assert.equal(thresholds.length, 2);
+});
+
 test("misfires and stopped partial speech do not produce completed segments", async () => {
   let options;
   const env = harness(async (settings) => { options = settings; return engine(); });
