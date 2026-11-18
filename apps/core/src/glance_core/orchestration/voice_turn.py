@@ -317,15 +317,64 @@ async def run_voice_turn(
                 transcript = await voice.transcribe(AudioPayload(data=pcm, sample_rate_hz=INPUT_SAMPLE_RATE_HZ))
         finally:
             timings.values["stt_ms"] = timings.elapsed(started)
-        text = transcript.text.strip()
-        trace.question = text
-        if not await emit(TranscriptPayload(turn_id=turn_id, text=text, timings=timings.snapshot())):
-            return False
-        if not text:
-            return await emit(TurnEndPayload(turn_id=turn_id, total_chunks=0, timings=timings.snapshot()))
-        return await _answer(session, turn_id, text, voice, rag, send_binary, emit, phrase_settings, timings, trace)
+        return await _respond_to_transcript(
+            session, turn_id, transcript.text.strip(), voice, rag, send_binary, emit, phrase_settings, timings, trace
+        )
 
     return await _guarded_turn(session, turn_id, send_event, work, timings, trace, recorder)
+
+
+async def run_transcribed_turn(
+    session: Session,
+    turn_id: str,
+    text: str,
+    voice: GeminiVoice,
+    rag: RagAnswerer | None,
+    send_event: Callable[[dict], Awaitable[None]],
+    send_binary: Callable[[bytes], Awaitable[None]],
+    *,
+    stt_ms: float | None = None,
+    phrase_settings: PhraseSettings | None = None,
+    recorder: TurnRecorder | None = None,
+) -> TurnOutcome:
+    """이미 전사한 텍스트에서 시작하는 사용자 턴. STT를 다시 호출하지 않고 transcript부터 보낸다.
+
+    후보 발화처럼 호출자가 STT를 이미 실행한 경우에 쓰며, 그 소요 시간은 stt_ms로 받아 턴 timings에 남긴다.
+    이후(transcript → RAG → TTS → turn_end)는 run_voice_turn과 같은 경로이다.
+    """
+
+    timings = _Timings()
+    if stt_ms is not None:
+        timings.values["stt_ms"] = stt_ms
+    trace = _Trace.start(session, "user_speech")
+
+    async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:
+        return await _respond_to_transcript(
+            session, turn_id, text.strip(), voice, rag, send_binary, emit, phrase_settings, timings, trace
+        )
+
+    return await _guarded_turn(session, turn_id, send_event, work, timings, trace, recorder)
+
+
+async def _respond_to_transcript(
+    session: Session,
+    turn_id: str,
+    text: str,
+    voice: GeminiVoice,
+    rag: RagAnswerer | None,
+    send_binary: Callable[[bytes], Awaitable[None]],
+    emit: Callable[[BaseModel], Awaitable[bool]],
+    phrase_settings: PhraseSettings | None,
+    timings: _Timings,
+    trace: _Trace,
+) -> bool:
+    """확정된 전사를 알리고(transcript) 질문으로 답한다. 전사가 비어 있으면 답 없이 턴을 끝낸다."""
+    trace.question = text
+    if not await emit(TranscriptPayload(turn_id=turn_id, text=text, timings=timings.snapshot())):
+        return False
+    if not text:
+        return await emit(TurnEndPayload(turn_id=turn_id, total_chunks=0, timings=timings.snapshot()))
+    return await _answer(session, turn_id, text, voice, rag, send_binary, emit, phrase_settings, timings, trace)
 
 
 async def _answer(

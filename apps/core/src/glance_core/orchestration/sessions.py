@@ -46,6 +46,7 @@ class Candidate:
     byte_length: int = 0
     started: float = field(default_factory=monotonic)
     error: str | None = None  # 오류 상태 코드. 오류가 나면 이후 byte는 더 받지 않는다.
+    pcm: bytearray = field(default_factory=bytearray, repr=False)  # add_candidate_audio로 받은 PCM
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class CandidateResult:
     code: str | None = None  # ok가 False일 때의 오류 코드
     replaced: bool = False  # start가 이전 후보를 버리고 교체했는지
     replaced_id: str | None = None  # 교체되어 버려진 이전 후보의 client_utterance_id
+    candidate: Candidate | None = None  # end가 비운 후보(오류 상태 포함). 판별이 이 후보의 오디오를 쓴다.
 
 
 _CANDIDATE_OK = CandidateResult(True)
@@ -86,6 +88,8 @@ class Session:
     open_turns: dict[str, TurnMeta] = field(default_factory=dict, repr=False)
     # 후보 발화. 세션당 최대 1개이고, 없으면 None이다.
     candidate: Candidate | None = field(default=None, repr=False)
+    # candidate_end를 받아 판별(STT) 중인 후보. 새 후보·취소·작품 전환이 오면 비워져 늦은 결과가 버려진다.
+    pending_decision: Candidate | None = field(default=None, repr=False)
     # 연결이 붙이는 기록기 접근자. task가 시작되기 전에 끝난 턴을 Session이 직접 기록할 때 쓴다.
     get_recorder: Callable[[], TurnRecorder | None] = field(default=lambda: None, repr=False)
 
@@ -179,11 +183,16 @@ class Session:
 
     def invalidate_stale_candidate(self) -> bool:
         """작품이 바뀐(context_version 변경) 후보를 비운다. 비웠으면 True. 작품 전환 시 호출한다."""
+        stale = False
         candidate = self.candidate
         if candidate is not None and candidate.context_version != self.artwork.context_version:
             self.candidate = None
-            return True
-        return False
+            stale = True
+        pending = self.pending_decision
+        if pending is not None and pending.context_version != self.artwork.context_version:
+            self.pending_decision = None
+            stale = True
+        return stale
 
     def start_candidate(self, client_utterance_id: str, held_turn_id: str | None = None) -> CandidateResult:
         """후보를 시작한다. 이미 유효한 후보가 있으면 버리고 새 후보로 교체한다(최신 후보만 유효).
@@ -193,6 +202,7 @@ class Session:
         """
         self.invalidate_stale_candidate()
         previous = self.candidate
+        self.pending_decision = None  # 새 후보가 시작되면 판별 중이던 이전 후보의 결과는 버린다.
         self.candidate = Candidate(client_utterance_id, held_turn_id, self.artwork.context_version)
         if previous is None:
             return _CANDIDATE_OK
@@ -209,16 +219,34 @@ class Session:
                 found.error = CANDIDATE_TOO_LONG
         return _CANDIDATE_OK if found.error is None else CandidateResult(False, found.error)
 
+    def add_candidate_audio(self, client_utterance_id: str, data: bytes) -> CandidateResult:
+        """후보에 PCM을 누적한다. 상한 처리는 add_candidate_bytes와 같고, 오류 뒤에는 오디오를 더 보관하지 않는다."""
+        result = self.add_candidate_bytes(client_utterance_id, len(data))
+        if result.ok and self.candidate is not None:
+            self.candidate.pcm.extend(data)
+        return result
+
     def end_candidate(self, client_utterance_id: str) -> CandidateResult:
-        """후보 입력을 마친다. 결과와 관계없이 후보 상태는 비운다. 오류 상태였다면 그 코드를 준다."""
+        """후보 입력을 마친다. 결과와 관계없이 후보 상태는 비우고, 결과에 그 후보를 담는다.
+
+        오류 상태였다면 그 코드를 준다. 정상이면 후보가 판별 중(pending_decision)이 된다.
+        """
         found = self._candidate_for(client_utterance_id)
         if isinstance(found, CandidateResult):
             return found
         self.candidate = None
-        return _CANDIDATE_OK if found.error is None else CandidateResult(False, found.error)
+        if found.error is not None:
+            found.pcm = bytearray()
+            return CandidateResult(False, found.error, candidate=found)
+        self.pending_decision = found
+        return CandidateResult(True, candidate=found)
 
     def cancel_candidate(self, client_utterance_id: str) -> CandidateResult:
         """클라이언트가 후보를 취소했다. 상태를 비운다. 이미 무효화된 후보면 MISMATCH를 준다."""
+        pending = self.pending_decision
+        if pending is not None and pending.client_utterance_id == client_utterance_id:
+            self.pending_decision = None  # 판별 중인 후보의 취소. 결과가 늦게 와도 버려진다.
+            return _CANDIDATE_OK
         candidate = self.candidate
         if candidate is None or candidate.client_utterance_id != client_utterance_id:
             return CandidateResult(False, CANDIDATE_MISMATCH)
