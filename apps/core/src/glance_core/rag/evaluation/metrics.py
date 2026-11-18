@@ -40,13 +40,15 @@ def evidence_covered(case: dict, candidates: list[dict], references: dict) -> bo
         for group in case["gold_groups"])
 
 
-def score_case(case: dict, result: dict, references: dict) -> dict:
+def score_case(case: dict, result: dict, references: dict, *, search_scope: str = "room") -> dict:
     """
     정상 완료한 평가 대상의 검색 지표를 계산하고 제외 사례에는 사유를 남깁니다.
     새 스키마는 청크 지표로 분기합니다. 아래의 부모 문서 순위 계산은 최초 스키마 전용입니다.
     """
     if case.get("annotation_unit") == "chunk":
-        return _score_chunk_case(case, result, references)
+        return _score_chunk_case(case, result, references, search_scope=search_scope)
+    if search_scope != "room":
+        raise ValueError("Legacy evaluation supports room search only")
 
     if result["status"] != "completed":
         return {"eligible": False, "exclusion": result["status"]}
@@ -115,6 +117,8 @@ def score_records(dataset: dict, records: list[dict]) -> dict:
         raise ValueError("Results must start with a manifest")
     
     manifest = records[0]
+    if manifest_search_scope(manifest) != "room":
+        raise ValueError("Legacy evaluation supports room search only")
     if manifest["dataset_sha256"] != dataset["sha256"] or manifest["corpus_sha256"] != dataset["corpus_sha256"]:
         raise ValueError("Result and dataset versions differ")
     
@@ -183,10 +187,48 @@ def chunk_ranking(candidates: list[dict]) -> list[dict]:
     return ranking
 
 
-def _checked_chunks(case: dict, chunks: object, references: dict) -> list[dict]:
-    """Unjudged/out-of-scope or stale chunks invalidate scoring instead of becoming grade zero."""
+def manifest_search_scope(manifest: dict) -> str:
+    """Old records were room-scoped; contradictory explicit metadata is not silently accepted."""
+    settings = manifest.get("settings", {})
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid recorded settings")
+    top = manifest.get("search_scope")
+    configured = settings.get("search_scope")
+    for value in (top, configured):
+        if value is not None and value not in ("room", "corpus"):
+            raise ValueError("Unknown recorded search scope")
+    if top is not None and configured is not None and top != configured:
+        raise ValueError("Recorded search scopes disagree")
+    return top if top is not None else configured if configured is not None else "room"
+
+
+def _searchable_chunks(case: dict, references: dict, search_scope: str) -> set[str]:
+    if search_scope == "corpus":
+        return set(references)
+    if search_scope != "room":
+        raise ValueError("Unknown search scope")
+    if "room" in case and all(isinstance(ref.get("rooms"), list) for ref in references.values()):
+        return {key for key, ref in references.items() if case["room"] in ref["rooms"]}
+    # Standalone legacy unit fixtures do not contain location metadata. Production
+    # chunk datasets always have rooms, as enforced by load_cases/load_corpus.
+    return set(case["qrels"])
+
+
+def judgment_coverage(case: dict, references: dict, search_scope: str) -> dict:
+    """Coverage of the selected search universe; this never invents relevance labels."""
+    searchable = _searchable_chunks(case, references, search_scope)
+    judged = searchable.intersection(case["qrels"])
+    return {"search_scope": search_scope, "search_scope_chunk_count": len(searchable),
+            "judged_scope_chunk_count": len(judged),
+            "unjudged_scope_chunk_count": len(searchable) - len(judged),
+            "judgment_complete": searchable.issubset(case["qrels"])}
+
+
+def _checked_chunks(case: dict, chunks: object, references: dict, *, search_scope: str) -> list[dict]:
+    """Validate corpus identity separately from judgments. Missing judgments are never grade zero."""
     if not isinstance(chunks, list):
         raise ValueError("Missing evidence list")
+    searchable = _searchable_chunks(case, references, search_scope)
     for chunk in chunks:
         if (not isinstance(chunk, dict)
                 or any(not isinstance(chunk.get(key), str) or not chunk[key]
@@ -194,8 +236,12 @@ def _checked_chunks(case: dict, chunks: object, references: dict) -> list[dict]:
             raise ValueError("Malformed result evidence")
         key = chunk["chunk_id"]
         ref = references.get(key)
-        if key not in case["qrels"] or not isinstance(ref, dict):
-            raise ValueError("Returned chunk is unjudged or outside the search scope")
+        if not isinstance(ref, dict):
+            raise ValueError("Returned chunk is absent from the frozen corpus")
+        if key not in searchable:
+            raise ValueError("Returned chunk is outside the search scope")
+        if search_scope == "room" and key not in case["qrels"]:
+            raise ValueError("Returned room chunk is unjudged")
         if (ref["chunk_id"] != key or ref["parent_doc_id"] != chunk["parent_doc_id"]
                 or ref["text_sha256"] != digest(chunk["text"])):
             raise ValueError("Returned chunk identity or text differs from the labeled corpus")
@@ -213,12 +259,15 @@ def _missing_facts(case: dict, chunks: list[dict]) -> list[str]:
             if not any(set(alternative).issubset(actual) for alternative in group["alternatives"])]
 
 
-def _score_chunk_case(case: dict, result: dict, references: dict) -> dict:
+def _score_chunk_case(case: dict, result: dict, references: dict, *, search_scope: str = "room") -> dict:
     kind = case["type"]
     if kind not in {"T1", "T2", "T3", "T4", "T5", "T6"}:
         raise ValueError("Unknown chunk question type")
     base = {name: None for name in CHUNK_METRICS}
-    base.update(eligible=False, annotation_unit="chunk", final_evidence_complete=None)
+    base.update(eligible=False, annotation_unit="chunk", final_evidence_complete=None,
+                unjudged_returned_chunk_ids=None, **judgment_coverage(case, references, search_scope))
+    if "search_scope" in result and result["search_scope"] != search_scope:
+        raise ValueError("Case search scope differs from the run manifest")
     if result["status"] != "completed":
         return {**base, "exclusion": result["status"]}
     if result.get("retrieval_status") not in ("found", "empty"):
@@ -226,19 +275,26 @@ def _score_chunk_case(case: dict, result: dict, references: dict) -> dict:
     if (result.get("answer") is not None or result.get("answer_generation", False) is not False
             or result.get("first_text_ms") is not None):
         raise ValueError("Chunk evaluation must not generate answers")
-    candidates = _checked_chunks(case, result.get("candidates"), references)
-    final = _checked_chunks(case, result.get("final_evidence"), references)
+    candidates = _checked_chunks(case, result.get("candidates"), references, search_scope=search_scope)
+    final = _checked_chunks(case, result.get("final_evidence"), references, search_scope=search_scope)
     if not {chunk["chunk_id"] for chunk in final}.issubset({chunk["chunk_id"] for chunk in candidates}):
         raise ValueError("Final evidence contains a chunk absent from candidates")
     if (result["retrieval_status"] == "found") != bool(candidates):
         raise ValueError("Retrieval status disagrees with returned candidates")
     qrels = case["qrels"]
     relevant = {key for key, grade in qrels.items() if grade == 2}
+    base.update(relevant_chunks=len(relevant) if base["judgment_complete"] else None,
+                labeled_direct_chunks=len(relevant), retrieved_chunks=len(candidates),
+                retrieval_status=result["retrieval_status"],
+                evaluation_ranking=[chunk["chunk_id"] for chunk in candidates],
+                unjudged_returned_chunk_ids=[chunk["chunk_id"] for chunk in candidates if chunk["chunk_id"] not in qrels])
+    if not base["judgment_complete"]:
+        # Even a fully judged returned list cannot establish the corpus Recall
+        # denominator / ideal DCG / complete set of valid alternatives.
+        return {**base, "exclusion": "incomplete_judgments",
+                "t6_na_reason": "incomplete_judgments" if kind == "T6" else None}
     ideal = _dcg(sorted(qrels.values(), reverse=True)[:10])
     ndcg = _dcg([qrels[chunk["chunk_id"]] for chunk in candidates[:10]]) / ideal if ideal else None
-    base.update(relevant_chunks=len(relevant), retrieved_chunks=len(candidates),
-                retrieval_status=result["retrieval_status"],
-                evaluation_ranking=[chunk["chunk_id"] for chunk in candidates])
     if kind == "T6":
         if relevant or case["gold_groups"]:
             raise ValueError("T6 cannot contain direct evidence or required fact groups")
@@ -258,7 +314,7 @@ def _score_chunk_case(case: dict, result: dict, references: dict) -> dict:
             "missing_facts_at_10": missing_top10, "missing_facts_final": missing_final}
 
 
-def _chunk_aggregate(rows: list[dict], planned: list[dict]) -> dict:
+def _chunk_aggregate(rows: list[dict], planned: list[dict], references: dict, search_scope: str) -> dict:
     """Report denominators and execution failures separately from T6 metric inapplicability."""
     planned_ids = [case["id"] for case in planned]
     recorded = {row["case_id"] for row in rows}
@@ -266,16 +322,35 @@ def _chunk_aggregate(rows: list[dict], planned: list[dict]) -> dict:
     primary_planned = [case for case in planned if case["type"] != "T6"]
     t6_planned = [case for case in planned if case["type"] == "T6"]
     t6_background = [case for case in t6_planned if 1 in case["qrels"].values()]
+    t6_judged = [case for case in t6_planned
+                if judgment_coverage(case, references, search_scope)["judgment_complete"]]
+    incomplete = [case["id"] for case in planned
+                  if not judgment_coverage(case, references, search_scope)["judgment_complete"]]
+    unscored = [row["case_id"] for row in completed
+                if row["metrics"].get("exclusion") == "incomplete_judgments"]
+    unjudged_returned = [row for row in completed if row["metrics"].get("unjudged_returned_chunk_ids")]
     summary = {"cases": len(rows), "planned_cases": len(planned), "recorded_cases": len(rows),
                "completed_cases": len(completed), "failed_cases": len(rows) - len(completed),
                "missing_cases": len(planned) - len(rows),
                "missing_case_ids": [key for key in planned_ids if key not in recorded],
                "primary_planned_cases": len(primary_planned), "t6_planned_cases": len(t6_planned),
                "t6_ndcg_planned_cases": len(t6_background),
-               "t6_no_background_cases": len(t6_planned) - len(t6_background),
+               "t6_no_background_cases": sum(1 not in case["qrels"].values() for case in t6_judged),
+               "t6_ndcg_eligible_planned_cases": sum(1 in case["qrels"].values() for case in t6_judged),
+               "t6_judgment_incomplete_cases": len(t6_planned) - len(t6_judged),
                "status_counts": dict(Counter(row["status"] for row in rows)),
                "retrieval_status_counts": dict(Counter(row.get("retrieval_status", "not_run") for row in rows)),
                "exclusions": dict(Counter(row["status"] for row in rows if row["status"] != "completed"))}
+    summary.update(search_scope=search_scope,
+                   judgment_complete_planned_cases=len(planned) - len(incomplete),
+                   judgment_incomplete_planned_cases=len(incomplete),
+                   judgment_incomplete_case_ids=incomplete,
+                   judgments_complete=not incomplete,
+                   unscored_judgment_cases=len(unscored), unscored_judgment_case_ids=unscored,
+                   unjudged_returned_cases=len(unjudged_returned),
+                   unjudged_returned_occurrences=sum(len(row["metrics"]["unjudged_returned_chunk_ids"])
+                                                     for row in unjudged_returned),
+                   scoring_exclusions={"incomplete_judgments": len(unscored)} if unscored else {})
     for name in CHUNK_METRICS:
         measured = [row for row in rows if row["metrics"].get(name) is not None]
         values = [row["metrics"][name] for row in measured]
@@ -299,6 +374,7 @@ def _score_chunk_records(dataset: dict, records: list[dict]) -> dict:
     if not records or records[0].get("type") != "manifest":
         raise ValueError("Results must start with a manifest")
     manifest = records[0]
+    search_scope = manifest_search_scope(manifest)
     if manifest["dataset_sha256"] != dataset["sha256"] or manifest["corpus_sha256"] != dataset["corpus_sha256"]:
         raise ValueError("Result and dataset versions differ")
     if manifest.get("answer_generation") is not False:
@@ -326,7 +402,7 @@ def _score_chunk_records(dataset: dict, records: list[dict]) -> dict:
         if result.get("status") not in RUN_STATUSES:
             raise ValueError("Unknown result status")
         case = {**by_id[key], "annotation_unit": "chunk"}
-        metrics = _score_chunk_case(case, result, dataset["references"])
+        metrics = _score_chunk_case(case, result, dataset["references"], search_scope=search_scope)
         row = {**result, "metrics": metrics,
                "review_rubric": {name: case.get(name) for name in
                     ("type", "annotation_unit", "gold_groups", "unanswerable_reason", "alternative_scope")}}
@@ -336,9 +412,10 @@ def _score_chunk_records(dataset: dict, records: list[dict]) -> dict:
         scenario_rows[case.get("scenario_id", "unspecified")].append(row)
     missing = [key for key in expected if key not in seen]
     return {"manifest": manifest, "complete": not missing, "missing_case_ids": missing,
-            "summary": _chunk_aggregate(rows, [by_id[key] for key in expected]),
-            "by_question_type": {kind: _chunk_aggregate(grouped_rows[kind], cases)
+            "search_scope": search_scope,
+            "summary": _chunk_aggregate(rows, [by_id[key] for key in expected], dataset["references"], search_scope),
+            "by_question_type": {kind: _chunk_aggregate(grouped_rows[kind], cases, dataset["references"], search_scope)
                                  for kind, cases in grouped_plans.items()},
-            "by_scenario": {kind: _chunk_aggregate(scenario_rows[kind], cases)
+            "by_scenario": {kind: _chunk_aggregate(scenario_rows[kind], cases, dataset["references"], search_scope)
                             for kind, cases in scenario_plans.items()},
             "cases": rows, "answer_quality": "not_applicable; answer generation disabled"}

@@ -19,3 +19,4 @@ data/artifacts/
 *.pt
 *.onnx
 apps/web/public/vad/
+apps/core/src/glance_core/rag/evaluation/docs/

@@ -235,8 +235,10 @@ Core의 입력·출력 계약을 변경하지 않으며 공통 RAG 서비스의 
 
 생략 시 `room`을 사용하며, 오타·빈 값 등 지원하지 않는 값은 설정 오류로 거절한다.
 전시실 조회 실패를 전체 KB 검색으로 자동 전환하지 않는다.
-현재 Evaluation 데이터와 채점은 전시실 범위를 전제로 하므로 전체 KB 평가에는 별도 확장이 필요하다.
-이번 설정은 운영 RAG의 검색 범위를 선택하는 기능이며 Evaluation 코드·정답 라벨은 변경하지 않는다.
+Evaluation에서도 `--search-scope room|corpus`를 선택할 수 있다.
+기존 전시실 정답 파일을 corpus에서 사용하면 품질 지표는 N/A다.
+범위 비교에는 [전체 KB 정답 파일](evaluation/data/scenario_cases_v2_corpus.json)을 `--cases`로 지정한다.
+두 범위에서 같은 정답 집합을 사용하며, 실행 방법과 라벨 검토 내용은 [평가 안내](evaluation/README.md)를 따른다.
 
 ### 이전 환경변수에서 전환
 
