@@ -3,10 +3,19 @@
 
 export type UploadSkipReason = "no-session" | "busy" | "stale-session";
 
-/** 전송 시간(ms). uploadMs는 요청 시작부터 응답 본문 수신까지, visionMs는 Core가 잰 Core↔Vision gRPC 왕복입니다. */
+/** Vision이 알린 단계별 처리 시간(ms)입니다. decode=JPEG 디코드, detect=S2, embed=S3 크롭+S5 검색, decide=S6, total=Vision 전체. */
+export type VisionStage = "decode" | "detect" | "embed" | "decide" | "total";
+export const VISION_STAGES: readonly VisionStage[] = ["decode", "detect", "embed", "decide", "total"];
+
+/**
+ * 전송 시간(ms). uploadMs는 요청 시작부터 응답 본문 수신까지(폰 시계), coreMs는 Core가 요청을 받아 응답하기 직전까지,
+ * visionMs는 Core가 잰 Core↔Vision gRPC 왕복, visionStages는 Vision이 잰 단계별 시간입니다(각자의 시계).
+ */
 export interface UploadTimings {
   uploadMs: number;
+  coreMs?: number;
   visionMs?: number;
+  visionStages?: Partial<Record<VisionStage, number>>;
 }
 
 export type UploadResult =
@@ -25,18 +34,45 @@ export interface FrameUploaderOptions {
   baseUrl?: string;
 }
 
-/** Core의 `Server-Timing: vision;dur=123.4` 헤더에서 Vision 왕복 시간을 읽습니다. 없으면 undefined입니다. */
-export function readVisionTiming(header: string | null): number | undefined {
+/** `Server-Timing` 헤더의 항목 이름 → dur(ms)입니다. dur이 없거나 잘못된 항목은 뺍니다. 같은 이름이 반복되면 첫 값을 씁니다. */
+export function readServerTimings(header: string | null): Map<string, number> {
+  const timings = new Map<string, number>();
   for (const metric of header?.split(",") ?? []) {
     const [name, ...params] = metric.trim().split(";");
-    if (name.trim() !== "vision") continue;
+    const key = name.trim();
+    if (!key || timings.has(key)) continue;
     for (const param of params) {
-      const [key, value] = param.trim().split("=");
+      const [paramKey, value] = param.trim().split("=");
       const duration = Number(value);
-      if (key === "dur" && value !== undefined && Number.isFinite(duration) && duration >= 0) return duration;
+      if (paramKey === "dur" && value !== undefined && Number.isFinite(duration) && duration >= 0) {
+        timings.set(key, duration);
+        break;
+      }
     }
   }
-  return undefined;
+  return timings;
+}
+
+/** Core의 `Server-Timing: vision;dur=123.4` 헤더에서 Vision 왕복 시간을 읽습니다. 없으면 undefined입니다. */
+export function readVisionTiming(header: string | null): number | undefined {
+  return readServerTimings(header).get("vision");
+}
+
+/** 헤더를 UploadTimings의 서버 측 항목으로 바꿉니다. (core, vision, v_decode … v_total) */
+export function serverTimings(header: string | null): Omit<UploadTimings, "uploadMs"> {
+  const metrics = readServerTimings(header);
+  const result: Omit<UploadTimings, "uploadMs"> = {};
+  const coreMs = metrics.get("core");
+  const visionMs = metrics.get("vision");
+  if (coreMs !== undefined) result.coreMs = coreMs;
+  if (visionMs !== undefined) result.visionMs = visionMs;
+  const stages: Partial<Record<VisionStage, number>> = {};
+  for (const stage of VISION_STAGES) {
+    const value = metrics.get(`v_${stage}`);
+    if (value !== undefined) stages[stage] = value;
+  }
+  if (Object.keys(stages).length > 0) result.visionStages = stages;
+  return result;
 }
 
 export class FrameUploader {
@@ -95,10 +131,9 @@ export class FrameUploader {
     const seq = this.#nextSeq++;
     const current = () => this.#controller === controller && this.#sessionId === sessionId;
     const started = performance.now();
-    const timings = (response: Response): UploadTimings => {
-      const visionMs = readVisionTiming(response.headers.get("server-timing"));
-      return { uploadMs: performance.now() - started, ...(visionMs === undefined ? {} : { visionMs }) };
-    };
+    const timings = (response: Response): UploadTimings => ({
+      uploadMs: performance.now() - started, ...serverTimings(response.headers.get("server-timing")),
+    });
     try {
       const url = `${this.#baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/frames?frame_seq=${seq}`;
       const response = await this.#fetch(url, {

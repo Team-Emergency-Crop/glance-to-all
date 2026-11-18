@@ -39,11 +39,39 @@ OUTCOMES = {
 log = logging.getLogger(__name__)
 
 
+TIMING_METADATA_KEY = "vision-timing"
+TIMING_STAGES = ("decode", "detect", "embed", "decide", "total")
+
+
 @dataclass(frozen=True)
 class FrameResult:
     decision: Decision
     detections: int
-    elapsed_ms: float
+    # 단계별 처리 시간(ms). decode=JPEG 디코드, detect=S2, embed=S3 크롭+S5 검색, decide=S6, total=process() 전체.
+    timings: dict[str, float]
+
+    @property
+    def elapsed_ms(self) -> float:
+        return self.timings["total"]
+
+
+def format_timings(timings: dict[str, float]) -> str:
+    """gRPC trailing metadata 값. 예: decode=2.1;detect=38.0;embed=25.3;decide=0.2;total=66.0"""
+    return ";".join(f"{stage}={timings[stage]:.1f}" for stage in TIMING_STAGES if stage in timings)
+
+
+def parse_timings(text: str) -> dict[str, float]:
+    """format_timings의 역변환. 형식이 어긋난 항목은 건너뛴다(개발용 측정값이라 실패시키지 않는다)."""
+    timings: dict[str, float] = {}
+    for item in text.split(";"):
+        stage, _, value = item.partition("=")
+        try:
+            number = float(value)
+        except ValueError:
+            continue
+        if stage in TIMING_STAGES and number >= 0:
+            timings[stage] = number
+    return timings
 
 
 def to_artwork_ref(entry) -> common_pb2.ArtworkRef:
@@ -86,20 +114,37 @@ class VisionPipeline:
         """JPEG 바이트 → 판정. 디코딩 실패는 ValueError."""
         if not self.ready:
             raise NotImplementedError("Vision 모델을 불러오지 못했습니다.")
+        started = time.perf_counter()
+        marks = [started]
+
+        def lap() -> float:
+            marks.append(time.perf_counter())
+            return (marks[-1] - marks[-2]) * 1000
+
         frame = decode_jpeg(image)
         height, width = frame.shape[:2]
+        timings = {"decode": lap()}
         with self.lock:
-            started = time.perf_counter()
+            marks.append(time.perf_counter())  # 잠금 대기는 어느 단계에도 넣지 않고 total에만 들어간다.
             detections = self.detector.detect(frame)
+            timings["detect"] = lap()
             target = select_target(detections, width, height, self.targeting)
             matches = None
             if target.target is not None:
                 matches = self.embedder.search(crop_square(frame, target.crop_box, self.targeting.pad_value))
+            timings["embed"] = lap()
             decision = decide(matches, self.catalog, self.decision)
-            elapsed_ms = (time.perf_counter() - started) * 1000
-        return FrameResult(decision, len(detections), elapsed_ms)
+            timings["decide"] = lap()
+        timings["total"] = (time.perf_counter() - started) * 1000
+        return FrameResult(decision, len(detections), timings)
 
     def recognize(self, request: vision_pb2.RecognizeFrameRequest) -> vision_pb2.RecognizeFrameResponse:
+        return self.recognize_with_timings(request)[0]
+
+    def recognize_with_timings(
+        self, request: vision_pb2.RecognizeFrameRequest,
+    ) -> tuple[vision_pb2.RecognizeFrameResponse, dict[str, float]]:
+        """응답과 단계별 시간. 시간은 proto 계약이 아니라 gRPC trailing metadata로 Core에 알린다."""
         result = self.process(request.image)
         decision = result.decision
         response = vision_pb2.RecognizeFrameResponse(
@@ -111,8 +156,9 @@ class VisionPipeline:
         if decision.selected is not None:
             response.selected_artwork.CopyFrom(to_artwork_ref(decision.selected))
         top = decision.top
-        log.info("frame session=%s seq=%d outcome=%s reason=%s top=%s score=%s margin=%s detections=%d %.0fms",
+        log.info("frame session=%s seq=%d outcome=%s reason=%s top=%s score=%s margin=%s detections=%d %.0fms (%s)",
                  request.metadata.session_id, request.frame_seq, decision.outcome, decision.reason,
                  top.artwork_key if top else "-", f"{top.score:.3f}" if top else "-",
-                 f"{decision.margin:.3f}" if decision.margin is not None else "-", result.detections, result.elapsed_ms)
-        return response
+                 f"{decision.margin:.3f}" if decision.margin is not None else "-", result.detections, result.elapsed_ms,
+                 format_timings(result.timings))
+        return response, result.timings

@@ -1,11 +1,14 @@
 import "./style.css";
 import "./capture-lab.css";
 import "./s1-lab.css";
+import { AttentionGate, type AttentionSnapshot } from "./capture/attention";
 import { centerRoi, computeFrameMetrics } from "./capture/frame-metrics";
+import { FramePicker, type Picked, type PickerOutcome } from "./capture/frame-picker";
 import { setupFrameTimingPanel } from "./capture/frame-timing-panel";
 import { FrameUploader, type UploadResult } from "./capture/frame-uploader";
 import { DEG_TO_RAD, MotionGate, rotationMagnitude } from "./capture/motion";
-import { pickBestIndex, stillFrameScore } from "./capture/still-capture";
+import { setupSensorLogPanel } from "./capture/sensor-log-panel";
+import { stillFrameScore } from "./capture/still-capture";
 import { PlaybackQueue } from "./playback/queue";
 import { AudioReceiver } from "./playback/receiver";
 import { CoreAudioSocket } from "./playback/core-socket";
@@ -16,19 +19,22 @@ import { createRecognitionLogger, type SelectedArtwork } from "./visit-log";
 import { setupTimingPanel } from "./playback/timing-panel";
 import { SpeechInput } from "./playback/speech-input";
 
-// 정지 캡처 설정입니다. s1-lab.ts와 같은 값입니다.
+// 프레임 점수·전송 설정입니다. ROI·점수는 s1-lab.ts와 같은 값입니다.
 const ROI_FRACTION = 0.5;
 const METRICS_MAX_WIDTH = 160;
-const BURST_COUNT = 3;
-const BURST_INTERVAL_MS = 200;
 const SEND_WIDTH = 960;
 const SEND_QUALITY = 0.7;
 const MOTION_NOTICE_MS = 2000;
+// requestVideoFrameCallback이 없는 브라우저에서 프레임을 살피는 간격입니다.
+const FRAME_POLL_MS = 100;
 
 type WakeLockHandle = { release(): Promise<void> };
 type WakeLockApi = { request(type: "screen"): Promise<WakeLockHandle> };
 type MotionPermission = { requestPermission?: () => Promise<"granted" | "denied"> };
-type BurstFrame = { canvas: HTMLCanvasElement; score: number };
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (callback: () => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = element<HTMLVideoElement>("preview");
@@ -39,12 +45,12 @@ const stopButton = element<HTMLButtonElement>("stop");
 const manualButton = element<HTMLButtonElement>("manual-send");
 const renderTimings = setupTimingPanel(element("events-heading").parentElement!);
 const recordFrameTiming = setupFrameTimingPanel(element("events-heading").parentElement!);
+const sensorPanel = setupSensorLogPanel(element("events-heading").parentElement!);
 
 const setText = (id: string, text: string) => {
   element(id).textContent = text;
 };
 const errorText = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error));
-const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
 const nextRecognitionLog = createRecognitionLogger();
 const logLines: string[] = [];
@@ -163,12 +169,19 @@ let track: MediaStreamTrack | null = null;
 let wakeLock: WakeLockHandle | null = null;
 let displayTimer: number | null = null;
 let motionNoticeTimer: number | null = null;
+// 흔들림 판정(순간 회전 속도 RMS)입니다. 프레임 점수의 번짐 계수로만 쓰고 전송 시점은 정하지 않습니다.
 const gate = new MotionGate();
-let previousState = gate.state;
+// 주시 판정입니다. AIMING 동안만 프레임을 고르고 보냅니다.
+const attention = new AttentionGate();
+let previousAttention = attention.state;
 let lastSampleTime = 0;
-let bursting = false;
-// 판정이 바뀔 때마다 올립니다. 버스트 도중 한 번이라도 바뀌었으면 취소합니다.
-let motionEpoch = 0;
+// 전송용 전체 해상도 캔버스는 재사용합니다. picker가 보관하지 않게 된 캔버스를 돌려줍니다.
+const canvasPool: HTMLCanvasElement[] = [];
+const picker = new FramePicker<HTMLCanvasElement>({}, (canvas) => canvasPool.push(canvas));
+let frameLoop: { cancel(): void } | null = null;
+// 전송 중에 창이 끝나 고른 프레임은 쌓지 않고 최신 1장만 남겨 두었다가 응답 뒤 보냅니다.
+let pending: Picked<HTMLCanvasElement> | null = null;
+let sending = false;
 const metricsCanvas = document.createElement("canvas");
 const metricsContext = metricsCanvas.getContext("2d", { willReadFrequently: true });
 
@@ -201,9 +214,9 @@ async function start() {
     video.srcObject = stream;
     await video.play();
     gate.reset();
-    previousState = gate.state;
+    attention.reset();
+    previousAttention = attention.state;
     lastSampleTime = 0;
-    motionEpoch++;
     if (!motionDenied) window.addEventListener("devicemotion", onDeviceMotion);
     displayTimer = window.setInterval(refreshLive, 100);
     stopButton.disabled = false;
@@ -212,7 +225,7 @@ async function start() {
       "message",
       motionDenied
         ? "모션 센서 권한이 거부되어 자동 캡처는 쓸 수 없습니다. 수동 전송만 가능합니다."
-        : "폰을 작품 쪽으로 향하고 가만히 두면 정지 캡처 후 Core로 전송합니다.",
+        : "폰을 작품 쪽으로 향하면(조준 유지) 가장 선명한 프레임을 주기적으로 Core로 전송합니다. 걷거나 둘러보는 동안은 보내지 않습니다.",
     );
     await acquireWakeLock();
     log(`카메라 시작 · ${trackSummary()}`);
@@ -248,12 +261,15 @@ async function stop() {
   displayTimer = null;
   if (motionNoticeTimer !== null) window.clearTimeout(motionNoticeTimer);
   motionNoticeTimer = null;
+  stopFrameLoop();
+  picker.reset();
+  releasePending();
+  attention.reset();
   stream?.getTracks().forEach((item) => item.stop());
   stream = null;
   track = null;
   video.srcObject = null;
   lastSampleTime = 0;
-  motionEpoch++; // 진행 중인 버스트를 취소합니다.
   const handle = wakeLock;
   wakeLock = null;
   if (handle) await handle.release().catch(() => undefined);
@@ -279,56 +295,186 @@ function trackSummary() {
   return `${current.width ?? "?"}×${current.height ?? "?"} · ${fps} fps`;
 }
 
-// ---------------------------------------------------------------- 자이로 → 정지 판정
+// ---------------------------------------------------------------- 센서 → 주시 판정
+const ATTENTION_LABELS = { WALKING: "걷는 중 (WALKING)", SCANNING: "둘러보는 중 (SCANNING)", AIMING: "조준 중 (AIMING)" } as const;
+
 function onDeviceMotion(event: DeviceMotionEvent) {
   const rate = event.rotationRate;
-  if (!rate) return;
-  const magnitude = rotationMagnitude(rate.alpha, rate.beta, rate.gamma);
-  if (magnitude === null) return;
+  const accel = event.accelerationIncludingGravity;
   const time = event.timeStamp || performance.now();
-  const state = gate.push(time, magnitude * DEG_TO_RAD);
   lastSampleTime = time;
-  if (state !== previousState) motionEpoch++;
-  // MOVING → STILL이 되는 순간마다 한 번만 캡처합니다.
-  if (state === "STILL" && previousState !== "STILL") {
-    void onStill();
+  const magnitude = rate ? rotationMagnitude(rate.alpha, rate.beta, rate.gamma) : null;
+  if (magnitude !== null) gate.push(time, magnitude * DEG_TO_RAD);
+  const snapshot = attention.push(time, {
+    accel: accel && accel.x !== null && accel.y !== null && accel.z !== null ? { x: accel.x, y: accel.y, z: accel.z } : null,
+    rotation: rate && rate.beta !== null && rate.gamma !== null ? { beta: rate.beta * DEG_TO_RAD, gamma: rate.gamma * DEG_TO_RAD } : null,
+  });
+  sensorPanel.log.push({
+    t: time, wall: Date.now(),
+    ax: accel?.x ?? null, ay: accel?.y ?? null, az: accel?.z ?? null,
+    alpha: rate?.alpha ?? null, beta: rate?.beta ?? null, gamma: rate?.gamma ?? null,
+    state: snapshot.state, aimDeg: Number.isFinite(snapshot.aimDeg) ? snapshot.aimDeg : null, walkStd: snapshot.walkStd,
+    rms: magnitude === null ? null : gate.rms, label: sensorPanel.label, sentSeq: null,
+  });
+  if (snapshot.state !== previousAttention) {
+    log(`${ATTENTION_LABELS[snapshot.state]} · 조준 ${formatDeg(snapshot.aimDeg)} · 걸음 ${snapshot.walkStd.toFixed(2)} m/s²`);
+    if (snapshot.state === "AIMING") startAiming(time);
+    else if (previousAttention === "AIMING") stopAiming();
+    previousAttention = snapshot.state;
   }
-  previousState = state;
 }
+
+const formatDeg = (value: number) => (Number.isFinite(value) ? `${value.toFixed(1)}°` : "–");
 
 function refreshLive() {
-  setText("gate-state", gate.state === "STILL" ? "정지 (STILL)" : "이동 (MOVING)");
-  setText("live-rms", `${gate.rms.toFixed(4)} rad/s (임계 ${gate.options.thresholdRadPerSec})`);
+  const snapshot = attention.snapshot(performance.now());
+  setText("gate-state", lastSampleTime === 0 ? "센서 대기" : ATTENTION_LABELS[snapshot.state]);
+  setText("live-aim", `${formatDeg(snapshot.aimDeg)} (진입 ≤ ${attention.options.aimEnterDeg}°, 해제 > ${attention.options.aimExitDeg}°)`
+    + (snapshot.aimingMs === null ? "" : ` · 조준 ${(snapshot.aimingMs / 1000).toFixed(1)}초`));
+  setText("live-walk", `${snapshot.walkStd.toFixed(2)} m/s² (걷기 > ${attention.options.walkEnterStd}, 멈춤 < ${attention.options.walkExitStd})`);
+  setText("live-rms", `${gate.rms.toFixed(4)} rad/s (번짐 기준 ${gate.options.thresholdRadPerSec})`);
+  setText("live-picker", picker.active ? `창 ${picker.windowMs}ms (마지막 ${Math.min(picker.windowMs, picker.options.recentMs)}ms에서 선정)`
+    + ` · 최고 점수 ${picker.bestScore === -Infinity ? "–" : picker.bestScore.toFixed(1)} (최소 ${picker.options.minScore})`
+    : picker.stopped ? "작품 없음이 이어져 이번 조준은 전송 중지" : "조준 아님");
   setText("live-track", trackSummary());
   setText("next-seq", core.sessionId === null ? "–" : String(uploader.nextSeq));
+  sensorPanel.refresh();
 }
 
-// ---------------------------------------------------------------- 정지 캡처 → 전송
-async function onStill() {
-  if (bursting) return;
-  const sessionId = syncSession();
-  if (sessionId === null) return log("Core 세션이 없어 캡처를 건너뜁니다.");
-  // 이전 프레임이 처리 중이면 새 정지는 보내지 않습니다.
-  if (!uploader.canSend) return;
-  await runBurst(sessionId);
+// ---------------------------------------------------------------- 조준 중 프레임 선정 → 전송
+function startAiming(now: number) {
+  picker.start(now);
+  startFrameLoop();
 }
 
-function grabFrame(): BurstFrame {
+function stopAiming() {
+  stopFrameLoop();
+  picker.stop(performance.now());
+  releasePending();
+}
+
+function releasePending() {
+  if (pending) canvasPool.push(pending.payload);
+  pending = null;
+}
+
+/** 카메라 프레임마다(없으면 100ms마다) 점수를 매기고, 창이 차면 최고 프레임을 보냅니다. */
+function startFrameLoop() {
+  stopFrameLoop();
+  const target = video as VideoWithFrameCallback;
+  const request = target.requestVideoFrameCallback?.bind(target);
+  if (request) {
+    let handle = request(function onFrame() {
+      onVideoFrame();
+      handle = request(onFrame);
+    });
+    frameLoop = { cancel: () => target.cancelVideoFrameCallback?.(handle) };
+  } else {
+    const timer = window.setInterval(onVideoFrame, FRAME_POLL_MS);
+    frameLoop = { cancel: () => window.clearInterval(timer) };
+  }
+}
+
+function stopFrameLoop() {
+  frameLoop?.cancel();
+  frameLoop = null;
+}
+
+function onVideoFrame() {
+  if (!stream || !picker.active) return;
+  const now = performance.now();
+  try {
+    // 창의 최근 구간이 아니면 고르지 않으므로 점수 계산도 건너뜁니다.
+    const score = picker.accepting(now) ? scoreVideoFrame() : null;
+    if (score !== null) picker.offer(now, score, copyVideoFrame);
+  } catch (error) {
+    log(`프레임 점수 실패: ${errorText(error)}`);
+    return;
+  }
+  const picked = picker.take(now);
+  if (picked) queueSend(picked);
+}
+
+/** 화면 중앙 ROI의 선명도×눈부심 계수에 흔들림(순간 회전 속도) 계수를 곱한 점수입니다. 프레임이 아직 없으면 null입니다. */
+function scoreVideoFrame(): number | null {
   const width = video.videoWidth;
   const height = video.videoHeight;
-  if (!metricsContext || width === 0 || height === 0) throw new Error("카메라 프레임이 아직 없습니다.");
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext("2d")!.drawImage(video, 0, 0, width, height);
-
+  if (!metricsContext || width === 0 || height === 0) return null;
   const roi = centerRoi(width, height, ROI_FRACTION);
   const scale = Math.min(1, METRICS_MAX_WIDTH / roi.width);
   metricsCanvas.width = Math.max(3, Math.round(roi.width * scale));
   metricsCanvas.height = Math.max(3, Math.round(roi.height * scale));
-  metricsContext.drawImage(canvas, roi.x, roi.y, roi.width, roi.height, 0, 0, metricsCanvas.width, metricsCanvas.height);
+  metricsContext.drawImage(video, roi.x, roi.y, roi.width, roi.height, 0, 0, metricsCanvas.width, metricsCanvas.height);
   const metrics = computeFrameMetrics(metricsContext.getImageData(0, 0, metricsCanvas.width, metricsCanvas.height));
-  return { canvas, score: stillFrameScore(metrics.sharpness, metrics.satRatio) };
+  // 번짐 계수: 회전 속도가 흔들림 기준 이하면 1, 넘으면 비례해서 줄입니다. (기준의 2배 → 0.5)
+  const blurFactor = Math.min(1, gate.options.thresholdRadPerSec / Math.max(gate.rms, gate.options.thresholdRadPerSec));
+  return stillFrameScore(metrics.sharpness, metrics.satRatio) * blurFactor;
+}
+
+/** 지금 비디오 프레임을 전체 해상도 캔버스에 복사합니다. 캔버스는 풀에서 재사용합니다. */
+function copyVideoFrame(): HTMLCanvasElement {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (width === 0 || height === 0) throw new Error("카메라 프레임이 아직 없습니다.");
+  const canvas = canvasPool.pop() ?? document.createElement("canvas");
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  canvas.getContext("2d")!.drawImage(video, 0, 0, width, height);
+  return canvas;
+}
+
+function queueSend(picked: Picked<HTMLCanvasElement>) {
+  if (sending) {
+    releasePending();
+    pending = picked;
+    return;
+  }
+  void sendPicked(picked);
+}
+
+async function sendPicked(picked: Picked<HTMLCanvasElement>) {
+  sending = true;
+  try {
+    const sessionId = syncSession();
+    if (sessionId === null) return log("Core 세션이 없어 프레임을 보내지 않습니다.");
+    if (!uploader.canSend) return log("이전 프레임을 처리 중이라 이번 프레임은 건너뜁니다.");
+    const taken = performance.now();
+    const snapshot: AttentionSnapshot = attention.snapshot(taken);
+    const blob = await encodeForUpload(picked.payload);
+    const sendStarted = performance.now();
+    const result = await uploader.submit(sessionId, blob);
+    if (result.status !== "skipped") sensorPanel.log.markSent(result.seq);
+    recordFrameTiming({
+      sessionId, trigger: "aim", jpegBytes: blob.size,
+      state: snapshot.state, aimDeg: snapshot.aimDeg, walkStd: snapshot.walkStd, considered: picked.considered,
+      score: picked.score, resumed: picked.resumed, aimHoldMs: snapshot.aimingMs ?? undefined,
+      selectMs: taken - picked.windowStartedAt, frameAgeMs: sendStarted - picked.capturedAt, encodeMs: sendStarted - taken,
+    }, result);
+    report(result, blob.size);
+    picker.observe(...pickerOutcome(result));
+  } catch (error) {
+    log(`전송 실패: ${errorText(error)}`);
+  } finally {
+    canvasPool.push(picked.payload);
+    sending = false;
+    syncSessionDisplay();
+    const next = pending;
+    pending = null;
+    if (next && picker.active) void sendPicked(next);
+    else if (next) canvasPool.push(next.payload);
+  }
+}
+
+/** 전송 결과를 picker가 이해하는 결과로 바꿉니다. 거절·실패는 ERROR로 두어 연속 판정을 바꾸지 않습니다. */
+function pickerOutcome(result: UploadResult): [PickerOutcome, string | null] {
+  if (result.status !== "sent") return ["ERROR", null];
+  const body = result.body as { outcome?: string; selected_artwork?: SelectedArtwork | null } | null;
+  const outcome = (body?.outcome ?? "").replace(/^RECOGNITION_OUTCOME_/, "");
+  const known: PickerOutcome[] = ["RECOGNIZED", "UNCERTAIN", "UNKNOWN", "NO_ARTWORK"];
+  if (!known.includes(outcome as PickerOutcome)) return ["ERROR", null];
+  return [outcome as PickerOutcome, body?.selected_artwork?.artwork_id ?? null];
 }
 
 function toJpeg(canvas: HTMLCanvasElement, quality: number) {
@@ -347,53 +493,32 @@ function encodeForUpload(source: HTMLCanvasElement) {
   return toJpeg(output, SEND_QUALITY);
 }
 
-async function runBurst(sessionId: string) {
-  bursting = true;
-  const epoch = motionEpoch;
-  const interrupted = () => !stream || motionEpoch !== epoch || gate.state !== "STILL";
-  const frames: BurstFrame[] = [];
-  const burstStarted = performance.now();
-  try {
-    for (let index = 0; index < BURST_COUNT; index++) {
-      if (index > 0) await sleep(BURST_INTERVAL_MS);
-      if (interrupted()) return log(`버스트 취소: 이동 감지 또는 종료 (${frames.length}/${BURST_COUNT}장) · 전송 안 함`);
-      frames.push(grabFrame());
-    }
-    const best = frames[pickBestIndex(frames.map((frame) => frame.score))];
-    const selected = performance.now();
-    const blob = await encodeForUpload(best.canvas);
-    const encodeMs = performance.now() - selected;
-    if (interrupted()) return log("버스트 취소: 인코딩 중 이동 감지 · 전송 안 함");
-    const result = await uploader.submit(sessionId, blob);
-    recordFrameTiming({ sessionId, trigger: "still", jpegBytes: blob.size, selectMs: selected - burstStarted, encodeMs }, result);
-    report(result, blob.size);
-  } catch (error) {
-    log(`캡처 실패: ${errorText(error)}`);
-  } finally {
-    bursting = false;
-    syncSessionDisplay();
-  }
-}
-
-/** 개발용: 정지 판정과 관계없이 지금 프레임 1장을 보냅니다. */
+/** 개발용: 주시 판정과 관계없이 지금 프레임 1장을 보냅니다. */
 async function manualSend() {
   const sessionId = syncSession();
   if (!stream || sessionId === null) return setText("upload-status", "카메라를 켜고 Core 세션을 연결한 뒤 보내세요.");
-  if (bursting || !uploader.canSend) return setText("upload-status", "이전 프레임을 처리 중입니다.");
-  bursting = true;
+  if (sending || !uploader.canSend) return setText("upload-status", "이전 프레임을 처리 중입니다.");
+  sending = true;
+  let canvas: HTMLCanvasElement | null = null;
   try {
-    const frame = grabFrame();
-    const encodeStarted = performance.now();
-    const blob = await encodeForUpload(frame.canvas);
-    const encodeMs = performance.now() - encodeStarted;
+    canvas = copyVideoFrame();
+    const capturedAt = performance.now();
+    const snapshot = lastSampleTime === 0 ? null : attention.snapshot(capturedAt);
+    const blob = await encodeForUpload(canvas);
+    const sendStarted = performance.now();
     const result = await uploader.submit(sessionId, blob);
-    recordFrameTiming({ sessionId, trigger: "manual", jpegBytes: blob.size, encodeMs }, result);
+    if (result.status !== "skipped") sensorPanel.log.markSent(result.seq);
+    recordFrameTiming({
+      sessionId, trigger: "manual", jpegBytes: blob.size, encodeMs: sendStarted - capturedAt, frameAgeMs: sendStarted - capturedAt,
+      ...(snapshot ? { state: snapshot.state, aimDeg: snapshot.aimDeg, walkStd: snapshot.walkStd } : {}),
+    }, result);
     report(result, blob.size);
   } catch (error) {
     setText("upload-status", `수동 전송 실패: ${errorText(error)}`);
     log(`수동 전송 실패: ${errorText(error)}`);
   } finally {
-    bursting = false;
+    if (canvas) canvasPool.push(canvas);
+    sending = false;
     syncSessionDisplay();
   }
 }

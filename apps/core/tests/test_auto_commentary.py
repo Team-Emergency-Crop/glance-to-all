@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from glance.v1 import common_pb2, vision_pb2
 
 from glance_core.api.events import PLAYBACK_END_EVENT, PlaybackEndEvent
+from glance_core.clients.vision import VisionReply
 from glance_core.main import app
 from glance_core.orchestration.artwork_state import (
     DEFAULT_CLEAR_FRAMES,
@@ -336,7 +337,7 @@ class FakeVision:
         self.queue = []
 
     async def recognize(self, session_id, request_id, frame_seq, image):
-        return self.queue.pop(0)
+        return VisionReply(self.queue.pop(0))
 
     async def close(self):
         pass

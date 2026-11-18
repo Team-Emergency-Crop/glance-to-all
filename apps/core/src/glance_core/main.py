@@ -31,7 +31,7 @@ from glance_core.api.events import (
 )
 from glance_core.api.turn_records import router as turn_records_router
 from glance_core.clients.fake_vision import FakeVision
-from glance_core.clients.vision import VisionClient
+from glance_core.clients.vision import TIMING_STAGES, VisionClient
 from glance_core.config import Settings
 from glance_core.orchestration.auto_commentary import AutoCommentary
 from glance_core.orchestration.sessions import SessionStore
@@ -168,14 +168,23 @@ async def ready():
     raise HTTPException(503, detail="인식·음성·RAG 구현은 아직 연결되지 않았습니다.")
 
 
-def vision_timing(milliseconds: float) -> str:
-    return f'vision;dur={milliseconds:.1f};desc="Core-Vision gRPC round trip"'
+def server_timing(core_ms: float, vision_ms: float, stages: dict[str, float] | None = None) -> str:
+    """개발용 측정 헤더. core=요청 수신→응답 직전, vision=Core↔Vision gRPC 왕복, v_*=Vision이 알린 단계별 처리 시간."""
+    items = [
+        f'core;dur={core_ms:.1f};desc="Core handling"',
+        f'vision;dur={vision_ms:.1f};desc="Core-Vision gRPC round trip"',
+    ]
+    for stage in TIMING_STAGES:
+        if stages and stage in stages:
+            items.append(f"v_{stage};dur={stages[stage]:.1f}")
+    return ", ".join(items)
 
 
 @app.post("/api/sessions/{session_id}/frames")
 async def recognize_frame(
     session_id: str, request: Request, http_response: Response, frame_seq: int = Query(ge=0)
 ):
+    core_started = time.perf_counter()
     session = request.app.state.sessions.get(session_id)
     if session is None:
         raise HTTPException(404, detail="활성 세션이 없습니다.")
@@ -194,12 +203,16 @@ async def recognize_frame(
     # Vision 왕복 시간: gRPC 요청 전송 시작부터 응답 도착까지(전송·Vision 처리 포함). 개발용 측정값으로
     # 응답 본문 계약은 바꾸지 않고 Server-Timing 헤더로 알린다.
     started = time.perf_counter()
+
+    def elapsed_ms(since: float) -> float:
+        return (time.perf_counter() - since) * 1000
+
     try:
-        response = await request.app.state.vision.recognize(
+        reply = await request.app.state.vision.recognize(
             session_id, str(uuid4()), frame_seq, bytes(image)
         )
     except grpc.aio.AioRpcError as error:
-        vision_ms = (time.perf_counter() - started) * 1000
+        vision_ms = elapsed_ms(started)
         status = {
             grpc.StatusCode.UNIMPLEMENTED: 501,
             grpc.StatusCode.DEADLINE_EXCEEDED: 504,
@@ -210,15 +223,16 @@ async def recognize_frame(
         raise HTTPException(
             status,
             detail={"code": error.code().name, "message": error.details()},
-            headers={"Server-Timing": vision_timing(vision_ms)},
+            headers={"Server-Timing": server_timing(elapsed_ms(core_started), vision_ms)},
         ) from error
-    vision_ms = (time.perf_counter() - started) * 1000
-    http_response.headers["Server-Timing"] = vision_timing(vision_ms)
+    vision_ms = elapsed_ms(started)
+    response = reply.response
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
     change = session.artwork.observe(response.outcome, selected)
     # 자동해설은 WebSocket 연결이 붙인 실행기가 처리한다.
     if session.auto is not None:
         await session.auto.on_observation(response.outcome, change)
+    http_response.headers["Server-Timing"] = server_timing(elapsed_ms(core_started), vision_ms, reply.timings)
     return MessageToDict(response, preserving_proto_field_name=True)
 
 

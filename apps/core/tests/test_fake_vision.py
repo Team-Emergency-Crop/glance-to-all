@@ -15,7 +15,9 @@ from glance_core.main import app
 
 class FakeVisionTest(unittest.TestCase):
     def test_recognize_returns_fixed_artwork_and_echoes_request(self):
-        response = asyncio.run(FakeVision().recognize("s1", "r1", 7, b"jpeg"))
+        reply = asyncio.run(FakeVision().recognize("s1", "r1", 7, b"jpeg"))
+        response = reply.response
+        self.assertEqual(set(reply.timings), {"decode", "detect", "embed", "decide", "total"})
         self.assertEqual(response.outcome, vision_pb2.RECOGNITION_OUTCOME_RECOGNIZED)
         self.assertEqual(response.frame_seq, 7)
         self.assertEqual(response.metadata.session_id, "s1")

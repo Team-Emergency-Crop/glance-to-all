@@ -13,7 +13,7 @@
       </nav>
       <p class="eyebrow">GLANCE-TO-ALL · WEB 통합</p>
       <h1>카메라 → Core 프레임 전송</h1>
-      <p>Core 세션을 연결하고 카메라를 켜면, 폰이 멈출 때마다 가장 선명한 1장을 골라 Core의 <code>/api/sessions/{id}/frames</code>로 보냅니다. 마이크·음성 질문은 오디오 실험실에서 확인하세요.</p>
+      <p>Core 세션을 연결하고 카메라를 켜면, 폰이 같은 방향을 향하는 동안(조준) 창마다 가장 선명한 1장을 골라 Core의 <code>/api/sessions/{id}/frames</code>로 보냅니다. 걷거나 둘러보는 동안은 보내지 않습니다. 마이크·음성 질문은 오디오 실험실에서 확인하세요.</p>
 
       <section aria-labelledby="core-heading">
         <h2 id="core-heading">Core 세션</h2>
@@ -30,8 +30,8 @@
       </section>
 
       <section aria-labelledby="camera-heading">
-        <h2 id="camera-heading">카메라 · 자이로</h2>
-        <div class="status"><span>판정</span><strong id="gate-state" role="status">시작 전</strong></div>
+        <h2 id="camera-heading">카메라 · 센서</h2>
+        <div class="status"><span>주시 판정</span><strong id="gate-state" role="status">시작 전</strong></div>
         <div class="preview-frame">
           <video id="preview" autoplay muted playsinline></video>
         </div>
@@ -43,7 +43,10 @@
         <p id="message" role="status">센서가 없는 PC에서는 카메라를 켠 뒤 수동 전송으로 확인하세요.</p>
         <p id="upload-status" role="status">아직 전송한 프레임이 없습니다.</p>
         <dl class="device-details">
-          <div><dt>회전 속도 RMS(최근 200ms)</dt><dd id="live-rms">–</dd></div>
+          <div><dt>조준 순 이동 각도(최근 0.7초)</dt><dd id="live-aim">–</dd></div>
+          <div><dt>걸음 흔들림(가속도 표준편차 · 1초)</dt><dd id="live-walk">–</dd></div>
+          <div><dt>회전 속도 RMS(최근 200ms · 번짐 계수)</dt><dd id="live-rms">–</dd></div>
+          <div><dt>프레임 선정 창</dt><dd id="live-picker">–</dd></div>
           <div><dt>트랙(해상도 · fps)</dt><dd id="live-track">–</dd></div>
         </dl>
       </section>

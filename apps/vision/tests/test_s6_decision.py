@@ -22,7 +22,7 @@ from glance_vision.decision import (
 from glance_vision.decision.config import config_from_dict
 from glance_vision.embedding import Match
 from glance_vision.grpc_server import VisionService
-from glance_vision.pipeline import VisionPipeline
+from glance_vision.pipeline import TIMING_METADATA_KEY, VisionPipeline, format_timings, parse_timings
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 CATALOG = {
@@ -72,7 +72,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(catalog["art_01"].artwork_id, "760_85")
         # 17점 모두 확정. RAG 자료에 제목이 없는 record_id는 title이 비어 있다.
         self.assertTrue(all(entry.artwork_id for entry in catalog.values()))
-        self.assertEqual((catalog["art_10"].artwork_id, catalog["art_10"].title), ("760_50000", None))
+        self.assertEqual((catalog["art_10"].artwork_id, catalog["art_10"].title), ("760_50000", "제의에 사용한 용기"))
 
     def test_rejects_bad_values(self):
         with self.assertRaises(ValueError):
@@ -82,16 +82,22 @@ class ConfigTest(unittest.TestCase):
 
 
 class FakeContext:
+    trailing = None
+
     async def abort(self, code, message):
         raise RuntimeError(code)
+
+    def set_trailing_metadata(self, metadata):
+        self.trailing = dict(metadata)
 
 
 class FakePipeline:
     ready = True
 
-    def recognize(self, request):
-        return vision_pb2.RecognizeFrameResponse(metadata=request.metadata, frame_seq=request.frame_seq,
-                                                 outcome=vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK)
+    def recognize_with_timings(self, request):
+        response = vision_pb2.RecognizeFrameResponse(metadata=request.metadata, frame_seq=request.frame_seq,
+                                                     outcome=vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK)
+        return response, {"decode": 2.04, "detect": 38.0, "embed": 0.0, "decide": 0.16, "total": 40.3}
 
 
 def request(image=b"\xff\xd8\xff\xd9"):
@@ -104,6 +110,20 @@ class ServiceTest(unittest.TestCase):
     def test_echoes_metadata_and_frame_seq(self):
         response = asyncio.run(VisionService(FakePipeline()).RecognizeFrame(request(), FakeContext()))
         self.assertEqual((response.metadata.request_id, response.frame_seq), ("r", 7))
+
+    def test_stage_timings_go_to_trailing_metadata_not_body(self):
+        context = FakeContext()
+        response = asyncio.run(VisionService(FakePipeline()).RecognizeFrame(request(), context))
+        self.assertEqual(context.trailing, {TIMING_METADATA_KEY: "decode=2.0;detect=38.0;embed=0.0;decide=0.2;total=40.3"})
+        self.assertEqual(set(response.DESCRIPTOR.fields_by_name) & {"timings"}, set())
+
+
+class TimingFormatTest(unittest.TestCase):
+    def test_round_trip_keeps_stage_order_and_drops_bad_items(self):
+        text = format_timings({"total": 66.04, "decode": 2.1, "detect": 38, "embed": 25.3, "decide": 0.2})
+        self.assertEqual(text, "decode=2.1;detect=38.0;embed=25.3;decide=0.2;total=66.0")
+        self.assertEqual(parse_timings(text)["detect"], 38.0)
+        self.assertEqual(parse_timings("decode=x;detect=-1;embed=3;extra=4;"), {"embed": 3.0})
 
     def test_unloaded_pipeline_is_unimplemented(self):
         import grpc
@@ -147,10 +167,12 @@ class PipelineTest(unittest.TestCase):
 
     def test_blank_frame_is_no_artwork(self):
         jpeg = cv2.imencode(".jpg", np.full((540, 960, 3), 128, np.uint8))[1].tobytes()
-        response = self.pipeline.recognize(request(jpeg))
+        response, timings = self.pipeline.recognize_with_timings(request(jpeg))
         self.assertEqual(response.outcome, vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK)
         self.assertEqual(response.frame_seq, 7)
         self.assertIn("+", response.model_version)
+        self.assertEqual(set(timings), {"decode", "detect", "embed", "decide", "total"})
+        self.assertGreaterEqual(timings["total"], timings["decode"] + timings["detect"] + timings["embed"] + timings["decide"])
 
     def test_bad_jpeg_raises_value_error(self):
         with self.assertRaises(ValueError):

@@ -8,7 +8,10 @@ import grpc
 from fastapi.testclient import TestClient
 from glance.v1 import common_pb2, vision_pb2
 
+from glance_core.clients.vision import VisionReply
 from glance_core.main import app
+
+TIMINGS = {"decode": 2.0, "detect": 38.0, "embed": 25.3, "decide": 0.2, "total": 66.0}
 
 
 class FakeVision:
@@ -19,7 +22,7 @@ class FakeVision:
         response = self.queue.pop(0)
         if isinstance(response, Exception):
             raise response
-        return response
+        return VisionReply(response, TIMINGS if response.HasField("selected_artwork") else {})
 
     async def close(self):
         pass
@@ -93,16 +96,28 @@ class FramesArtworkTest(unittest.TestCase):
         self.assertNotIn("selected_artwork", reply.json())
         self.assertIsNone(self.session.artwork.current)
 
-    def test_vision_round_trip_is_reported_in_server_timing(self):
-        reply = self.send(recognized("a"))
-        self.assertRegex(reply.headers["server-timing"], r"^vision;dur=\d+\.\d;")
+    def test_core_and_vision_timings_are_reported_in_server_timing(self):
+        header = self.send(recognized("a")).headers["server-timing"]
+        self.assertRegex(header, r"^core;dur=\d+\.\d;desc=\"[^\"]+\", vision;dur=\d+\.\d;desc=\"[^\"]+\"")
+        # Vision 단계 시간은 trailing metadata 값을 그대로 옮긴다.
+        self.assertIn(", v_decode;dur=2.0, v_detect;dur=38.0, v_embed;dur=25.3, v_decide;dur=0.2, v_total;dur=66.0", header)
+        core_ms = float(header.split(";")[1].split("=")[1])
+        vision_ms = float(header.split("vision;dur=")[1].split(";")[0])
+        self.assertGreaterEqual(core_ms, vision_ms)
+
+    def test_missing_vision_stage_timings_leave_only_core_and_round_trip(self):
+        header = self.send(vision_pb2.RecognizeFrameResponse(outcome=vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK)).headers[
+            "server-timing"
+        ]
+        self.assertNotIn("v_", header)
+        self.assertEqual(header.count(","), 1)
 
     def test_vision_error_still_reports_server_timing(self):
         error = grpc.aio.AioRpcError(
             grpc.StatusCode.DEADLINE_EXCEEDED, grpc.aio.Metadata(), grpc.aio.Metadata(), "timeout"
         )
         reply = self.send(error, status_code=504)
-        self.assertRegex(reply.headers["server-timing"], r"^vision;dur=\d+\.\d;")
+        self.assertRegex(reply.headers["server-timing"], r"^core;dur=\d+\.\d;desc=\"[^\"]+\", vision;dur=\d+\.\d;")
 
 
 if __name__ == "__main__":
