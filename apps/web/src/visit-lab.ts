@@ -18,6 +18,7 @@ import { VisitSession } from "./visit-session";
 import { createRecognitionLogger, type SelectedArtwork } from "./visit-log";
 import { setupTimingPanel } from "./playback/timing-panel";
 import { SpeechInput } from "./playback/speech-input";
+import { CandidateInput } from "./candidate-input";
 
 // 프레임 점수·전송 설정입니다. ROI·점수는 s1-lab.ts와 같은 값입니다.
 const ROI_FRACTION = 0.5;
@@ -87,6 +88,7 @@ const core = new CoreAudioSocket(receiver, {
   onTimings: renderTimings,
   onLog: log,
   onState(state, message) {
+    if (state !== "ready") candidates.cancel("Core 연결 변경");
     setText("core-state", coreLabels[state]);
     setText("core-message", message);
     syncSession();
@@ -94,12 +96,15 @@ const core = new CoreAudioSocket(receiver, {
     log(`Core · ${coreLabels[state]} · ${message}`);
   },
   onTranscript() {},
+  onCandidateResult: (result) => candidates.handleResult(result),
   onError(message) {
     setText("core-message", message);
     log(`Core 오류 · ${message}`);
   },
 });
 const speech = new SpeechInput(core, receiver);
+// Core가 candidate_input을 알린 연결에서만 후보 경로를 쓰고, 아니면 기존 즉시 취소 경로를 그대로 씁니다.
+const candidates = new CandidateInput(core, speech, receiver, { onLog: log });
 
 // ---------------------------------------------------------------- 마이크·VAD (audio-lab.ts와 같은 구성)
 // 이 페이지에서 첫 RECOGNIZED 응답을 받기 전의 발화는 Core에 보내지 않습니다. 한번 받으면 이후에는 막지 않습니다.
@@ -117,18 +122,18 @@ const vad = new VadSession({
   },
   onSpeechRealStart() {
     if (!firstRecognized) return;
-    log("최소 발화 조건 충족 · 출력 중단 후 Core 입력 시작");
-    speech.start();
+    log(core.candidateReady ? "최소 발화 조건 충족 · 해설 보류 후 후보 판별" : "최소 발화 조건 충족 · 출력 중단 후 Core 입력 시작");
+    candidates.start();
   },
   onSpeechEnd(segment) {
     if (!firstRecognized) return;
-    speech.end(segment);
+    candidates.end(segment);
   },
   onVADMisfire() {
     log("짧은 오탐 폐기 · 해설 유지 · Core 입력 없음");
   },
   onSpeechDiscarded() {
-    if (firstRecognized) speech.discard();
+    if (firstRecognized) candidates.discard();
   },
   onError(message) {
     log(`VAD 오류 · ${message}`);
@@ -198,6 +203,7 @@ async function start() {
   let cameraRequest: Promise<MediaStream> | null = null;
   try {
     firstRecognized = false;
+    candidates.reset();
     playback.prepare();
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     visit.start(`${protocol}//${location.host}/ws/session`); // 마이크 권한 요청이 여기서 동기적으로 시작됩니다.
@@ -250,6 +256,7 @@ async function start() {
 
 /** 관람(마이크·VAD·Core)과 카메라·센서를 함께 종료합니다. */
 async function stopAll(message?: string) {
+  candidates.cancel("관람 종료");
   visit.stop(message);
   await stop();
 }
@@ -531,6 +538,7 @@ function report(result: UploadResult, bytes: number) {
       const outcome = body?.outcome;
       const recognitionLine = nextRecognitionLog(body?.selected_artwork, outcome);
       if (recognitionLine) log(recognitionLine);
+      if (outcome && /^(RECOGNITION_OUTCOME_)?RECOGNIZED$/.test(outcome)) candidates.observeArtwork(body?.selected_artwork?.artwork_id ?? null);
       if (outcome && /^(RECOGNITION_OUTCOME_)?RECOGNIZED$/.test(outcome) && !firstRecognized) {
         firstRecognized = true;
         log("첫 RECOGNIZED 수신 · 이후 발화를 Core로 보냅니다.");
