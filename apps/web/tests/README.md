@@ -44,7 +44,8 @@ Core의 `test_voice_turn.py`·`test_ws_voice.py`는 가짜 공급자와 시계�
 | 파일 | 실행 수 | 실제로 실행하는 대상 | 대체하는 부분 |
 | --- | ---: | --- | --- |
 | [microphone.test.mjs](microphone.test.mjs) | 12 | MicrophoneSession의 시작·종료·권한 대기 처리 | getUserMedia, 트랙, AudioContext, 입력 크기 측정·화면 갱신 API |
-| [vad.test.mjs](vad.test.mjs) | 14 | VadSession의 후보·확인·종료 콜백과 취소 정책 | VAD 엔진, 입력 스트림·컨텍스트 |
+| [vad.test.mjs](vad.test.mjs) | 18 | VadSession의 후보·확인·종료 콜백과 취소 정책, STT 미리 시작 사전 측정 연결 | VAD 엔진, 입력 스트림·컨텍스트 |
+| [pause-probe.test.mjs](pause-probe.test.mjs) | 6 | PauseProbe의 침묵 지점·재발화 버림·상한·재사용 계산 | 없음. 미리 정한 음성 확률을 사용 |
 | [vad-engine.test.mjs](vad-engine.test.mjs) | 4 | VadSession + createVadEngine의 직렬 처리·발화 확인 + 라이브러리 FrameProcessor | MicVAD 생성·장치 연결·ONNX 확률 추론 |
 | [file-vad.test.mjs](file-vad.test.mjs) | 12 | analyzeVadSamples + 라이브러리 FrameProcessor, 일부 입력 검증 | ONNX 모델. 합성 샘플과 미리 정한 음성 확률을 사용 |
 | [wav.test.mjs](wav.test.mjs) | 4 | Float32 → PCM16 변환과 WAV 바이트 생성 | 없음. 숫자 배열·바이트를 직접 비교 |

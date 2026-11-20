@@ -37,6 +37,8 @@ const logLines: string[] = [];
 let generation = 0;
 let segmentCount = 0;
 let misfireCount = 0;
+// STT 미리 시작 사전 측정의 페이지 누적값. 기존 방식은 발화당 STT 1회다.
+const earlyStt = { utterances: 0, points: 0, drafts: 0, wasted: 0, reused: 0, sttCalls: 0 };
 let disposed = false;
 let visit: VisitSession | null = null;
 let microphoneState: MicrophoneState = "idle";
@@ -303,6 +305,20 @@ const vad = new VadSession({
   onSpeechDiscarded() {
     speech.discard();
     log("15초 상한 폐기 · 다음 발화를 계속 감지");
+  },
+  onEarlySttProbe(summary) {
+    earlyStt.utterances++;
+    earlyStt.points += summary.points;
+    earlyStt.drafts += summary.drafts;
+    earlyStt.wasted += summary.wasted;
+    earlyStt.reused += summary.reused ? 1 : 0;
+    earlyStt.sttCalls += summary.sttCalls;
+    log(
+      `STT 미리 시작 측정(전송 없음) · 0.5초 침묵 지점 ${summary.points}회 · 미리 보냄 ${summary.drafts} · 버림 ${summary.wasted}`
+      + ` · 재사용 ${summary.reused ? "O" : "X"} · STT ${summary.sttCalls}회`
+      + ` | 누적 발화 ${earlyStt.utterances} · 지점 ${earlyStt.points} · 재사용 ${earlyStt.reused} · 버림 ${earlyStt.wasted}`
+      + ` · STT ${earlyStt.sttCalls}회(기존 ${earlyStt.utterances}회)`,
+    );
   },
   onError(message) {
     // 추론 오류에서는 마이크 입력도 정리. 발화 상한은 VAD 내부에서 폐기 후 계속 감지한다.
