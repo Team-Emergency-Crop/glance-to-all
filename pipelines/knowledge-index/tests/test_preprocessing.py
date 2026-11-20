@@ -113,6 +113,103 @@ class PreprocessingTests(unittest.TestCase):
         self.assertEqual(result["text"], unknown["text"])
         self.assertFalse(result["provenance"]["indexable"])
 
+    def test_encyclopedia_footnotes_are_removed_without_a_document_id_rule(self):
+        doc = document(
+            "십회향(十廻向)주1이라고 한다. 존숭주15받았다.\n\n"
+            "투창주2 유무를 살핀다. 1373년, 13㎝, 2,000여 명.",
+            background=True,
+        )
+        doc["metadata"]["source"] = "한국민족문화대백과사전"
+        before = deepcopy(doc)
+        result, entry = preprocessing.preprocess_document(doc, None)
+        self.assertEqual(
+            result["text"],
+            "십회향(十廻向)이라고 한다. 존숭받았다.\n\n"
+            "투창 유무를 살핀다. 1373년, 13㎝, 2,000여 명.",
+        )
+        self.assertTrue(result["provenance"]["indexable"])
+        self.assertIn("korean_footnote_marker", entry["changes"])
+        self.assertEqual(doc, before)
+        self.assertEqual(result["metadata"], before["metadata"])
+        self.assertEqual(result["provenance"]["raw_text_hash"], before["provenance"]["raw_text_hash"])
+        self.assertEqual(result["provenance"]["text_hash"], preprocessing.sha256(result["text"]))
+        self.assertEqual(preprocessing.validate_document(result), [])
+        again, repeated = preprocessing.preprocess_document(result, None)
+        self.assertEqual(again, result)
+        self.assertFalse(repeated["changed"])
+
+    def test_wikipedia_citations_and_thin_space_page_locators_are_removed(self):
+        doc = document(
+            "1373년의 설명.[1][87]\n\n"
+            "전승이다.[1]:\u200a102\u200a 다음 문장.[4]:\u200a44–45\n"
+            "수량[2]: 13개. 연도[3]:\u200a1373년.",
+            background=True,
+        )
+        doc["metadata"]["source"] = "Wikipedia"
+        doc["provenance"]["source_excerpt"] = doc["text"]
+        before = deepcopy(doc)
+        result, entry = preprocessing.preprocess_document(doc, None)
+        self.assertEqual(
+            result["text"],
+            "1373년의 설명.\n\n전승이다. 다음 문장.\n수량: 13개. 연도: 1373년.",
+        )
+        self.assertTrue(result["provenance"]["indexable"])
+        self.assertIn("numeric_citation_marker", entry["changes"])
+        self.assertEqual(doc, before)
+        self.assertEqual(result["provenance"]["source_excerpt"], before["text"])
+        self.assertEqual(result["provenance"]["raw_text_hash"], before["provenance"]["raw_text_hash"])
+        self.assertEqual(preprocessing.validate_document(result), [])
+        again, repeated = preprocessing.preprocess_document(result, None)
+        self.assertEqual(again, result)
+        self.assertFalse(repeated["changed"])
+
+    def test_frequencies_and_non_citation_brackets_are_preserved(self):
+        text = "매주1회, 주2일, 주 3회, 주12시간, 경주2024년. [1, 2] [그림 1] [[1]] [A1]"
+        for source in ("한국민족문화대백과사전", "Wikipedia"):
+            with self.subTest(source=source):
+                doc = document(text, background=True)
+                doc["metadata"]["source"] = source
+                result, _ = preprocessing.preprocess_document(doc, None)
+                self.assertEqual(result["text"], text)
+                self.assertTrue(result["provenance"]["indexable"])
+        doc = document("검토 전 자료[1]와 [87] 표기")
+        result, _ = preprocessing.preprocess_document(doc, None)
+        self.assertEqual(result["text"], doc["text"])
+
+    def test_citation_cleanup_does_not_clear_review_flags_or_prior_hold(self):
+        for indexable, flags in (
+            (None, ["selected_paragraph_has_no_inline_citation"]),
+            (False, ["unreviewed_footnote", "needs_review"]),
+        ):
+            with self.subTest(indexable=indexable):
+                doc = document("설명이다.[1]", background=True)
+                doc["metadata"]["source"] = "Wikipedia"
+                doc["provenance"].update(quality_flags=flags, indexable=indexable)
+                if indexable is False:
+                    doc["provenance"].update(
+                        preprocessing_status="completed", preprocess_version="review-v1"
+                    )
+                preprocessing.validate_document(doc)
+                result, entry = preprocessing.preprocess_document(doc, None)
+                self.assertEqual(result["text"], "설명이다.")
+                self.assertFalse(result["provenance"]["indexable"])
+                self.assertEqual(result["provenance"]["quality_flags"], flags)
+                self.assertTrue(entry["hold_reasons"])
+
+    def test_manual_approval_with_source_limit_is_preserved(self):
+        doc = document("일반적인 발원 개념 설명.", background=True)
+        notes = [{"code": "manual_indexing_approved", "note": "출처 한계를 보존하고 사용 승인"}]
+        doc["provenance"].update(
+            preprocessing_status="completed", preprocess_version="manual-review-v1",
+            indexable=True, quality_flags=["source_access_limited"], review_notes=notes,
+        )
+        preprocessing.validate_document(doc)
+        result, entry = preprocessing.preprocess_document(doc, None)
+        self.assertTrue(result["provenance"]["indexable"])
+        self.assertEqual(result["provenance"]["quality_flags"], ["source_access_limited"])
+        self.assertEqual(result["provenance"]["review_notes"], notes)
+        self.assertEqual(entry["hold_reasons"], [])
+
     def test_existing_hold_is_not_automatically_approved(self):
         doc = document()
         doc["provenance"].update(

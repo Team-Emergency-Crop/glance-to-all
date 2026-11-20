@@ -31,7 +31,7 @@ from tqdm import tqdm
 # 1. 경로와 규칙 버전: 원본·생성 이력은 유지하고 정제 결과만 별도로 저장합니다.
 # ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[2]
-PREPROCESS_VERSION = "rag-preprocessing-v2"
+PREPROCESS_VERSION = "rag-preprocessing-v3"
 SCHEMA_VERSION = "gta-document-v1"
 HASH_PATTERN = re.compile(r"[0-9a-fA-F]{64}\Z")
 
@@ -44,7 +44,7 @@ CONFIRMED_INPUT_CORRECTIONS = {
     ),
 }
 
-# 현재 자료에서 확인한 각주 흔적만 제거합니다. 다른 숫자·한자·괄호는 보존합니다.
+# 확인된 개별 치환은 주변 단어의 띄어쓰기까지 보존하므로 일반 규칙보다 먼저 적용합니다.
 FOOTNOTE_REPLACEMENTS = {
     "background:6e0633e2b79b8c3d5463fc8bafda75ab635ffb88a3cc93c7941abfdf2b01687a": (
         "절본주12형태",
@@ -63,6 +63,20 @@ FOOTNOTE_REPLACEMENTS = {
         "되고,",
     ),
 }
+
+# 출처별 표기가 확인된 경우만 제거합니다. "주1회", "주2일" 같은 빈도와
+# 연도·수량은 보존하고, 다른 출처의 주숫자 표기는 기존처럼 검토 대상으로 둡니다.
+KOREAN_FOOTNOTE_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_])주[0-9]+"
+    r"(?![0-9]|[ \t]*(?:회|일|시간|분|초|개월|년|차))"
+)
+# Wikipedia 인용 뒤의 얇은 공백으로 연결된 쪽수도 함께 정리합니다([1]:\u200a102).
+# 일반 콜론 뒤 숫자, [1, 2], [그림 1], [[1]] 등은 이 규칙으로 제거하지 않습니다.
+NUMERIC_CITATION_PATTERN = re.compile(
+    r"(?<!\[)\[[0-9]+\](?!\])"
+    r"(?::[\u2009\u200a\u202f]+[0-9]+(?:[-–][0-9]+)?"
+    r"(?![0-9A-Za-z가-힣])[\u2009\u200a\u202f]*)?"
+)
 
 # 사용자 결정: 지도 두 문서는 출처·본문을 유지해 E2E 실험에 포함합니다.
 # 아래 차이는 정보성 quality_flags와 보고서에 남기며 단독 보류 사유로 쓰지 않습니다.
@@ -380,6 +394,8 @@ def clean_text(doc: dict) -> tuple[str, list[str]]:
     본문만 정리하며 적용한 규칙 이름을 반환합니다. 제목과 메타데이터는 보존합니다.
     """
     text, changes = doc["text"], []
+    source = doc["metadata"]["source"]
+    replacement = FOOTNOTE_REPLACEMENTS.get(doc["doc_id"])
     transformations = (
         ("unicode_nfc", lambda value: unicodedata.normalize("NFC", value)),
         (
@@ -401,6 +417,22 @@ def clean_text(doc: dict) -> tuple[str, list[str]]:
             ).replace("\ufeff", ""),
         ),
         (
+            "confirmed_footnote_marker",
+            lambda value: value.replace(*replacement) if replacement else value,
+        ),
+        (
+            "korean_footnote_marker",
+            lambda value: KOREAN_FOOTNOTE_PATTERN.sub("", value)
+            if source == "한국민족문화대백과사전"
+            else value,
+        ),
+        (
+            "numeric_citation_marker",
+            lambda value: NUMERIC_CITATION_PATTERN.sub("", value)
+            if source == "Wikipedia"
+            else value,
+        ),
+        (
             "whitespace",
             lambda value: re.sub(
                 r"\n{3,}",
@@ -416,10 +448,6 @@ def clean_text(doc: dict) -> tuple[str, list[str]]:
         if cleaned != text:
             changes.append(name)
             text = cleaned
-    replacement = FOOTNOTE_REPLACEMENTS.get(doc["doc_id"])
-    if replacement and replacement[0] in text:
-        text = text.replace(*replacement)
-        changes.append("confirmed_footnote_marker")
     return text, changes
 
 
@@ -449,7 +477,7 @@ def review_content(
     checks = [
         (not text, "empty_after_cleaning", "정제 후 본문이 비었습니다."),
         (
-            bool(re.search(r"주\d+", text)),
+            bool(KOREAN_FOOTNOTE_PATTERN.search(text)),
             "unreviewed_footnote",
             "확인된 제거 규칙에 없는 각주 후보가 남아 있습니다.",
         ),
