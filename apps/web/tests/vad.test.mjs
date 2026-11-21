@@ -353,6 +353,68 @@ test("confirmation is emitted once per candidate and an unconfirmed end is not s
   await env.session.dispose();
 });
 
+test("early STT probe reports once after a submitted segment and only when connected", async () => {
+  let options;
+  const order = [];
+  const summaries = [];
+  const env = harness(async settings => { options = settings; return engine(); }, {
+    onSpeechEnd: () => order.push("end"),
+    onEarlySttProbe: (summary) => { order.push("probe"); summaries.push(summary); },
+  });
+  await env.session.start(input());
+  const frame = new Float32Array(512);
+  const frames = (value, count) => { for (let index = 0; index < count; index++) options.onFrameProcessed({ isSpeech: value }, frame); };
+
+  // 확정 전 오탐과 확정되지 않은 종료는 보고하지 않는다.
+  frames(0.9, 1);
+  options.onSpeechStart();
+  options.onVADMisfire();
+  assert.equal(summaries.length, 0);
+
+  // 0.5초(16프레임) 침묵 뒤 다시 말하면 버림, 다음 쉼은 상한 1회라 미리 보내지 않는다.
+  frames(0.9, 1);
+  options.onSpeechStart();
+  frames(0.9, 12);
+  options.onSpeechRealStart();
+  frames(0.05, 16);
+  frames(0.9, 3);
+  frames(0.05, 43);
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.deepEqual(order, ["end", "probe"]);
+  assert.deepEqual(summaries[0], { points: 2, drafts: 1, wasted: 1, reused: false, sttCalls: 2 });
+
+  // 다음 발화는 새로 센다.
+  frames(0.9, 1);
+  options.onSpeechStart();
+  options.onSpeechRealStart();
+  frames(0.05, 43);
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.deepEqual(summaries[1], { points: 1, drafts: 1, wasted: 0, reused: true, sttCalls: 1 });
+  await env.session.dispose();
+
+  // 콜백이 없으면 세지 않고, 말끝 대기가 기준보다 짧으면 지점이 없다.
+  const plain = harness(async settings => { options = settings; return engine(); });
+  await plain.session.start(input());
+  frames(0.9, 1);
+  options.onSpeechStart();
+  options.onSpeechRealStart();
+  frames(0.05, 43);
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.equal(plain.segments.length, 1);
+  await plain.session.dispose();
+
+  const short = [];
+  const shortEnv = harness(async settings => { options = settings; return engine(); }, { onEarlySttProbe: (summary) => short.push(summary) });
+  await shortEnv.session.start(input(), 500);
+  frames(0.9, 1);
+  options.onSpeechStart();
+  options.onSpeechRealStart();
+  frames(0.05, 15);
+  options.onSpeechEnd(new Float32Array(16000));
+  assert.deepEqual(short, [{ points: 0, drafts: 0, wasted: 0, reused: false, sttCalls: 1 }]);
+  await shortEnv.session.dispose();
+});
+
 for (const stopAt of ["최소 발화 조건 충족", "발화 수집 완료"]) {
   test(`stopping from ${stopAt} state notification blocks subsequent callbacks`, async () => {
     let options;

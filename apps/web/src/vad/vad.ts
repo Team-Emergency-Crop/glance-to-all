@@ -1,7 +1,11 @@
 import type { RealTimeVADOptions } from "@ricky0123/vad-web";
 import { createVadEngine } from "./vad-engine.ts";
 import type { VadEngine, VadEngineFactory } from "./vad-engine.ts";
-import { MAX_UTTERANCE_MS, VAD_FRAME_SAMPLES, VAD_MODEL, VAD_SAMPLE_RATE, VAD_TUNING } from "./settings.ts";
+import { PauseProbe } from "./pause-probe.ts";
+import type { PauseProbeSummary } from "./pause-probe.ts";
+import {
+  EARLY_STT_MAX_DRAFTS, EARLY_STT_PAUSE_MS, MAX_UTTERANCE_MS, VAD_FRAME_SAMPLES, VAD_MODEL, VAD_SAMPLE_RATE, VAD_TUNING,
+} from "./settings.ts";
 
 // VAD에 전달할 설정과 이벤트 처리 방식 생성
 // 공식 API: https://docs.vad.ricky0123.com/user-guide/api/
@@ -109,6 +113,8 @@ interface VadSessionCallbacks extends VadCallbacks {
   /** 후보 시작 시 한 번 판단하며, 수집 도중 허용돼도 이 발화를 승격하지 않는다. */
   canStartSpeech?(): boolean;
   onSpeechDiscarded?(): void;
+  /** STT 미리 시작 사전 측정. 연결한 경우에만 세며, 제출되는 발화(onSpeechEnd) 직후 한 번 전달한다. */
+  onEarlySttProbe?(summary: PauseProbeSummary): void;
   onState(state: VadState, message: string): void;
   onProbability(probability: number): void;
   onError(message: string): void;
@@ -124,6 +130,8 @@ interface VadRun {
   confirmed: boolean;
   speechSamples: number;
   frameSamples: number;
+  threshold: VadThreshold;
+  probe: PauseProbe | null;
 }
 
 export class VadSession {
@@ -186,8 +194,14 @@ export class VadSession {
     if (!(Number.isFinite(positive) && Number.isFinite(negative) && 0 < negative && negative <= positive && positive < 1)) {
       throw new Error("VAD 임계값은 0 < 종료 ≤ 시작 < 1 범위여야 합니다.");
     }
+    // vad-web과 같이 말끝 대기는 프레임 내림, 미리 시작 기준은 프레임 올림. 기준이 말끝 대기 이상이면 지점을 만들지 않는다.
+    const pauseFrames = Math.ceil(EARLY_STT_PAUSE_MS / frameMs);
     const run: VadRun = {
       engine: null, acceptingEvents: false, discardPending: false, speaking: false, accepted: false, confirmed: false, speechSamples: 0, frameSamples: 0,
+      threshold,
+      probe: this.callbacks.onEarlySttProbe
+        ? new PauseProbe(pauseFrames < Math.floor(redemptionMs / frameMs) ? pauseFrames : 0, EARLY_STT_MAX_DRAFTS)
+        : null,
     };
     this.run = run;
     this.callbacks.onState("loading", "모델·오디오 처리기를 준비 중입니다. 로딩 중에도 종료할 수 있습니다.");
@@ -199,6 +213,7 @@ export class VadSession {
         run.accepted = this.callbacks.canStartSpeech?.() ?? true;
         run.confirmed = false;
         run.speechSamples = VAD_TUNING.preSpeechPadMs * VAD_SAMPLE_RATE / 1000 + run.frameSamples;
+        run.probe?.reset();
         this.callbacks.onState("speaking", "말 시작 감지. 아직 유효한 발화로 확정된 것은 아닙니다.");
         if (this.isAccepting(run)) this.callbacks.onSpeechStart();
       },
@@ -215,7 +230,9 @@ export class VadSession {
         run.confirmed = false;
         run.speechSamples = 0;
         this.callbacks.onState("listening", "발화 수집 완료. 다음 말을 기다립니다.");
-        if (this.isAccepting(run) && confirmed && segment.audio.length > 0) this.callbacks.onSpeechEnd(segment);
+        if (!this.isAccepting(run) || !confirmed || segment.audio.length === 0) return;
+        this.callbacks.onSpeechEnd(segment);
+        if (run.probe && this.isAccepting(run)) this.callbacks.onEarlySttProbe?.(run.probe.summary());
       },
       onVADMisfire: () => {
         if (!this.isAccepting(run)) return;
@@ -233,6 +250,8 @@ export class VadSession {
       run.frameSamples = frame.length;
       this.callbacks.onProbability(probabilities.isSpeech);
       if (run.speaking) {
+        // vad-web은 이 콜백을 같은 프레임의 발화 이벤트보다 먼저 부른다. 확정 프레임은 음성이므로 침묵 계산에 영향이 없다.
+        run.probe?.frame(probabilities.isSpeech, run.threshold, run.confirmed);
         run.speechSamples += frame.length;
         if (run.speechSamples >= VAD_SAMPLE_RATE * MAX_UTTERANCE_MS / 1000) {
           run.discardPending = true;
