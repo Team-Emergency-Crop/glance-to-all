@@ -10,6 +10,7 @@ candidate_end를 받으면 Session이 비운 후보(pending_decision)의 PCM을 
 
 import asyncio
 import logging
+import math
 import os
 from collections.abc import Awaitable, Callable
 from time import monotonic
@@ -42,6 +43,9 @@ CANDIDATE_STT_TIMEOUT_S = 2.0
 ENV_NAME = "CANDIDATE_INPUT_ENABLED"
 _OFF_VALUES = frozenset({"0", "false", "off", "no"})
 
+# STT 제한 시간(초)을 바꾸는 환경 변수. 비어 있거나 숫자가 아니거나 0 이하이면 기본값을 쓴다.
+STT_TIMEOUT_ENV_NAME = "CANDIDATE_STT_TIMEOUT_S"
+
 CANDIDATE_STT_TIMEOUT = "CANDIDATE_STT_TIMEOUT"
 VOICE_NOT_CONFIGURED = "VOICE_NOT_CONFIGURED"
 AUDIO_LENGTH_MISMATCH = "AUDIO_LENGTH_MISMATCH"
@@ -52,6 +56,21 @@ INTERNAL_ERROR = "INTERNAL_ERROR"
 def candidate_input_enabled() -> bool:
     """후보 발화를 처리하고 capabilities.candidate_input으로 알릴지. 연결마다 읽는다."""
     return os.environ.get(ENV_NAME, "").strip().lower() not in _OFF_VALUES
+
+
+def candidate_stt_timeout() -> float:
+    """후보 STT 제한 시간(초). 환경 변수가 없으면 기본값, 잘못된 값이면 경고 후 기본값. 연결마다 읽는다."""
+    raw = os.environ.get(STT_TIMEOUT_ENV_NAME)
+    if raw is None:
+        return CANDIDATE_STT_TIMEOUT_S
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value <= 0:
+        logger.warning("invalid %s=%r: using default %.1fs", STT_TIMEOUT_ENV_NAME, raw, CANDIDATE_STT_TIMEOUT_S)
+        return CANDIDATE_STT_TIMEOUT_S
+    return value
 
 
 class CandidateResolver:
@@ -118,6 +137,8 @@ class CandidateResolver:
             text = transcript.text.strip()
         except TimeoutError:
             code = CANDIDATE_STT_TIMEOUT
+            logger.warning("candidate stt timeout: session_id=%s candidate_id=%s timeout_s=%s",
+                           self.session.session_id, client_utterance_id, self._stt_timeout)
         except VoiceError as error:
             code = error.code
         except Exception:

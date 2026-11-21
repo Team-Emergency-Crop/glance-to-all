@@ -35,7 +35,11 @@ from glance_core.clients.fake_vision import FakeVision
 from glance_core.clients.vision import TIMING_STAGES, VisionClient
 from glance_core.config import Settings
 from glance_core.orchestration.auto_commentary import AutoCommentary
-from glance_core.orchestration.candidate_audio import CandidateResolver, candidate_input_enabled
+from glance_core.orchestration.candidate_audio import (
+    CandidateResolver,
+    candidate_input_enabled,
+    candidate_stt_timeout,
+)
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.turn_record import TurnRecorder
 from glance_core.orchestration.voice_turn import run_voice_turn
@@ -299,6 +303,7 @@ async def session_socket(websocket: WebSocket):
         get_voice=lambda: getattr(websocket.app.state, "voice", None),
         get_rag=lambda: websocket.app.state.rag,
         get_recorder=lambda: getattr(websocket.app.state, "turn_recorder", None),
+        stt_timeout=candidate_stt_timeout(),
     )
 
     session.auto = AutoCommentary(

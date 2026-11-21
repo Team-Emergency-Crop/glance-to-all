@@ -22,7 +22,9 @@ from glance_core.orchestration.candidate_audio import (
     CANDIDATE_STT_TIMEOUT_S,
     ENV_NAME,
     CandidateResolver,
+    STT_TIMEOUT_ENV_NAME,
     candidate_input_enabled,
+    candidate_stt_timeout,
 )
 from glance_core.orchestration.sessions import CANDIDATE_INVALIDATED, CANDIDATE_MISMATCH, CANDIDATE_TOO_LONG
 from glance_core.orchestration.sessions import MAX_CANDIDATE_BYTES, SessionStore
@@ -285,7 +287,9 @@ class CandidateResolverTest(unittest.IsolatedAsyncioTestCase):
         held = await self.commentary("a", settle=True)
         self.voice.stt_gate.clear()  # STT가 끝나지 않는다.
         self.events.clear()
-        await self.resolve("C1", held)
+        with self.assertLogs("glance_core.orchestration.candidate_audio", "WARNING") as logs:
+            await self.resolve("C1", held)
+        self.assertIn("timeout_s=0.05", logs.output[0])
         payload = self.results()[0]
         self.assertEqual((payload["result"], payload["reason"]), ("error", CANDIDATE_STT_TIMEOUT))
         self.assertEqual(self.types(), ["candidate_result"])
@@ -429,6 +433,25 @@ class CandidateEnvTest(unittest.TestCase):
             for on in ("1", "true", ""):
                 os.environ[ENV_NAME] = on
                 self.assertTrue(candidate_input_enabled(), on)
+
+
+class CandidateSttTimeoutEnvTest(unittest.TestCase):
+    def test_default_when_unset(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop(STT_TIMEOUT_ENV_NAME, None)
+            with self.assertNoLogs("glance_core.orchestration.candidate_audio", "WARNING"):
+                self.assertEqual(candidate_stt_timeout(), 2.0)
+
+    def test_valid_value(self):
+        with mock.patch.dict(os.environ, {STT_TIMEOUT_ENV_NAME: "3.5"}):
+            self.assertEqual(candidate_stt_timeout(), 3.5)
+
+    def test_invalid_values_fall_back_with_warning(self):
+        for raw in ("abc", "", "0", "-1"):
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {STT_TIMEOUT_ENV_NAME: raw}):
+                with self.assertLogs("glance_core.orchestration.candidate_audio", "WARNING") as logs:
+                    self.assertEqual(candidate_stt_timeout(), 2.0)
+                self.assertEqual(len(logs.records), 1)
 
 
 class FakeVision:
