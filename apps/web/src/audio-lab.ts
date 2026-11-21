@@ -199,6 +199,12 @@ function stopOutput() {
   else receiver.stop();
 }
 
+/** 사용자가 직접 누른 중단 버튼. 현재 Core 턴이 있으면 오류 아닌 중단으로 먼저 알린 뒤 출력을 멈춘다. */
+function stopOutputByUser() {
+  core.notifyStopped("user_stop");
+  stopOutput();
+}
+
 function startMock() {
   if (disposed || document.visibilityState !== "visible") return;
   visit?.stop("모의 수신을 시작해 관람 연결을 종료했습니다.");
@@ -429,7 +435,7 @@ inputRetry.addEventListener("click", () => {
   if (document.visibilityState === "visible") visit?.retryInput();
 }, options);
 receiverStart.addEventListener("click", startMock, options);
-receiverStop.addEventListener("click", stopOutput, options);
+receiverStop.addEventListener("click", stopOutputByUser, options);
 receiverFiles.addEventListener("change", () => {
   const files = Array.from(receiverFiles.files ?? []);
   receiverFiles.value = "";
@@ -468,7 +474,7 @@ playbackStart.addEventListener("click", () => {
   if (playback.snapshot.state === "blocked") playback.retry();
   else playback.play();
 }, options);
-playbackStop.addEventListener("click", stopOutput, options);
+playbackStop.addEventListener("click", stopOutputByUser, options);
 previewPlayer.addEventListener("play", () => {
   if (!previewUrl || previewPlayer.paused || document.visibilityState !== "visible") {
     previewPlayer.pause();

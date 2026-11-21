@@ -85,6 +85,38 @@ class AutoCommentary:
         if artwork_id is not None:
             session.auto_done.add(artwork_id)
 
+    def on_playback_abort(self, turn_id: str, outcome: str, reason: str) -> bool:
+        """Web 재생이 끝까지 가지 못했다는 통지. 처리했으면 True.
+
+        현재 자동해설 턴이 아니면(사용자 턴, 교체·취소된 턴의 늦은 통지, 같은 턴의 중복 통지) 무시한다.
+        stopped는 오류 아닌 중단이라 playback_end처럼 제공 처리한다. error는 제공 처리하지 않고
+        작품별 오류 횟수(auto_attempts)에 한 번 반영한다. 이후 사용자 발화·후보 request가 와도
+        이 턴 때문에 제공 처리되지 않도록 현재 자동해설 턴 상태를 비운다.
+        """
+        session = self.session
+        if not self._is_current_auto_turn(turn_id):
+            logger.info(
+                "playback_abort ignored: session_id=%s turn_id=%s outcome=%s", session.session_id, turn_id, outcome
+            )
+            return False
+        failed = outcome == "error"
+        artwork_id = session.auto_turn_artwork_id
+        session.auto_turn_id = session.auto_turn_artwork_id = None
+        if session.turn_active:  # 아직 생성·전송 중이면 정리한다. Web이 이미 멈췄으므로 turn_cancel은 보내지 않는다.
+            session.cancel_turn(
+                "playback_error" if failed else "playback_stopped",
+                error_code="PLAYBACK_ERROR" if failed else None,
+            )
+        if artwork_id is not None:
+            if failed:
+                session.auto_attempts[artwork_id] = session.auto_attempts.get(artwork_id, 0) + 1
+            else:
+                session.auto_done.add(artwork_id)
+        logger.info(
+            "playback_abort: session_id=%s turn_id=%s outcome=%s reason=%s", session.session_id, turn_id, outcome, reason
+        )
+        return True
+
     def on_user_speech_start(self) -> None:
         """사용자 발화가 자동해설을 끊는다(barge-in). 취소 전에 호출해 그 작품을 완료로 기록한다."""
         session = self.session

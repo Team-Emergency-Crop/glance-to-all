@@ -185,6 +185,13 @@ class CandidateResolverTest(unittest.IsolatedAsyncioTestCase):
 
     # --- request ----------------------------------------------------------------
 
+    async def test_request_after_playback_error_does_not_mark_artwork_done(self):
+        held = await self.commentary("a")
+        self.assertTrue(self.session.auto.on_playback_abort(held, "error", "playback_error"))
+        await self.resolve("C1", held)
+        self.assertEqual(self.results()[0]["result"], "request")
+        self.assertEqual(self.session.auto_done, set())
+
     async def test_text_cancels_held_turn_and_starts_user_turn_with_one_stt(self):
         self.voice.tts_gate.clear()  # 보류 중인 해설을 TTS에서 멈춰 둔다.
         held = await self.commentary("a", settle=False)

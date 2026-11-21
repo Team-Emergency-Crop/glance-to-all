@@ -471,6 +471,43 @@ for (const reason of ["local_stop", "speech_start", "turn_cancel", "error", "pla
   }));
 }
 
+const aborts = ws => ws.sent.map(JSON.parse).filter(event => event.type === "playback_abort");
+
+test("a playback error sends playback_abort(error) once for the turn and never playback_end", () => scenario(({ core, ws, emit, receiver, items }) => {
+  emit("turn_start", { turn_id: "t1", client_utterance_id: null, trigger: "auto_commentary", artwork_id: "A" });
+  ws.message(audioFrame());
+  receiver.observePlaybackEvent("error", items[0]);
+  core.observeReceiverState(receiver.snapshot);
+  receiver.observePlaybackEvent("ended", items[0]);
+  emit("turn_end", { turn_id: "t1", total_chunks: 1 });
+  core.observeReceiverState(receiver.snapshot);
+  core.notifyStopped("user_stop"); // 오류 뒤의 중단은 같은 턴에 두 번째 통지를 보내지 않는다.
+  assert.deepEqual(ws.sent.map(JSON.parse), [{ type: "playback_abort", turn_id: "t1", outcome: "error", reason: "playback_error" }]);
+}));
+
+test("a Core error or user speech stop is not a playback error and sends no playback_abort", () => scenario(({ core, ws, emit, receiver }) => {
+  emit("turn_start", { turn_id: "t1" });
+  ws.message(audioFrame());
+  emit("error", { turn_id: "t1", code: "TTS_FAILED", message: "failed" });
+  core.observeReceiverState(receiver.snapshot);
+  core.speechStart();
+  core.observeReceiverState(receiver.snapshot);
+  assert.deepEqual(aborts(ws), []);
+}));
+
+test("an explicit stop sends playback_abort(stopped) once only while a turn is playing", () => scenario(({ core, ws, emit, receiver, items }) => {
+  core.notifyStopped("user_stop");
+  assert.deepEqual(ws.sent, []);
+  emit("turn_start", { turn_id: "t1", client_utterance_id: null, trigger: "auto_commentary", artwork_id: "A" });
+  ws.message(audioFrame());
+  core.notifyStopped("user_stop");
+  core.notifyStopped("user_stop");
+  core.cancel();
+  assert.deepEqual(aborts(ws), [{ type: "playback_abort", turn_id: "t1", outcome: "stopped", reason: "user_stop" }]);
+  receiver.observePlaybackEvent("ended", items[0]);
+  assert.equal(ws.sent.some(event => JSON.parse(event).type === "playback_end"), false);
+}));
+
 test("receiver completion outside the active Core turn or session cannot send playback_end", () => scenario(({ core, ws, emit, receiver, items }) => {
   const mock = { sessionId: "s1", turnId: "mock", artworkContextVersion: 0 };
   receiver.activate(mock);

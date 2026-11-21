@@ -99,7 +99,7 @@ flowchart LR
 | `GET /api/health` | Core 생존 확인, `mode=scaffold` | AI 기능 준비 완료와 구분 |
 | `GET /api/vision/status` | gRPC transport health 확인 | `recognition_ready=false` |
 | `GET /api/ready` | HTTP 503 | 인식·음성·RAG 미연결 |
-| `WS /ws/session` | `session.created`, `ping` → `pong`, 음성 턴, 자동 해설(`turn_start.artwork_id`), `playback_end` 수신, 미지원 이벤트 오류 | 이벤트 계약은 [오디오–Core 연동](audio-core-handoff.md#자동-해설-이벤트-계약). 연결이 닫히면 세션 제거 |
+| `WS /ws/session` | `session.created`, `ping` → `pong`, 음성 턴, 자동 해설(`turn_start.artwork_id`), `playback_end`·`playback_abort` 수신, 미지원 이벤트 오류 | 이벤트 계약은 [오디오–Core 연동](audio-core-handoff.md#자동-해설-이벤트-계약). 연결이 닫히면 세션 제거 |
 | `POST /api/sessions/{session_id}/frames?frame_seq=N` | 활성 세션·JPEG Content-Type·크기·번호 검증 후 Vision 호출 | Vision 모델(`data/artifacts/vision`)이 있으면 판정 결과, 없으면(CI·Compose 기본) HTTP 501 |
 | Voice·RAG·VAD·미디어 재생 | 확장 위치와 설명만 존재 | 실제 SDK·이벤트·모델은 담당자가 추가 |
 
