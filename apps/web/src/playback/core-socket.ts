@@ -128,6 +128,7 @@ export class CoreAudioSocket {
   private candidateInput = false;
   private candidate: { id: string; state: "recording" | "submitted"; submittedAt?: number } | null = null;
   private ref: AudioTurnRef | null = null;
+  private abortedTurnId: string | null = null;
   private lastSeq = -1;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -276,10 +277,23 @@ export class CoreAudioSocket {
       if (snapshot.state === "error") this.finishTimings("error");
       else if (snapshot.state === "cancelled") this.finishTimings("cancelled");
     }
+    if (snapshot.state === "error") { this.sendAbort(ref.turnId, "error", "playback_error"); return; }
     if (snapshot.state !== "completed") return;
     this.finishTimings("completed");
     this.ref = null;
     this.send({ type: "playback_end", turn_id: ref.turnId });
+  }
+
+  /** 사용자가 재생을 명시적으로 멈췄다. 재생이 끝나지 않은 현재 턴만 Core에 오류 아닌 중단으로 알린다. cancel()·receiver.stop() 전에 호출한다. */
+  notifyStopped(reason: string): void {
+    if (this.ref) this.sendAbort(this.ref.turnId, "stopped", reason);
+  }
+
+  /** 같은 턴에는 한 번만 보낸다. 재생 오류가 반복 통지되거나 오류 뒤 중단이 이어져도 Core에는 첫 결과만 간다. */
+  private sendAbort(turnId: string, outcome: "error" | "stopped", reason: string): void {
+    if (this.abortedTurnId === turnId) return;
+    this.abortedTurnId = turnId;
+    this.send({ type: "playback_abort", turn_id: turnId, outcome, reason });
   }
 
   disconnect(): void {
@@ -294,6 +308,7 @@ export class CoreAudioSocket {
     this.candidate = null;
     this.candidateInput = false;
     this.ref = null;
+    this.abortedTurnId = null;
     this.lastSeq = -1;
     socket?.close();
     this.receiver.disconnect();

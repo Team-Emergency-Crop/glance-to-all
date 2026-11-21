@@ -20,6 +20,7 @@ from glance_core.api.events import (
     CandidateStartEvent,
     ErrorPayload,
     PingEvent,
+    PlaybackAbortEvent,
     PlaybackEndEvent,
     SpeechEndEvent,
     SpeechMisfireEvent,
@@ -71,7 +72,7 @@ def describe_failure(error: BaseException) -> str:
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
 UNSUPPORTED_EVENT_MESSAGE = (
-    "현재 ping, speech_start, speech_end, speech_misfire, playback_end만 구현되어 있습니다. "
+    "현재 ping, speech_start, speech_end, speech_misfire, playback_end, playback_abort만 구현되어 있습니다. "
     "candidate_start, candidate_end, candidate_cancel은 session.created의 "
     "capabilities.candidate_input이 true일 때만 처리합니다."
 )
@@ -403,6 +404,8 @@ async def session_socket(websocket: WebSocket):
                 )
             elif isinstance(event, PlaybackEndEvent):
                 session.auto.on_playback_end(event.turn_id)
+            elif isinstance(event, PlaybackAbortEvent):
+                session.auto.on_playback_abort(event.turn_id, event.outcome, event.reason)
             elif isinstance(event, SpeechMisfireEvent):
                 if utterance_open and event.client_utterance_id == utterance_id:
                     utterance_open, utterance_id, pcm = False, None, None

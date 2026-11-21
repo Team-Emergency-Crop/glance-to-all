@@ -47,7 +47,7 @@ Web 준비 상태의 Core 통지, 작품 미확정 시 질문 처리와 작품 �
 | 짧은 오탐 | `onVADMisfire`에서 후보만 폐기한다. Core 이벤트·PCM을 보내지 않고 기존 해설·응답을 유지한다. |
 | 15초 상한 폐기 | 이미 `speech_start`를 보냈다면 같은 발화 ID의 `{ type: "speech_misfire", client_utterance_id }`로 닫는다. PCM·정상 종료는 보내지 않고 마이크·VAD는 유지한다. |
 | 진행 중 마이크 종료 | 미제출 입력만 같은 `speech_misfire`로 닫는다. 이미 제출한 응답은 받을 수 있다. |
-| 응답 중단·재생 오류 | 로컬 큐를 비우고 해당 턴의 후속 출력을 무시한다. 진행 중인 질문은 같은 발화 ID의 `speech_misfire`도 보낸다. 자동 해설의 턴 기반 취소 요청은 아직 없다. |
+| 응답 중단·재생 오류 | 로컬 큐를 비우고 해당 턴의 후속 출력을 무시한다. 진행 중인 질문은 같은 발화 ID의 `speech_misfire`도 보낸다. 현재 턴의 재생 오류는 `playback_abort(error)`, 사용자가 직접 누른 중단은 `playback_abort(stopped)`로 턴당 한 번 알린다. |
 | 정상 재생 완료 | `{ type: "playback_end", turn_id }`. `turn_end`의 구절 수를 대조하고 마지막 정상 `ended`까지 확인한 뒤 턴당 한 번 보낸다. 취소·오류에는 보내지 않는다. |
 
 입력 이벤트에 별도 `session_id`나 포맷 필드를 추가하지 않는다. Core 모델은 추가 필드를 거절한다.
@@ -190,14 +190,28 @@ RAG·TTS 생성 중이거나 전송·재생 대기 중인 이전 출력은 폐�
 | --- | --- | --- |
 | Core → Web | `turn_start` | 기존 payload에 `trigger: auto_commentary \| user_speech`와 `artwork_id`(작품 미확정·미식별 안내는 `null`)를 추가한다. 자동 해설의 `client_utterance_id`는 `null`이다. Web은 기존 발화 ID 분기를 유지하며 추가 필드를 허용한다. |
 | Core → Web | `turn_cancel` | 작품 전환 취소 사유 `artwork_changed`를 허용한다. Web은 해당 턴의 출력을 중단한다. |
-| Web → Core | `playback_end` | flat JSON `{"type":"playback_end","turn_id":"..."}`. 추가 발화 ID·세션 ID·payload 봉투를 붙이지 않는다. |
+| Web → Core | `playback_end` | flat JSON `{"type":"playback_end","turn_id":"..."}`. 정상 청취 완료만 알린다. 추가 발화 ID·세션 ID·payload 봉투를 붙이지 않는다. |
+| Web → Core | `playback_abort` | flat JSON `{"type":"playback_abort","turn_id":"...","outcome":"error"\|"stopped","reason":"..."}`. `error`는 재생·수신 오류(`reason`: `playback_error`), `stopped`는 사용자의 명시적 중단(`reason`: `user_stop`)이다. `reason`은 1~128자 로그용 코드이며 정책에는 쓰지 않는다. |
 
 `AudioReceiver.onChange`의 snapshot을 `core.observeReceiverState(snapshot)`에 전달한다. 현재 Core 세션·턴·문맥의 `completed`에서만 통지하고 수신 턴을 닫아 중복 전송을 막는다. 오디오 실험실은 이 연결을 적용했으며 통합 클라이언트도 같은 호출을 연결한다.
 `completed`는 `turn_end`의 구절 수 일치와 전체 정상 재생 종료를 모두 요구한다. WAV 재생이 먼저 끝났으면 `turn_end`까지 기다리며, 정상 0개 출력도 수신부의 완료 기준을 따른다.
 취소·오류·연결 종료·이전 턴의 늦은 종료는 통지하지 않는다. 송신 실패는 연결 오류로 처리하며 자동 재전송하지 않는다.
 
 Core는 현재 자동 해설 턴의 `playback_end`만 `auto_done`에 반영하며, 사용자 턴의 통지와 교체·취소된 턴의 늦은 통지는 무시한다. Web은 질문·자동 해설에 같은 정상 완료 경로를 사용한다.
-사용자 끼어들기는 기존 `speech_start`로 Core가 제공 처리하므로 `playback_end`로 대신 알리지 않는다. 명시적 중단·브라우저 재생 오류의 별도 통지 계약은 아직 없다.
+사용자 끼어들기는 기존 `speech_start`로 Core가 제공 처리하므로 `playback_end`로 대신 알리지 않는다.
+
+세 종류를 구분한다.
+
+| 상황 | Web 통지 | Core의 자동 제공 처리 |
+| --- | --- | --- |
+| 정상 청취 완료 | `playback_end` | O |
+| 오류 아닌 명시적 중단 | `playback_abort(stopped)` | O |
+| 재생·수신 실패 | `playback_abort(error)` | X. 해당 작품의 `auto_attempts`를 1 늘린다. |
+
+Core는 `playback_abort`도 현재 자동 해설 턴의 `turn_id`일 때만 처리한다. 사용자 턴·교체·취소된 턴·알 수 없는 `turn_id`와 같은 턴의 중복 통지는 로그만 남기고 무시한다.
+처리하면 현재 자동 해설 턴 상태를 비우므로, 이후 `speech_start`나 후보 request가 와도 이 턴 때문에 작품이 제공 처리되지 않는다. 아직 생성·전송 중이면 턴 task를 정리하며 Web이 이미 멈췄으므로 `turn_cancel`은 보내지 않는다.
+`error` 뒤 같은 작품이 다시 확정되면 생성 오류와 같은 `auto_attempts` 한도(`MAX_AUTO_RETRIES`)까지 다시 해설한다. 같은 작품이 계속 확정된 상태에서는 다시 시도하지 않는다.
+오류 통지보다 사용자 발화가 먼저 도착하면 그 발화가 이미 제공 처리했으므로 늦은 `error`로 되돌리지 않는다. 연결 끊김은 어느 통지도 보내지 못하며 정상 중단으로 보지 않는다.
 
 Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 
@@ -206,6 +220,7 @@ Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 - `speech_start`로 자동 해설이 끊기면(`barge_in`) 그 작품을 `auto_done`에 넣고, 새 턴은 `trigger=user_speech`와 그 `client_utterance_id`로 발급한다.
 - 자동 해설 중 다른 작품이 확정되면 이전 턴을 `artwork_changed`로 취소하고 이전 작품을 `auto_done`에 넣은 뒤, 새 작품이 `auto_done`에 없으면 새 해설을 시작한다.
 - 오류(`error`)로 끝나면 `auto_done`에 넣지 않는다. 작품마다 오류 후 같은 작업 안에서 새 `turn_id`로 최대 1회만 다시 시도하고, 한계를 넘으면 더 시도하지 않는다.
+- `playback_abort`의 `turn_id`가 현재 자동 해설 턴일 때만 처리한다. `stopped`는 그 작품을 `auto_done`에 넣고, `error`는 넣지 않고 `auto_attempts`만 1 늘린다.
 - 첫 인식이 UNKNOWN·UNCERTAIN(확정 작품 없음)이면 RAG 없이 고정 안내 "식별할 수 없습니다."를 TTS로 보낸다. NO_ARTWORK가 나오기 전까지 한 번만 보내며 `auto_done`에는 넣지 않는다.
   이 턴은 `trigger=auto_commentary`, `artwork_id=null`이다.
 - 음성 설정(`GEMINI_API_KEY`)이 없으면 해설 턴을 시작하지 않는다.
@@ -224,25 +239,25 @@ Web은 발화 ID가 `null`이거나 생략된 `turn_start`를 수용하고 기�
 Core 담당자가 연결할 내용:
 
 - PR #60의 자동 해설 발급·작품별 제공 기록·`playback_end` 수신과 이 Web 변경을 연결해 검증한다. Web에 작품별 제공 플래그를 추가하지 않는다.
-- 정상 완료 통지 외에 명시적 중단·브라우저 오류를 받을 이벤트와 자동 해설 생성을 중단할 턴 기반 요청의 이름·필드를 정한다. 세션·대상 턴, 결과와 사유를 식별할 수 있어야 하며, 중복·지연 통지가 새 턴이나 다른 작품의 기록을 바꾸지 않도록 처리한다. 이는 필요한 의미이며 확정된 payload는 아니다.
-- Web에서만 발생한 재생 오류는 현재 Core가 알 수 없다. 이 상태에서 다음 `speech_start`를 사용자 끼어들기로 처리해 실패한 자동 해설까지 제공 처리하지 않도록 오류 전달 경로를 함께 맞춰야 한다. `playback_end`를 보내지 않는 것만으로 이 경우를 구분할 수는 없다.
+- 명시적 중단·재생 오류는 `playback_abort`로 구현했다(위 계약). 실제 Core·브라우저를 연결한 통합 검증은 남아 있다.
+- 자동 해설을 사용자가 중단하는 별도 턴 기반 취소 요청은 두지 않았다. 중단은 `playback_abort(stopped)`로 알리고 Core가 생성 중이면 정리한다.
 - 작품 문맥 버전·작품 전환 이벤트를 Web과 연결한다. 현재 Web 내부 버전은 0이다.
 
 Audio 담당자의 후속 구현:
 
-- 통합 클라이언트의 수신 상태 콜백을 `core.observeReceiverState(snapshot)`에 연결한다. 마지막 정상 재생 완료 통지는 구현했고, 명시적 중단·브라우저 재생·수신 오류의 별도 통지는 계약에 맞춰 후속 연결한다. 오류를 `playback_end`로 통지하지 않는다.
+- 통합 클라이언트의 수신 상태 콜백을 `core.observeReceiverState(snapshot)`에 연결한다. 정상 재생 완료는 `playback_end`, 재생·수신 오류는 `playback_abort(error)`로 같은 호출에서 통지한다. 오류를 `playback_end`로 통지하지 않는다. 사용자 중단 버튼은 `core.notifyStopped(reason)`을 `cancel()`·`receiver.stop()` 전에 호출한다(오디오 실험실만 적용, 관람 화면에는 중단 버튼이 없다).
 - 현재 `visit-lab.ts`는 `VisitSession`으로 마이크·VAD와 Core를 준비하며, `PlaybackQueue.onChange` → `receiver.observePlaybackState`, `onEvent` → `receiver.observePlaybackEvent`, `AudioReceiver.onChange` → `core.observeReceiverState`도 연결돼 있다. 첫 RECOGNIZED 수신 이후 최소 발화 조건을 충족한 음성을 Core에 전달한다.
-- 자동 해설의 명시적 중단·오류는 현재 로컬 중단만 수행하므로, 턴 기반 요청이 마련되면 Core 생성 중단까지 연결한다. 사용자 질의의 `speech_start`와 로컬 즉시 중단은 이미 구현돼 있다.
+- 사용자 질의의 `speech_start`와 로컬 즉시 중단은 이미 구현돼 있다.
 - 실제 Core 자동 해설 수신·마지막 구절 재생 완료·끼어들기 후 질문 응답 전환을 함께 검증한다.
 
-PR #60의 Core 입력 이벤트는 기존 네 이벤트와 `playback_end`다. 재생 오류·명시적 중단을 알리는 별도 이벤트는 아직 없으며 `playback_end`를 대신 보내지 않는다.
+Core의 재생 결과 입력 이벤트는 `playback_end`(정상 완료)와 `playback_abort`(오류·명시적 중단)다. `playback_end`로 오류나 중단을 대신 알리지 않는다.
 같은 작업의 PR이 열려 있다면 이 브랜치에서 이어서 구현하고, 먼저 병합됐다면 최신 `origin/main`의 후속 브랜치에서 연결한다.
 
 ## 담당 파트와 남은 연결
 
 | 파트 | 주고받을 것 |
 | --- | --- |
-| Core ↔ Web | 무발화 턴 수용·정상 완료 `playback_end` 송신에 PR #60의 Core를 연결해 검증한다. 작품 문맥 버전·턴 기반 중단·오류 통지는 후속 연결 대상이다. Web의 상한 폐기는 기존 `speech_misfire`로 연결했다. |
+| Core ↔ Web | 무발화 턴 수용·정상 완료 `playback_end` 송신에 PR #60의 Core를 연결해 검증한다. 재생 오류·명시적 중단은 `playback_abort`로 연결했고 통합 검증은 남아 있다. 작품 문맥 버전은 후속 연결 대상이다. Web의 상한 폐기는 기존 `speech_misfire`로 연결했다. |
 | Core ↔ RAG | 더미 문장을 `AsyncIterable[str]`의 누적되지 않는 `text_delta`로 바꾸고 작품 문맥·sources·UNKNOWN 처리와 취소를 연결한다. |
 | Core ↔ Voice | 완성 PCM으로 STT 후 구절별 TTS를 연결한다. 공급자 호출 ID와 Core 턴 ID는 별개다. 빈 전사 후 생성은 막고 `VoiceError`는 공개 오류로 매핑한다. |
 | Web ↔ 실기기 | AirPods 입력 장치·출력 경로, 마이크 사용 중 음질·첫음절·말끝·끼어들기 지연을 직접 확인한다. |

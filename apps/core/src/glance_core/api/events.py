@@ -11,6 +11,8 @@ MAX_SPEECH_BYTES = 16000 * 2 * 15
 
 # Web이 턴의 마지막 음성 재생을 끝냈을 때 보내는 이벤트 이름. 이름은 여기서만 정의한다.
 PLAYBACK_END_EVENT: Final = "playback_end"
+# Web 재생이 오류나 명시적 중단으로 끝났을 때 보내는 이벤트 이름.
+PLAYBACK_ABORT_EVENT: Final = "playback_abort"
 
 
 class PingEvent(BaseModel):
@@ -44,6 +46,16 @@ class PlaybackEndEvent(BaseModel):
     turn_id: str = Field(min_length=1, max_length=128)
 
 
+class PlaybackAbortEvent(BaseModel):
+    """Web 재생이 끝까지 가지 못했다. error는 재생 실패(제공 처리 X), stopped는 오류 아닌 중단(제공 처리)."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal[PLAYBACK_ABORT_EVENT]  # type: ignore[valid-type]
+    turn_id: str = Field(min_length=1, max_length=128)
+    outcome: Literal["error", "stopped"]
+    reason: str = Field(min_length=1, max_length=128)  # 로그용 사유 코드
+
+
 # 후보 발화: 해설 턴을 유지한 채 요청 여부를 판별받는 입력. capabilities.candidate_input이 true일 때만 처리하고,
 # 꺼져 있으면 UNSUPPORTED_EVENT로 거절한다. 처리는 orchestration/candidate_audio.py.
 class CandidateStartEvent(BaseModel):
@@ -72,6 +84,7 @@ ClientEvent = Annotated[
     | SpeechEndEvent
     | SpeechMisfireEvent
     | PlaybackEndEvent
+    | PlaybackAbortEvent
     | CandidateStartEvent
     | CandidateEndEvent
     | CandidateCancelEvent,

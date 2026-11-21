@@ -221,6 +221,84 @@ class AutoCommentaryTest(unittest.IsolatedAsyncioTestCase):
         await self.see(RECOGNIZED, "a")
         self.assertEqual(self.events, [])
 
+    async def test_playback_error_is_not_done_and_user_speech_does_not_mark_it(self):
+        await self.see(RECOGNIZED, "a")
+        turn_id = self.of_type("turn_start")[0]["payload"]["turn_id"]
+        self.assertTrue(self.auto.on_playback_abort(turn_id, "error", "playback_error"))
+        self.assertEqual(self.session.auto_done, set())
+        self.assertEqual(self.session.auto_attempts["a"], 1)
+        self.assertIsNone(self.session.auto_turn_id)
+        # 이어지는 사용자 발화(후보 request도 같은 함수를 거친다)가 이 턴 때문에 제공 처리하지 않는다.
+        self.auto.on_user_speech_start()
+        self.assertEqual(self.session.auto_done, set())
+        # 같은 작품이 다시 확정되면 오류 횟수 한도(MAX_AUTO_RETRIES) 안에서 한 번 다시 시도한다.
+        self.session.start_turn("U1")
+        self.session.cancel_turn("barge_in")
+        await self.clear()
+        self.events.clear()
+        await self.see(RECOGNIZED, "a")
+        self.assertEqual(self.types(), ["turn_start", "turn_end"])
+
+    async def test_playback_errors_share_attempt_limit_with_generation_errors(self):
+        await self.see(RECOGNIZED, "a")
+        self.auto.on_playback_abort(self.of_type("turn_start")[0]["payload"]["turn_id"], "error", "x")
+        await self.clear()
+        await self.see(RECOGNIZED, "a")
+        self.auto.on_playback_abort(self.of_type("turn_start")[1]["payload"]["turn_id"], "error", "x")
+        self.assertEqual(self.session.auto_attempts["a"], MAX_AUTO_RETRIES + 1)
+        await self.clear()
+        self.events.clear()
+        await self.see(RECOGNIZED, "a")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.session.auto_done, set())
+
+    async def test_playback_error_while_generating_cleans_up_turn_without_done(self):
+        self.voice = FakeVoice(block=True)
+        await self.see_without_waiting("a")
+        turn_id = self.of_type("turn_start")[0]["payload"]["turn_id"]
+        task = self.session.turn_task
+        self.assertTrue(self.auto.on_playback_abort(turn_id, "error", "playback_error"))
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(task.cancelled())
+        self.assertIsNone(self.session.turn_id)
+        self.assertEqual(self.session.auto_done, set())
+        self.assertEqual(self.session.auto_attempts["a"], 1)
+
+    async def test_playback_stopped_marks_done_like_playback_end(self):
+        await self.see(RECOGNIZED, "a")
+        turn_id = self.of_type("turn_start")[0]["payload"]["turn_id"]
+        self.assertTrue(self.auto.on_playback_abort(turn_id, "stopped", "local_stop"))
+        self.assertEqual(self.session.auto_done, {"a"})
+        self.assertNotIn("a", self.session.auto_attempts)
+
+    async def test_duplicate_playback_abort_is_handled_once(self):
+        await self.see(RECOGNIZED, "a")
+        turn_id = self.of_type("turn_start")[0]["payload"]["turn_id"]
+        self.assertTrue(self.auto.on_playback_abort(turn_id, "error", "playback_error"))
+        self.assertFalse(self.auto.on_playback_abort(turn_id, "error", "playback_error"))
+        self.assertFalse(self.auto.on_playback_abort(turn_id, "stopped", "local_stop"))
+        self.assertEqual(self.session.auto_attempts["a"], 1)
+        self.assertEqual(self.session.auto_done, set())
+
+    async def test_unknown_or_late_playback_abort_changes_nothing(self):
+        await self.see(RECOGNIZED, "a")
+        first = self.of_type("turn_start")[0]["payload"]["turn_id"]
+        self.auto.on_playback_end(first)
+        self.voice = FakeVoice(block=True)
+        await self.see_without_waiting("b")
+        current = self.session.auto_turn_id
+        self.assertFalse(self.auto.on_playback_abort("unknown-turn", "error", "x"))
+        # 이전 턴(작품 a)의 늦은 error가 새 턴(작품 b)을 바꾸지 않는다.
+        self.assertFalse(self.auto.on_playback_abort(first, "error", "x"))
+        self.assertEqual(self.session.auto_turn_id, current)
+        self.assertEqual(self.session.turn_id, current)
+        self.assertEqual(self.session.auto_done, {"a"})
+        self.assertEqual(self.session.auto_attempts, {})
+        # 사용자 턴의 통지도 무시한다.
+        user_turn = self.session.start_turn("U1")
+        self.assertFalse(self.auto.on_playback_abort(user_turn, "error", "x"))
+        self.assertEqual(self.session.auto_attempts, {})
+
     async def test_no_auto_commentary_while_user_turn_is_active(self):
         self.session.start_turn("U1")  # 발화 중인 사용자 턴
         await self.see(RECOGNIZED, "a")
@@ -443,11 +521,40 @@ class AutoCommentaryWebSocketTest(unittest.TestCase):
         self.assertEqual(self.ws.receive_json()["request_id"], "sync")
         self.assertEqual(self.session.auto_done, {"a"})
 
-    def test_unsupported_event_message_lists_playback_end(self):
+    def test_playback_abort_over_socket_error_keeps_artwork_undone_across_barge_in(self):
+        self.frame(RECOGNIZED, "a")
+        start = self.next_event()
+        self.assertEqual(self.next_event()["type"], "turn_end")
+        turn_id = start["payload"]["turn_id"]
+        for bad in (
+            {"type": "playback_abort", "turn_id": turn_id, "outcome": "failed", "reason": "x"},
+            {"type": "playback_abort", "turn_id": turn_id, "outcome": "error"},
+        ):
+            self.ws.send_json(bad)
+            self.assertEqual(self.ws.receive_json()["code"], "UNSUPPORTED_EVENT")
+        self.ws.send_json({"type": "playback_abort", "turn_id": turn_id, "outcome": "error", "reason": "playback_error"})
+        self.ws.send_json({"type": "speech_start", "client_utterance_id": "U1"})
+        self.assertEqual(self.next_event()["type"], "turn_start")
+        self.assertEqual(self.session.auto_done, set())
+        self.assertEqual(self.session.auto_attempts["a"], 1)
+
+    def test_playback_abort_stopped_over_socket_marks_done(self):
+        self.frame(RECOGNIZED, "a")
+        start = self.next_event()
+        self.assertEqual(self.next_event()["type"], "turn_end")
+        self.ws.send_json(
+            {"type": "playback_abort", "turn_id": start["payload"]["turn_id"], "outcome": "stopped", "reason": "local_stop"}
+        )
+        self.ws.send_json({"type": "ping", "request_id": "sync"})
+        self.assertEqual(self.ws.receive_json()["request_id"], "sync")
+        self.assertEqual(self.session.auto_done, {"a"})
+
+    def test_unsupported_event_message_lists_playback_events(self):
         self.ws.send_json({"type": "speech.started"})
         error = self.ws.receive_json()
         self.assertEqual(error["code"], "UNSUPPORTED_EVENT")
         self.assertIn("playback_end", error["message"])
+        self.assertIn("playback_abort", error["message"])
 
 
 if __name__ == "__main__":
