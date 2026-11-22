@@ -37,6 +37,16 @@ class TurnMeta:
 
 
 @dataclass
+class CandidateDraft:
+    """candidate_draft로 미리 시작한 STT. byte_length는 그 STT가 쓴 누적 PCM 길이이다."""
+
+    byte_length: int
+    task: "asyncio.Task"  # 결과는 candidate_audio.DraftStt. 예외를 밖으로 내지 않는다.
+    reused: bool = False  # candidate_end가 이 전사를 썼다.
+    discarded: bool = False  # 버려졌다(길이 불일치·실패·무효화).
+
+
+@dataclass
 class Candidate:
     """후보 발화 1개의 추적 상태. 해설 턴을 보류한 채 요청 여부를 판별받는 입력이다."""
 
@@ -47,6 +57,18 @@ class Candidate:
     started: float = field(default_factory=monotonic)
     error: str | None = None  # 오류 상태 코드. 오류가 나면 이후 byte는 더 받지 않는다.
     pcm: bytearray = field(default_factory=bytearray, repr=False)  # add_candidate_audio로 받은 PCM
+    draft: CandidateDraft | None = field(default=None, repr=False)  # 발화당 최대 1개
+
+    def discard_draft(self, reason: str) -> None:
+        """미리 시작한 STT가 남아 있으면 취소하고 버린 것으로 센다. 재사용됐거나 이미 버렸으면 아무것도 하지 않는다."""
+        draft = self.draft
+        if draft is None or draft.reused or draft.discarded:
+            return
+        draft.discarded = True
+        if not draft.task.done():
+            draft.task.cancel()
+        logger.info("candidate_draft_wasted candidate_id=%s byte_length=%d reason=%s",
+                    self.client_utterance_id, draft.byte_length, reason)
 
 
 @dataclass(frozen=True)
@@ -158,6 +180,7 @@ class Session:
         """
         turn_id = self.turn_id
         if turn_id is not None and self.candidate and self.candidate.held_turn_id == turn_id:
+            self.candidate.discard_draft("held_turn_cancelled")
             self.candidate = None  # 보류한 턴이 취소됐다. 해설을 재개하지 않는다.
         meta = self.open_turns.get(turn_id) if turn_id is not None else None
         if meta is not None:
@@ -186,10 +209,12 @@ class Session:
         stale = False
         candidate = self.candidate
         if candidate is not None and candidate.context_version != self.artwork.context_version:
+            candidate.discard_draft("artwork_changed")
             self.candidate = None
             stale = True
         pending = self.pending_decision
         if pending is not None and pending.context_version != self.artwork.context_version:
+            pending.discard_draft("artwork_changed")
             self.pending_decision = None
             stale = True
         return stale
@@ -202,6 +227,10 @@ class Session:
         """
         self.invalidate_stale_candidate()
         previous = self.candidate
+        if previous is not None:
+            previous.discard_draft("replaced")
+        if self.pending_decision is not None:
+            self.pending_decision.discard_draft("replaced")
         self.pending_decision = None  # 새 후보가 시작되면 판별 중이던 이전 후보의 결과는 버린다.
         self.candidate = Candidate(client_utterance_id, held_turn_id, self.artwork.context_version)
         if previous is None:
@@ -236,6 +265,7 @@ class Session:
             return found
         self.candidate = None
         if found.error is not None:
+            found.discard_draft("candidate_error")
             found.pcm = bytearray()
             return CandidateResult(False, found.error, candidate=found)
         self.pending_decision = found
@@ -245,13 +275,22 @@ class Session:
         """클라이언트가 후보를 취소했다. 상태를 비운다. 이미 무효화된 후보면 MISMATCH를 준다."""
         pending = self.pending_decision
         if pending is not None and pending.client_utterance_id == client_utterance_id:
+            pending.discard_draft("cancelled")
             self.pending_decision = None  # 판별 중인 후보의 취소. 결과가 늦게 와도 버려진다.
             return _CANDIDATE_OK
         candidate = self.candidate
         if candidate is None or candidate.client_utterance_id != client_utterance_id:
             return CandidateResult(False, CANDIDATE_MISMATCH)
+        candidate.discard_draft("cancelled")
         self.candidate = None
         return _CANDIDATE_OK
+
+    def clear_candidates(self, reason: str) -> None:
+        """연결 종료 등으로 후보와 판별 중인 후보를 모두 버린다(미리 시작한 STT 포함)."""
+        for candidate in (self.candidate, self.pending_decision):
+            if candidate is not None:
+                candidate.discard_draft(reason)
+        self.candidate = self.pending_decision = None
 
     @property
     def turn_running(self) -> bool:

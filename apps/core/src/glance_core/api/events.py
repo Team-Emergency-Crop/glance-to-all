@@ -72,6 +72,15 @@ class CandidateEndEvent(BaseModel):
     byte_length: int = Field(gt=0, le=MAX_SPEECH_BYTES)
 
 
+class CandidateDraftEvent(BaseModel):
+    """후보 발화 중 0.5초 무음 시점에 발화당 1회 보낸다. capabilities.early_stt가 true일 때만 처리하고, 아니면 무시한다."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["candidate_draft"]
+    client_utterance_id: str = Field(min_length=1, max_length=128)
+    byte_length: int = Field(gt=0, le=MAX_SPEECH_BYTES)  # 그 시점까지 보낸 누적 PCM 길이
+
+
 class CandidateCancelEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["candidate_cancel"]
@@ -87,6 +96,7 @@ ClientEvent = Annotated[
     | PlaybackAbortEvent
     | CandidateStartEvent
     | CandidateEndEvent
+    | CandidateDraftEvent
     | CandidateCancelEvent,
     Field(discriminator="type"),
 ]
@@ -140,6 +150,7 @@ class CandidateResultPayload(BaseModel):
 
 class Capabilities(BaseModel):
     candidate_input: bool = False
+    early_stt: bool | None = None  # 켠 연결만 true로 알린다. 꺼져 있으면 필드를 보내지 않는다(기존 wire와 같다).
 
 
 class SessionCreatedEvent(BaseModel):

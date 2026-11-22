@@ -336,6 +336,7 @@ async def run_transcribed_turn(
     stt_ms: float | None = None,
     phrase_settings: PhraseSettings | None = None,
     recorder: TurnRecorder | None = None,
+    extra_timings: dict[str, float] | None = None,
 ) -> TurnOutcome:
     """이미 전사한 텍스트에서 시작하는 사용자 턴. STT를 다시 호출하지 않고 transcript부터 보낸다.
 
@@ -346,6 +347,8 @@ async def run_transcribed_turn(
     timings = _Timings()
     if stt_ms is not None:
         timings.values["stt_ms"] = stt_ms
+    if extra_timings:
+        timings.values.update(extra_timings)  # 후보 판별의 stt_wait_ms 등
     trace = _Trace.start(session, "user_speech")
 
     async def work(emit: Callable[[BaseModel], Awaitable[bool]]) -> bool:

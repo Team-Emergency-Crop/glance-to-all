@@ -16,6 +16,7 @@ from glance_core.api.events import (
     MAX_SPEECH_BYTES,
     Capabilities,
     CandidateCancelEvent,
+    CandidateDraftEvent,
     CandidateEndEvent,
     CandidateStartEvent,
     ErrorPayload,
@@ -40,6 +41,7 @@ from glance_core.orchestration.candidate_audio import (
     CandidateResolver,
     candidate_input_enabled,
     candidate_stt_timeout,
+    early_stt_enabled,
 )
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.turn_record import TurnRecorder
@@ -296,6 +298,7 @@ async def session_socket(websocket: WebSocket):
             task.exception()
 
     candidate_enabled = candidate_input_enabled()
+    early_stt = candidate_enabled and early_stt_enabled()
     candidate_tasks: set[asyncio.Task] = set()
     resolver = CandidateResolver(
         session,
@@ -319,7 +322,8 @@ async def session_socket(websocket: WebSocket):
     try:
         await send_json(
             SessionCreatedEvent(
-                session_id=session.session_id, capabilities=Capabilities(candidate_input=candidate_enabled)
+                session_id=session.session_id,
+                capabilities=Capabilities(candidate_input=candidate_enabled, early_stt=True if early_stt else None),
             ).to_wire()
         )
         while True:
@@ -357,11 +361,14 @@ async def session_socket(websocket: WebSocket):
                     }
                 )
                 continue
-            if isinstance(event, (CandidateStartEvent, CandidateEndEvent, CandidateCancelEvent)):
+            if isinstance(event, (CandidateStartEvent, CandidateEndEvent, CandidateCancelEvent, CandidateDraftEvent)):
                 if candidate_enabled:
                     if isinstance(event, CandidateStartEvent):
                         # 해설 턴은 취소하지 않는다. 이전 후보가 있으면 최신 후보로 교체된다.
                         session.start_candidate(event.client_utterance_id, event.held_turn_id)
+                    elif isinstance(event, CandidateDraftEvent):
+                        if early_stt:  # 꺼져 있으면 draft는 조용히 무시한다.
+                            resolver.start_draft(event.client_utterance_id, event.byte_length)
                     elif isinstance(event, CandidateCancelEvent):
                         session.cancel_candidate(event.client_utterance_id)  # 이미 폐기된 후보의 취소는 무시한다.
                     else:
@@ -454,7 +461,7 @@ async def session_socket(websocket: WebSocket):
             candidate_task.cancel()
         if candidate_tasks:
             await asyncio.gather(*candidate_tasks, return_exceptions=True)
-        session.pending_decision = session.candidate = None
+        session.clear_candidates("disconnect")
         turn_task = session.turn_task
         session.auto = None
         session.cancel_turn("disconnect")
