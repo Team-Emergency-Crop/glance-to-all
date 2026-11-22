@@ -15,7 +15,8 @@ import httpx
 from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
-from ..adapters import QdrantBM25Store, QdrantDenseStore
+from .. import cohere
+from ..adapters import CohereReranker, QdrantBM25Store, QdrantDenseStore
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor
 from ..prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
@@ -63,7 +64,7 @@ class LabRun:
         elapsed_ms = round((time.monotonic() - self.started) * 1000, 1)
         stage = data.get("stage")
         if kind == "stage_started" and stage in ("routing", "rewriting", "retrieval", "embedding", "dense_search",
-                                                  "bm25_tokenization", "bm25_search", "fusion", "generation"):
+                                                  "bm25_tokenization", "bm25_search", "fusion", "reranking", "generation"):
             self.timings[stage] = {"status": "running", "started_ms": elapsed_ms}
         elif kind == "stage_finished" and stage in self.timings:
             self.timings[stage].update(status=data["status"], duration_ms=data["duration_ms"])
@@ -216,7 +217,8 @@ class LabRuntime:
                 "llm_model": s.llm_model, "rewrite_model": s.rewrite_model,
                 "decision_model": s.decision_model, "collection": s.qdrant_collection,
                 "retrieval_policy": s.retrieval_policy.value, "rewrite_mode": s.rewrite_mode.value,
-                "retrieval_mode": s.retrieval_mode.value, "rerank_enabled": False,
+                "retrieval_mode": s.retrieval_mode.value, "rerank_enabled": bool(settings and s.rerank_enabled),
+                "reranker_model": s.reranker_model or cohere.DEFAULT_MODEL, "rerank_candidates": s.rerank_candidates,
                 "search_scope": s.search_scope.value,
                 "dense_candidates": s.dense_candidates, "bm25_candidates": s.bm25_candidates,
                 "final_k": self._final_k(s, s.retrieval_mode), "rrf_k": s.rrf_k,
@@ -254,7 +256,7 @@ class LabRuntime:
     async def status(self) -> dict:
         s = self.settings
         configured = {"embedding": bool(s and s.embedding_api_key), "llm": bool(s and s.llm_api_key),
-                      "decision": bool(s and s.decision_api_key)}
+                      "decision": bool(s and s.decision_api_key), "reranker": bool(s and s.reranker_api_key)}
         async def inspect(mode: RetrievalMode) -> tuple[dict, dict | None]:
             try:
                 if error := self._configuration_error(mode):
@@ -291,7 +293,7 @@ class LabRuntime:
             raise LabError(503, "연결 자료를 읽지 못했습니다. Qdrant 연결과 collection을 확인하세요.") from error
 
     def start_run(self, sid: str, *, run_id: str, kind: str, question: str, preset: str,
-                  retrieval_mode: str = "dense", search_scope: str | None = None) -> LabRun:
+                  retrieval_mode: str = "dense", search_scope: str | None = None, rerank_enabled: bool = False) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
             raise LabError(503, "실험실이 종료 중입니다.")
@@ -320,10 +322,16 @@ class LabRuntime:
         conditional = kind == "question" and preset == "conditional"
         if conditional and not s.decision_api_key:
             raise LabError(503, "조건부 실행에는 Jev API 키 설정이 필요합니다.")
+        if rerank_enabled and not s.reranker_api_key:
+            raise LabError(503, "Cohere 재정렬에는 RAG_RERANKER_API_KEY 설정이 필요합니다.")
+        final_k = self._final_k(s, mode)
+        if rerank_enabled:
+            final_k = min(final_k, s.rerank_candidates)
         settings = replace(s, retrieval_policy="conditional" if conditional else "always",
                            rewrite_mode="conditional" if conditional else "off", retrieval_mode=mode,
                            search_scope=s.search_scope if scope is None else scope,
-                           rerank_enabled=False, final_k=self._final_k(s, mode))
+                           rerank_enabled=rerank_enabled, reranker_model=s.reranker_model or cohere.DEFAULT_MODEL,
+                           final_k=final_k)
         run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size))
         session.active = run
         run.task = asyncio.create_task(self._produce(session, run, settings, kind, question))
@@ -333,7 +341,8 @@ class LabRuntime:
         assert self.client is not None
         return build_rag_service(settings, client=self.client,
                                  artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer,
-                                 lexical_processor=self.lexical_processor)
+                                 lexical_processor=self.lexical_processor,
+                                 reranker=CohereReranker(settings, self.client) if settings.rerank_enabled else None)
 
     async def _produce(self, session: LabSession, run: LabRun, settings: RagSettings, kind: str, question: str) -> None:
         first_text_ms = None

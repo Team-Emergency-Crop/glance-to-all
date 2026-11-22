@@ -16,6 +16,7 @@ import httpx
 
 from .adapters import JevDecisionModel, OpenAIQueryEmbedder, OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from .config import RagConfigurationError, RagSettings, RetrievalMode, RewriteMode
+from .interfaces import Reranker
 from .llm import PromptAnswerGenerator, PromptQueryRewriter
 from .lexical import KiwiTextProcessor
 from .retriever import ConfigurableRetriever, StaticArtworkResolver
@@ -24,10 +25,9 @@ from .trace import TraceObserver
 
 
 def build_retriever(settings: RagSettings, *, client: httpx.AsyncClient,
-                    observer: TraceObserver | None = None, lexical_processor=None) -> ConfigurableRetriever:
+                    observer: TraceObserver | None = None, lexical_processor=None,
+                    reranker: Reranker | None = None) -> ConfigurableRetriever:
     """운영·평가가 공유하는 검색기. 검색 전용 실행은 생성·판단 키를 요구하지 않습니다."""
-    if settings.rerank_enabled:
-        raise RagConfigurationError("실제 검색 조립은 재정렬 끔만 지원합니다")
     if client.is_closed:
         raise RagConfigurationError("검색 조립에는 열린 HTTP 클라이언트가 필요합니다")
     dense = settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID)
@@ -38,18 +38,16 @@ def build_retriever(settings: RagSettings, *, client: httpx.AsyncClient,
         settings, embedder=OpenAIQueryEmbedder(settings, client, observer=observer) if dense else None,
         dense_store=QdrantDenseStore(settings, client) if dense else None,
         bm25_store=QdrantBM25Store(settings, client, lexical_processor=lexical_processor, observer=observer) if bm25 else None,
-        observer=observer,
+        reranker=reranker, observer=observer,
     )
 
 
 def _retrieval_components(
     settings: RagSettings, *, client: httpx.AsyncClient,
     artwork_to_record_ids: Mapping[str, Sequence[str]],
-    observer: TraceObserver | None = None, lexical_processor=None,
+    observer: TraceObserver | None = None, lexical_processor=None, reranker: Reranker | None = None,
 ) -> dict:
     """검색에 필요한 의존성만 검증·조립합니다. 네트워크 호출이나 종료는 하지 않습니다."""
-    if settings.rerank_enabled:
-        raise RagConfigurationError("실제 RAG 조립은 재정렬 끔만 지원합니다")
     if not artwork_to_record_ids:
         raise RagConfigurationError("확정한 작품과 KB record_ids의 매핑이 필요합니다")
     resolver = StaticArtworkResolver(artwork_to_record_ids)
@@ -68,7 +66,7 @@ def _retrieval_components(
     return dict(
         settings=settings, resolver=resolver,
         retriever=build_retriever(settings, client=client, observer=observer,
-                                  lexical_processor=lexical_processor),
+                                  lexical_processor=lexical_processor, reranker=reranker),
         room_resolver=QdrantRoomScopeResolver(settings, client),
         decision_model=JevDecisionModel(settings, client) if settings.requires_decision else None,
         rewriter=PromptQueryRewriter(
@@ -93,14 +91,14 @@ def build_retrieval_workflow(
 def build_rag_service(
     settings: RagSettings, *, client: httpx.AsyncClient,
     artwork_to_record_ids: Mapping[str, Sequence[str]],
-    observer: TraceObserver | None = None, lexical_processor=None,
+    observer: TraceObserver | None = None, lexical_processor=None, reranker: Reranker | None = None,
 ) -> RagService:
     """공통 검색 workflow에 답변 생성기를 연결합니다. 호출자가 클라이언트 수명을 소유합니다."""
     if not isinstance(settings.llm_api_key, str) or not settings.llm_api_key.strip():
         raise RagConfigurationError("필수 RAG 설정 누락: RAG_LLM_API_KEY")
     return RagService(
         **_retrieval_components(settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
-                               observer=observer, lexical_processor=lexical_processor),
+                               observer=observer, lexical_processor=lexical_processor, reranker=reranker),
         generator=PromptAnswerGenerator(OpenAITextModel(settings, client), observer=observer),
     )
 

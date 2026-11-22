@@ -16,6 +16,7 @@ const element = <T extends HTMLElement>(id: string) => document.getElementById(i
 const artworkInput = element<HTMLSelectElement>("artwork");
 const presetInput = element<HTMLSelectElement>("preset");
 const modeInput = element<HTMLSelectElement>("retrieval-mode");
+const rerankInput = element<HTMLSelectElement>("reranking");
 const scopeInput = element<HTMLSelectElement>("search-scope");
 const questionInput = element<HTMLTextAreaElement>("question");
 const introButton = element<HTMLButtonElement>("generate-intro");
@@ -65,7 +66,8 @@ function runConfigurationLabel(run: LabRun): string {
   const scope = runSearchScope(run);
   const label = scope ? `설정 범위: ${SEARCH_SCOPE_LABELS[scope]}` : "검색 범위 미기록";
   const skipped = latest(run, "retrieval")?.data.status === "not_requested" ? " · 검색 생략" : "";
-  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${skipped}`;
+  const rerank = run.rerank_enabled ? " · Cohere 재정렬 켬" : "";
+  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped}`;
 }
 function renderModeStatus(): void {
   const ready = modeReadiness(status, selectedMode()), label = RETRIEVAL_LABELS[selectedMode()];
@@ -92,6 +94,11 @@ function updateControls(): void {
   presetInput.disabled = active !== null;
   modeInput.disabled = active !== null || closingRuns > 0;
   scopeInput.disabled = !status || preparing || active !== null || closingRuns > 0;
+  rerankInput.disabled = scopeInput.disabled;
+  const cohereOption = rerankInput.options[1];
+  cohereOption.disabled = !status?.configured.reranker;
+  cohereOption.textContent = status && cohereOption.disabled ? "Cohere · 키 미설정" : "Cohere 사용";
+  if (cohereOption.disabled) rerankInput.value = "off";
   newSessionButton.disabled = !currentExhibit() || preparing;
   element("question-length").textContent = `${questionInput.value.length.toLocaleString()} / 2,000`;
   element<HTMLButtonElement>("download-selected").disabled = !log.find(selectedRunId);
@@ -314,7 +321,7 @@ function renderTiming(): void {
     (element("stages").children[index] as HTMLElement).dataset.state = timing.status === "completed" ? "done"
       : timing.status === "unavailable" || timing.status === "not_run" ? "skipped" : timing.status;
   }
-  for (const name of ["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"] as const) {
+  for (const name of ["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion", "reranking"] as const) {
     const timing = run ? runClock.stage(run, name) : { status: "waiting" as const };
     const target = element(`${name}-time`);
     target.textContent = formatStageTiming(timing, "milliseconds");
@@ -465,7 +472,8 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   active = current;
   const retrieval_mode = selectedMode();
   const search_scope = selectedScope();
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope });
+  const rerank_enabled = rerankInput.value === "on";
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -474,7 +482,8 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   scheduleRender();
   updateControls();
   try {
-    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope }, event => {
+    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope,
+      ...(rerank_enabled ? { rerank_enabled } : {}) }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);
       const recorded = log.find(current.id);

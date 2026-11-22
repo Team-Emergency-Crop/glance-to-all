@@ -261,11 +261,11 @@ class ConfigurableRetriever:
             assert self.reranker is not None
 
             shortlist = tuple(candidates[:self.settings.rerank_candidates])
-            reranked = await asyncio.wait_for(
-                self.reranker.rerank(query, shortlist), timeout=self.settings.timeout_seconds,
-            )
-            
-            candidates = self._validate_reranking(shortlist, reranked, scope)
+            with observe_stage(self.observer, "reranking"):
+                reranked = await asyncio.wait_for(
+                    self.reranker.rerank(query, shortlist), timeout=self.settings.timeout_seconds,
+                )
+                candidates = self._validate_reranking(shortlist, reranked, scope)
             
         return tuple(candidates[:self.settings.final_k])
 

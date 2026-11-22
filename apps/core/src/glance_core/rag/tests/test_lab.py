@@ -66,7 +66,15 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                     "data": [{"index": 0, "embedding": [1, 0]}]})
             if request.url.path.endswith("/points/query"):
                 return httpx.Response(200, json={"result": {"points": [
-                    {"payload": payload(record_id="760_27001"), "score": 0.8}]}})
+                    {"payload": payload(record_id="760_27001"), "score": 0.8},
+                    {"payload": payload("chunk-b", 1, "760_27001"), "score": 0.6}]}})
+            if request.url.host == "api.cohere.com":
+                self.assertEqual(request.url.path, "/v2/rerank")
+                self.assertEqual(request.headers["Authorization"], "Bearer dummy-cohere")
+                body = json.loads(request.content)
+                self.assertEqual((body["model"], body["top_n"]), ("rerank-v5.0-fast", 2))
+                self.assertEqual(len(body["documents"]), 2)
+                return httpx.Response(200, json={"results": [{"index": 1}, {"index": 0}]})
             if request.url.path.endswith("/points/scroll"):
                 return httpx.Response(200, json={"result": {"points": [
                     {"payload": payload(record_id="760_27001")}], "next_page_offset": None}})
@@ -80,10 +88,12 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
         lab = LabRuntime(RagSettings(embedding_dimensions=2, embedding_api_key="embedding",
-                                    llm_api_key="llm", decision_api_key="decision"), client=client)
+                                    llm_api_key="llm", decision_api_key="decision",
+                                    reranker_api_key="dummy-cohere"), client=client)
         try:
             sid = lab.create_session("760_27001")["session_id"]
-            intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline")
+            intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline",
+                                      rerank_enabled=True)
             intro_events = [event async for event in lab.events(intro_run)]
             intro = load_precomputed_intros().get("760_27001", "ko-KR")
             self.assertEqual(intro_events[-1]["type"], "run_finished")
@@ -97,7 +107,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             # Lab은 실행 전 collection 확인을 유지하되, 적중한 해설의 검색·모델 POST는 없습니다.
             self.assertEqual([request.method for request in requests], ["GET"])
             for index, preset in enumerate(("baseline", "conditional")):
-                run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?", preset=preset)
+                run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?",
+                                    preset=preset, rerank_enabled=index == 0)
                 events = [event async for event in lab.events(run)]
                 self.assertEqual(events[-1]["type"], "run_finished")
                 decision = next(e["data"] for e in events if e["type"] == "decision")
@@ -109,12 +120,15 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actual["recent_dialogue"][0], {"role": "assistant", "text": intro.text})
                 self.assertFalse(any(event["type"] == "auto_commentary" for event in events))
                 self.assertTrue(actual["evidence"])
+                self.assertEqual(actual["evidence"][0]["chunk_id"], "chunk-b" if index == 0 else "chunk-a")
                 retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
                 self.assertEqual(retrieval["evidence"][0]["record_ids"], ("760_27001",))
                 timings = events[-1]["data"]["timings"]
                 expected_stages = {"retrieval", "embedding", "dense_search", "generation"}
                 if index:
                     expected_stages.add("routing")
+                else:
+                    expected_stages.add("reranking")
                 self.assertEqual(set(timings), expected_stages)
                 self.assertEqual(timings["embedding"]["openai_processing_ms"], 42.5)
                 self.assertEqual(next(e["data"] for e in events if e["type"] == "embedding_response"),
@@ -125,6 +139,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([e["seq"] for e in events], list(range(len(events))))
                 self.assertFalse(client.is_closed)
             self.assertEqual(sum(r.url.host == "api.typesafe.ai" for r in requests), 1)
+            self.assertEqual(sum(r.url.host == "api.cohere.com" for r in requests), 1)
             self.assertEqual(len(history_data(lab.get_session(sid).history)), 5)
         finally:
             await lab.aclose()
@@ -170,6 +185,19 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.answerer.auto_flags[-1])
         self.assertIsNone(self.lab.get_session(self.sid).active)
         self.assertNotIn("dummy-", response.text)
+
+    async def test_http_reranking_requires_key_only_for_selected_run(self):
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        body = {"run_id": str(uuid4()), "kind": "question", "question": "질문", "rerank_enabled": True}
+        response = await self.client.post(path, json=body)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("RAG_RERANKER_API_KEY", response.json()["detail"])
+        self.assertIsNone(self.lab.get_session(self.sid).active)
+        self.lab.settings = replace(self.lab.settings, reranker_api_key="dummy-cohere")
+        response = await self.client.post(path, json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(self.settings_seen[-1].rerank_enabled)
+        self.assertNotIn("dummy-cohere", response.text)
 
     async def test_intro_uses_selected_title_in_all_modes_and_records_only_assistant(self):
         self.lab.bm25_store = Store()

@@ -78,7 +78,11 @@ Hybrid는 두 검색 모두 준비되어야 하며, 실패한 검색을 조용�
    적용한 범위는 `run_started.settings.search_scope`와 Retrieval의 `scope.search_scope`, 전시실은 `scope.room`,
    근거의 위치는 `rooms`, 현재 작품 연결 여부는 생성 프롬프트의 `linked_to_current_artwork`에서 확인합니다.
    검색 후보 수와 최종 근거 수는 서버 설정을 사용하며 기본값은 분기당 20개·최종 5개입니다.
-   최종 개수는 선택한 검색 방식의 후보 예산을 넘지 않으며 reranking은 랩에서 사용하지 않습니다.
+   **검색 후보 재정렬**은 기본값이 끔입니다. 서버에 `RAG_RERANKER_API_KEY`를 설정하고
+   `Cohere 사용`을 선택하면 검색 후보를 `RAG_RERANK_CANDIDATES`개까지 재정렬한 뒤 최종 근거를 고릅니다.
+   기본 모델은 `rerank-v5.0-fast`이며 `RAG_RERANKER_MODEL`로 바꿀 수 있습니다.
+   사전 해설 적중, 검색 생략, 빈 결과에서는 Cohere 호출을 건너뜁니다.
+   실행 화면의 **Retrieval · 전체 → Cohere 재정렬**에 요청과 응답 검증에 걸린 시간이 ms로 표시됩니다.
 4. 대화의 턴을 선택해 실제 Routing 판단·fallback·검색 질의·후보·최종 근거를 봅니다.
    Routing의 `raw_decision`에는 `retrieval_confidence`와 `rewrite_confidence`가 각각 남습니다.
    최종 `needs_retrieval`/`needs_rewrite`와 `retrieval_reason`/`rewrite_reason`을 함께 확인합니다.
@@ -201,12 +205,13 @@ Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_ra
 실행 POST의 `retrieval_mode`는 `dense`(기본값), `bm25`, `hybrid` 중 하나이며
 `preset=baseline|conditional`과 독립적입니다. 선택적인 `search_scope`는 `room` 또는 `corpus`입니다.
 생략하거나 null이면 서버 설정을 상속하며, 빈 문자열·다른 값은 422로 거절합니다.
+실행별 `rerank_enabled`는 boolean이며 생략하면 false입니다.
 서버는 실행별 `RagSettings` 사본에 선택값을 적용하고 `public_settings`와 `run_started`에 실제 값을 남깁니다.
 실행 POST는 `run_started`, 단계별 관찰 이벤트, `text_delta`, 종료 이벤트를 한 스트림으로
 보냅니다. 모든 이벤트에는 `run_id`, 실행 내 순번 `seq`, `type`, `data`와 서버의 실행 시작부터
 이벤트 생성까지의 `elapsed_ms`가 있습니다. `stage_started`와 `stage_finished`는
 `data.stage`(`routing`, `rewriting`, `retrieval`, `embedding`, `dense_search`, `bm25_tokenization`,
-`bm25_search`, `fusion`, `generation`)를 식별하며, 종료 이벤트에는 단계 상태와
+`bm25_search`, `fusion`, `reranking`, `generation`)를 식별하며, 종료 이벤트에는 단계 상태와
 `duration_ms`가 있습니다. 실행 종료 이벤트의 `data.timings`에도 단계 시간을 보존하므로
 취소 시 대기 이벤트를 버려도 측정값을 확인할 수 있습니다. 질의 재작성 프롬프트는 Generation 시작이 아닙니다.
 `run_finished`, `run_error`, `run_cancelled`를 구분하고 정상 종료 후 HTTP EOF까지 읽습니다.

@@ -9,7 +9,7 @@ Core RAG 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공�
 플래그 기본값은 `False`이며 기존 Core 호출은 계속 실시간 RAG를 사용합니다.
 실험실은 자동 해설(`kind=intro`)에만 `True`를 전달하고 일반 질문은 실시간 RAG를 사용합니다.
 BM25는 Kiwi 토큰화와 Qdrant 1.20의 영속 full-text 색인으로 연결합니다. Hybrid는 기존 RRF로
-Dense·BM25 결과를 결합합니다. 실제 reranker 어댑터는 후속 작업입니다.
+Dense·BM25 결과를 결합합니다. 실험실에서는 실행별로 Cohere 재정렬을 선택할 수 있습니다.
 [RAG 실험실](lab/README.md)은 같은 서비스를 기존 Web·Core에서 호출하고 단계별 실제 입력·결과를 표시합니다.
 
 ## Core와의 계약
@@ -314,7 +314,7 @@ Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 `RagSetti
 기본값은 `conditional` 검색·`conditional` 재작성·전시실 Hybrid이며, `RAG_DECISION_API_KEY`가 필요합니다.
 환경변수로 검색·재작성 모두 고정 정책을 선택하면 Jev 키 없이 사용할 수 있습니다.
 조건부 검색에서 Jev가 검색을 생략하면 전시실 조회·임베딩·검색·재작성 없이 질문·문맥·이력으로 생성합니다.
-`always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다. 실제 reranker는 양쪽 모두 미지원입니다.
+`always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다. Cohere 어댑터는 실험실의 재정렬 선택 시 주입합니다.
 
 ```python
 from glance_core.rag import open_rag

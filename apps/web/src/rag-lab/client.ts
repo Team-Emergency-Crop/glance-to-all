@@ -13,7 +13,7 @@ export const SEARCH_SCOPE_LABELS: Record<SearchScope, string> = { room: "현재 
 export type ModeReadiness = { ready: boolean; error: string | null };
 export type LabStatus = ModeReadiness & {
   settings: Record<string, unknown>;
-  configured: { embedding: boolean; llm: boolean; decision: boolean };
+  configured: { embedding: boolean; llm: boolean; decision: boolean; reranker?: boolean };
   modes?: Partial<Record<RetrievalMode, ModeReadiness>>;
 };
 export const RETRIEVAL_LABELS: Record<RetrievalMode, string> = { dense: "Dense", bm25: "BM25", hybrid: "Hybrid" };
@@ -37,6 +37,7 @@ export type LabRun = {
   preset: "baseline" | "conditional";
   retrieval_mode?: RetrievalMode;
   search_scope?: SearchScope;
+  rerank_enabled?: boolean;
   question: string;
   started_at: string;
   status: RunStatus;
@@ -155,7 +156,7 @@ export async function readLabEvents(
 }
 
 export async function streamRun(
-  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string; retrieval_mode?: RetrievalMode; search_scope?: SearchScope },
+  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string; retrieval_mode?: RetrievalMode; search_scope?: SearchScope; rerank_enabled?: boolean },
   onEvent: (event: LabEvent) => void, signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${LAB_API}/sessions/${encodeURIComponent(sessionId)}/runs`, {
@@ -165,7 +166,7 @@ export async function streamRun(
   await readLabEvents(response, input.run_id, onEvent, signal);
 }
 
-export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope">): LabRun {
+export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope" | "rerank_enabled">): LabRun {
   return { ...input, schema_version: "gta-rag-lab-run-v1", started_at: new Date().toISOString(),
     status: "running", answer: "", events: [], truncated: false, stream_complete: false };
 }
