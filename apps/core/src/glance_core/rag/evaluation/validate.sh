@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate data, prepare shared queries, and compare three methods (room by default).
+# 데이터를 검증하고 공통 검색어를 준비한 뒤 세 검색 방식을 비교합니다. 기본 범위는 전시실입니다.
 set -euo pipefail
 
 evaluation_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,7 +12,7 @@ Usage: bash validate.sh [options]
   --validate-only             Local data checks only; no external services
   --rewrite-mode MODE         conditional (default), always, or off
   --search-scope SCOPE        room (default), corpus, or both
-  --queries-from FILE         Reuse queries from an existing raw JSONL run
+  --queries-from FILE         Frozen queries JSON or queries from a legacy raw JSONL run
   --env-file FILE             API configuration (default: apps/core/.env)
   --qdrant-url URL            Default: RAG_QDRANT_URL or http://127.0.0.1:6333
   --output-dir DIR            New result directory; must not exist
@@ -77,7 +77,7 @@ if [[ ! -x "${core_python}" ]]; then
   exit 1
 fi
 
-# Dataset source paths are relative to the repository root.
+# 데이터셋의 원본 파일 경로는 저장소 루트를 기준으로 해석합니다.
 cd -- "${project_root}"
 printf '%s\n' '[1] 로컬 시나리오·KB 검증' >&2
 "${core_python}" -m glance_core.rag.evaluation validate "${data_args[@]}" --search-scope "$validation_scope"
@@ -90,7 +90,7 @@ if [[ -n "$query_source" && ! -f "$query_source" ]]; then
 fi
 if [[ -n "$output_dir" ]]; then
   mkdir -p -- "$(dirname -- "$output_dir")"
-  # Exclusive directory creation also protects previous runs from accidental reuse.
+  # 새 디렉터리만 생성하여 기존 실험 결과 디렉터리를 실수로 재사용하지 않도록 합니다.
   mkdir -- "$output_dir"
 else
   mkdir -p -- data/artifacts/knowledge-index
@@ -99,7 +99,7 @@ fi
 printf '결과 디렉터리: %s\n' "$output_dir" >&2
 
 run_evaluation() {
-  # uv reads dotenv as configuration, never as executable shell code.
+  # uv는 dotenv를 실행할 셸 코드가 아닌 설정으로 읽습니다.
   uv run --offline --no-sync --project apps/core --env-file "$env_file" \
     env RAG_QDRANT_URL="$qdrant_url" RAG_RERANK_ENABLED=false \
     "$core_python" -m glance_core.rag.evaluation run \

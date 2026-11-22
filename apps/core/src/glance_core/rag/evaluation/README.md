@@ -22,6 +22,23 @@
 실행 결과: [2026-11-17 공통 검색어 기반 Dense·BM25·Hybrid 비교 보고서](docs/rag-evaluation-report-2026-11-17.md).
 전체 KB 실행 결과: [2026-11-18 corpus Dense·BM25·Hybrid 비교 보고서](docs/rag-evaluation-report-2026-11-18.md).
 
+v3 KB용 라벨 초안은 [scenario_cases_v3_corpus.json](data/scenario_cases_v3_corpus.json)이다.
+`data/artifacts/knowledge-index/v3/chunks.jsonl`의 510청크에 맞춰 T1~T5의 질문·history를
+유지하고 근거를 재검토했으며, T6 52문항은 새 질문과 `Sxx-T6-V3-xx` ID로 교체했다.
+[검토 기록](data/scenario_cases_v3_review.json)에 신규 청크 판정·질문 교체와 검토 한계를 남겼다.
+AI 작성 초안으로, 독립 전문가 또는 전체 질문–청크 쌍의 이중 검수 완료본은 아니다.
+기존 기본 평가 파일은 변경하지 않았다. v3 검증·실행에는 다음 두 인자를 함께 지정한다.
+
+```text
+--cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v3_corpus.json
+--chunks data/artifacts/knowledge-index/v3/chunks.jsonl
+```
+
+기존 query-source JSONL은 데이터셋·KB 해시가 달라 그대로 재사용할 수 없다.
+다만 `export-queries`로 독립 JSON을 만들면 질문·작품·history가 동일한 T1~T5의 검색어를
+v3에서도 재사용할 수 있다. 질문이 교체된 T6는 별도로 준비한다.
+절차는 [검색어 준비와 Retrieval 분리](#80-검색어-준비와-retrieval-분리)를 참고한다.
+
 ## 목차
 
 1. [평가 범위와 공통 조건](#1-평가-범위와-공통-조건)
@@ -243,8 +260,9 @@ T6 52문항 모두 직접 근거 2는 없고 배경 1은 있다. 질문 유형 �
 [재검수 범위와 변경 내역](docs/corpus-label-recheck-2026-11-18.md)에 상세 내용을 기록했다.
 이번 추가 검토는 후보 선별을 통한 재검수이며 모든 질문–청크 쌍의 독립 전수 검수를 의미하지 않는다.
 
-새 데이터는 파일 해시가 달라 기존 query-source를 그대로 재사용할 수 없다.
-아래 실행 예시처럼 새 데이터셋으로 검색어 준비부터 실행한다. 결과 파일과 기존 보고서는 덮어쓰지 않는다.
+새 데이터는 파일 해시가 달라 기존 query-source JSONL을 그대로 재사용할 수 없다.
+새로 준비하거나, `export-queries`로 내보낸 JSON에서 문맥이 일치하는 검색어를 재사용한다.
+결과 파일과 기존 보고서는 덮어쓰지 않는다.
 
 ## 4. 평가 지표
 
@@ -408,7 +426,7 @@ Core 환경과 `apps/core/.env`를 준비하고 Qdrant를 실행한다. 호스�
 | `--search-scope` | `room`, `corpus`; run·validate 기본값은 `room`이며 `RAG_SEARCH_SCOPE`보다 우선 |
 | `--retrieval-policy` | 새 평가에서는 `always`만 허용 |
 | `--rewrite-mode` | `off`, `always`, `conditional`; 기본값 `off` |
-| `--queries-from` | 동일 데이터셋·KB로 실행한 원시 JSONL의 실제 검색어를 재사용. `retrieval/always/off`에서만 허용 |
+| `--queries-from` | 독립 검색어 JSON 또는 기존 원시 JSONL을 재사용. JSON은 질문 문맥 일치, JSONL은 데이터셋·KB 해시까지 일치해야 함. `retrieval/always/off`에서만 허용 |
 | `--case-id` | 질문 ID 선택. 여러 번 지정 가능 |
 | `--question-type` | T1~T6 중 선택. 여러 번 지정 가능하며 `--case-id`와 함께 쓰면 교집합 |
 | `--turn-timeout` | 질문 전체 제한 시간(초), 기본 120 |
@@ -425,6 +443,77 @@ Core 환경과 `apps/core/.env`를 준비하고 Qdrant를 실행한다. 호스�
 - 재작성 `conditional`: `RAG_DECISION_API_KEY`도 필요.
 - BM25 원질문 검색 또는 검색어 재사용: 임베딩·재작성·판단 모델 키가 필요하지 않다.
 - 재사용 실행은 `RAG_REWRITE_MODEL`을 다시 호출하지 않는다. source의 재작성 정보와 이번 실행 설정을 구분해 기록한다.
+
+### 8.0. 검색어 준비와 Retrieval 분리
+
+검색기나 KB를 비교할 때는 아래 두 단계를 분리한다.
+
+1. `prepare-queries`: 선택한 질문에 판단·재작성만 수행해 JSON으로 저장한다. Qdrant·임베딩·답변 생성은 호출하지 않는다.
+2. `run --queries-from FILE` 또는 `validate.sh --queries-from FILE`: 저장한 검색어로 검색한다. Jev·재작성 모델을 다시 호출하지 않는다.
+
+독립 JSON의 스키마는 `gta-retrieval-queries-v1`이다. 각 행에는 `case_id`, 원질문·작품 ID/제목·전시실·history인
+`input_context`, 문맥 해시, 실제 검색 문자열 `retrieval_query`, `rewritten_query`가 들어간다.
+새로 준비한 행에는 재작성 호출 여부·이유·Jev 판단도 기록한다. 정답 라벨·근거 인용은 포함하지 않는다.
+`conditional`에서 재작성을 생략한 질문은 원질문을 저장한다. 모든 질문을 재작성하려면 `always`를 사용한다.
+
+**새 검색어 준비:** 다음 명령은 v3의 312문항에 대해 판단·재작성을 수행한다.
+`conditional`은 판단·재작성 API 키가 필요하며, `always`는 재작성 키만, `off`는 둘 다 필요 없다.
+모든 선택 문항이 성공해야 완성된 JSON을 저장한다. 실패·중단 시 준비 결과를 저장하거나 이어서 실행하는 기능은 없다.
+출력 부모 디렉터리는 미리 준비하고 기존 파일과 다른 이름을 사용한다.
+
+```bash
+uv run --offline --no-sync --project apps/core --env-file apps/core/.env \
+  apps/core/.venv/bin/python -m glance_core.rag.evaluation prepare-queries \
+  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v3_corpus.json \
+  --rewrite-mode conditional \
+  --output data/artifacts/knowledge-index/queries-v3.json
+```
+
+**이전 실험 검색어 추출:** 이미 기록된 결과를 재사용하려면 위 명령 대신 `export-queries`를 사용한다.
+이 명령은 모델을 호출하지 않으며, `--cases`에는 **원본 실행 당시 데이터셋**을 지정한다.
+다음 예시는 2026-11-18 실행에서 T1~T5의 검색어 260개를 추출한다. 기존 재작성 오류까지 그대로 보존하므로
+검색어를 수정하려면 별도 파일과 별도 실험으로 구분한다.
+이미 `queries-original-t1-t5.json`이 있으면 추출을 생략하고 검증 단계부터 진행한다.
+
+```bash
+apps/core/.venv/bin/python -m glance_core.rag.evaluation export-queries \
+  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v2_corpus.json \
+  --input data/artifacts/knowledge-index/evaluation-20261118-192538-qG2dMn/query-source.jsonl \
+  --question-type T1 --question-type T2 --question-type T3 --question-type T4 --question-type T5 \
+  --output data/artifacts/knowledge-index/queries-original-t1-t5.json
+```
+
+**v3 문항과 일치하는지 확인:** `validate-queries`는 외부 API와 Qdrant 없이 검증한다.
+문항 ID와 원질문·작품·전시실·history가 일치해야 한다. KB·라벨 해시는 출처로 보관하되 재사용을 막지 않는다.
+따라서 새 T6 질문에 이전 T6 검색어를 잘못 적용할 수 없다. 파일에 없는 문항을 선택해도 실패한다.
+
+```bash
+apps/core/.venv/bin/python -m glance_core.rag.evaluation validate-queries \
+  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v3_corpus.json \
+  --input data/artifacts/knowledge-index/queries-original-t1-t5.json \
+  --question-type T1 --question-type T2 --question-type T3 --question-type T4 --question-type T5
+```
+
+**저장한 검색어로 세 검색 방식 실행:** 다음은 이전 검색어로 v3의 T1~T5만 비교한다.
+셸은 `retrieval/always/off`를 적용하며, Dense·Hybrid의 질문 임베딩과 Qdrant 검색은 실제로 수행한다.
+
+```bash
+RAG_QDRANT_COLLECTION=glance_text_hybrid_v3 \
+  bash apps/core/src/glance_core/rag/evaluation/validate.sh \
+  --cases apps/core/src/glance_core/rag/evaluation/data/scenario_cases_v3_corpus.json \
+  --chunks data/artifacts/knowledge-index/v3/chunks.jsonl \
+  --queries-from data/artifacts/knowledge-index/queries-original-t1-t5.json \
+  --question-type T1 --question-type T2 --question-type T3 --question-type T4 --question-type T5 \
+  --search-scope room
+```
+
+새로 준비한 v3 312개 검색어를 사용할 때는 `--queries-from`을 `queries-v3.json`으로 바꾸고
+`--question-type` 다섯 개를 생략한다. 기존 KB와 비교하려면 **동일한 검색어 JSON**을 지정하고
+collection·`--cases`·`--chunks`를 해당 KB에 맞춘다. 질문·검색어가 같아도 KB별 정답 근거가 달라지면
+Recall·nDCG 등의 분모나 이상적 순위가 달라질 수 있으므로, 지표 차이를 검색기 변화만으로 해석하지 않는다.
+
+기존 셸의 기본 준비 과정은 유지한다. `--queries-from`을 생략하면 기존처럼 판단·재작성과 Dense 검색으로
+query-source JSONL을 준비한다. 위처럼 독립 JSON을 지정하면 이 준비 과정을 건너뛴다.
 
 ### 8.1. 전시실·전체 KB 실험 셸
 
@@ -486,7 +575,7 @@ Core 가상환경이 없다면 먼저 `uv sync --project apps/core --locked`로 
 | `--search-scope corpus` 또는 `both` | `validate.sh`의 선택 옵션. 전체 KB만 또는 두 범위 6개 조합을 한 번에 실행. KB 전용 셸에서는 이 옵션을 허용하지 않음 |
 | `--rewrite-mode off` | 준비 단계를 생략하고 원질문으로 해당 범위의 세 방식 실행 |
 | `--rewrite-mode always` | 공통 검색어 준비 시 항상 재작성. 기본값은 `conditional` |
-| `--queries-from FILE` | 기존 원시 JSONL을 공통 검색어로 사용. 준비 단계를 생략하고 세 방식 실행; 이 옵션이 재작성 모드보다 우선 |
+| `--queries-from FILE` | 독립 검색어 JSON 또는 기존 원시 JSONL을 사용. 준비 단계를 생략하고 세 방식 실행; 이 옵션이 재작성 모드보다 우선 |
 | `--env-file FILE` | 기본 `apps/core/.env` 대신 사용할 설정 파일 |
 | `--qdrant-url URL` | 사용할 서버 주소. 기본은 환경변수 `RAG_QDRANT_URL`, 없으면 `http://127.0.0.1:6333` |
 | `--output-dir DIR` | 새 결과 디렉터리 지정. 이미 존재하면 종료하며 기존 결과를 덮어쓰지 않음 |

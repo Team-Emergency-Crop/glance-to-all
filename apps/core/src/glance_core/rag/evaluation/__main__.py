@@ -1,7 +1,8 @@
 """
 로컬 자료 검증, 실제 시나리오 실행, 저장된 결과의 재채점을 제공하는 CLI입니다.
 
-validate와 score는 외부 API를 호출하지 않고, run만 선택한 판단·재작성·검색 서비스를 사용합니다.
+run은 선택한 판단·재작성·검색 서비스를, prepare-queries는 판단·재작성 서비스만 사용합니다.
+validate, score, export-queries, validate-queries는 외부 API를 호출하지 않습니다.
 """
 from __future__ import annotations
 
@@ -20,14 +21,15 @@ from ..config import RagSettings
 from .cases import load_cases, load_corpus
 from .metrics import judgment_coverage, score_records
 from .runner import EvaluationInputError, LiveBackend, run_suite, validate_execution_cases
-from .queries import load_query_replay
+from .queries import export_queries, load_query_replay
+from .prepare_queries import prepare_queries
 
 DEFAULT_CASES = Path(__file__).resolve().parent / "data/scenrio_cases_v2.json"
 DEFAULT_CHUNKS = Path("data/artifacts/knowledge-index/chunks.jsonl")
 
 
 def label_coverage(dataset, selected, search_scope):
-    """Describe missing judgments without silently assigning zero relevance."""
+    """미판정 청크에 관련성 0을 임의로 부여하지 않고 판정 누락 현황을 반환합니다."""
     rows = [judgment_coverage(case, dataset["references"], search_scope) for case in selected]
     complete = sum(row["judgment_complete"] for row in rows)
     return {"search_scope": search_scope, "cases": len(rows), "complete_cases": complete,
@@ -71,7 +73,7 @@ def load_results(path):
 
 def parser():
     """
-    validate·run·score 하위 명령의 인자와 기본 경로를 정의한 파서를 반환합니다.
+    평가와 검색어 준비·내보내기·검증 명령의 인자와 기본 경로를 정의합니다.
     """
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -94,7 +96,7 @@ def parser():
             q.add_argument("--question-type", choices=("T1", "T2", "T3", "T4", "T5", "T6"),
                            action="append", help="Repeat to select question types; intersects --case-id")
             q.add_argument("--queries-from", type=Path,
-                           help="Reuse retrieval queries from a saved run of the identical dataset; retrieval/always/off only")
+                           help="Frozen queries JSON (context-matched across KBs) or legacy run JSONL; retrieval/always/off only")
             q.add_argument("--no-progress", action="store_true",
                            help="Disable progress on stderr (automatically hidden when stderr is not a terminal)")
             q.add_argument("--turn-timeout", type=float, default=120)
@@ -106,7 +108,45 @@ def parser():
             q.add_argument("--input", type=Path, required=True)
             q.add_argument("--output", type=Path, required=True)
 
+    for name in ("prepare-queries", "export-queries", "validate-queries"):
+        q = sub.add_parser(name)
+        q.add_argument("--cases", type=Path, default=DEFAULT_CASES)
+        q.add_argument("--case-id", action="append")
+        q.add_argument("--question-type", choices=("T1", "T2", "T3", "T4", "T5", "T6"), action="append")
+        if name == "prepare-queries":
+            q.add_argument("--rewrite-mode", choices=("off", "always", "conditional"), default="conditional")
+            q.add_argument("--turn-timeout", type=float, default=120)
+            q.add_argument("--no-progress", action="store_true")
+        else:
+            q.add_argument("--input", type=Path, required=True)
+        if name != "validate-queries":
+            q.add_argument("--output", type=Path, required=True)
     return p
+
+
+def select_cases(dataset, args):
+    requested = getattr(args, "case_id", None)
+    by_id = {c["id"]: c for c in dataset["cases"]}
+    if requested and (len(requested) != len(set(requested)) or any(k not in by_id for k in requested)):
+        raise EvaluationInputError("Unknown or repeated case ID")
+    selected = [by_id[k] for k in requested] if requested else dataset["cases"]
+    types = getattr(args, "question_type", None)
+    if types:
+        selected = [case for case in selected if case.get("type") in types]
+    if not selected:
+        raise EvaluationInputError("No cases match the selection")
+    return selected
+
+
+async def prepare_selected(args, dataset, selected):
+    settings = replace(RagSettings.from_env(), rewrite_mode=args.rewrite_mode)
+    with tqdm(total=len(selected), desc="Preparing queries (no retrieval)", file=sys.stderr,
+              disable=args.no_progress or not sys.stderr.isatty()) as bar:
+        def progress(case_id):
+            bar.update(1)
+            bar.set_postfix({"case": case_id})
+        return await prepare_queries(dataset, selected, settings,
+                                     turn_timeout=args.turn_timeout, progress=progress)
 
 
 async def execute(args, dataset, corpus):
@@ -128,18 +168,7 @@ async def execute(args, dataset, corpus):
     if dataset.get("schema_version") == "gta-retrieval-cases-v2" and args.retrieval_policy != "always":
         raise EvaluationInputError("Chunk evaluation requires --retrieval-policy always")
     
-    requested = args.case_id
-    by_id = {c["id"]: c for c in dataset["cases"]}
-
-    if requested and (len(set(requested)) != len(requested) or any(k not in by_id for k in requested)):
-        raise ValueError("Unknown or repeated case ID")
-    
-    selected = [by_id[key] for key in requested] if requested else dataset["cases"]
-    question_types = getattr(args, "question_type", None)
-    if question_types:
-        selected = [case for case in selected if case.get("type") in question_types]
-    if not selected:
-        raise EvaluationInputError("No cases match the selection")
+    selected = select_cases(dataset, args)
     validate_execution_cases(selected, args.mode)
     if dataset.get("schema_version") == "gta-retrieval-cases-v2":
         warn_incomplete(label_coverage(dataset, selected, search_scope))
@@ -203,6 +232,28 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         dataset = load_cases(args.cases)
+        if args.command in ("prepare-queries", "export-queries", "validate-queries"):
+            if dataset.get("schema_version") != "gta-retrieval-cases-v2":
+                raise EvaluationInputError("Frozen queries require chunk evaluation cases")
+            selected = select_cases(dataset, args)
+            if args.command == "validate-queries":
+                queries, source = load_query_replay(args.input, dataset, selected)
+                print(json.dumps({"queries": len(queries), "source": source}, ensure_ascii=False))
+                return 0
+            if args.output.exists():
+                raise EvaluationInputError("Query output already exists")
+            if not args.output.parent.is_dir():
+                raise EvaluationInputError("Query output parent directory must exist")
+            if args.command == "prepare-queries":
+                if not math.isfinite(args.turn_timeout) or args.turn_timeout <= 0:
+                    raise EvaluationInputError("turn-timeout must be finite and positive")
+                artifact = asyncio.run(prepare_selected(args, dataset, selected))
+            else:
+                artifact = export_queries(args.input, dataset, selected)
+            save_report(args.output, artifact)
+            print(json.dumps({"status": "completed", "queries": len(artifact["queries"]),
+                              "output": str(args.output)}, ensure_ascii=False))
+            return 0
         if args.command == "score":
             report = score_records(dataset, load_results(args.input))
             save_report(args.output, report)

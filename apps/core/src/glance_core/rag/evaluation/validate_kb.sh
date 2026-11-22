@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whole-KB experiments share validation, replay and output handling with validate.sh.
+# 전체 KB 실험은 validate.sh와 검증·검색어 재사용·출력 처리를 공유합니다.
 set -euo pipefail
 
 evaluation_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,7 +11,7 @@ Usage: bash validate_kb.sh [options]
 Search scope is fixed to corpus; runs Dense, BM25 and Hybrid.
 Default dataset: scenario_cases_v2_corpus.json
   --validate-only                 Local data checks only
-  --queries-from FILE             Reuse the room experiment's raw query-source JSONL
+  --queries-from FILE             Frozen queries JSON or a legacy raw query-source JSONL
   --rewrite-mode off|always|conditional (default: conditional)
   --cases FILE --chunks FILE --env-file FILE --qdrant-url URL --output-dir DIR
   --case-id ID --question-type T1..T6 (repeatable)
