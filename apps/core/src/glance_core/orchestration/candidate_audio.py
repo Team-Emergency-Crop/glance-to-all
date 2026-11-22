@@ -8,7 +8,8 @@ candidate_end를 받으면 Session이 비운 후보(pending_decision)의 PCM을 
 판별 중에 새 후보·취소·작품 변경·보류 턴 교체가 생기면 늦은 결과를 버리고 CANDIDATE_INVALIDATED로 알린다.
 
 STT 미리 시작(선택, 기본 꺼짐): capabilities.early_stt가 true이면 Web이 후보 중 0.5초 무음에 candidate_draft를 보내고,
-Core는 그때까지의 PCM으로 STT를 먼저 시작한다. candidate_end의 byte_length가 draft와 같으면 그 전사를 쓰고(STT 재호출 없음),
+Core는 그때까지의 PCM으로 STT를 먼저 시작한다. 새 draft가 오면 이전 draft task를 취소하고 새로 시작한다.
+candidate_end의 byte_length가 최신 draft와 같으면 그 전사를 쓰고(STT 재호출 없음),
 다르면 draft 결과를 버리고 최종 PCM으로 STT를 한 번 한다. draft가 실패·시간 초과여도 candidate_end에서 한 번만 다시 시도한다.
 """
 
@@ -175,8 +176,8 @@ class CandidateResolver:
         stt_ms, code, text = outcome.stt_ms, outcome.code, outcome.text
         stats.update(
             stt_wait_ms=round((monotonic() - wait_started) * 1000, 1),
-            stt_drafts=0 if draft is None else 1,
-            stt_drafts_wasted=1 if draft is not None and not draft.reused else 0,
+            stt_drafts=candidate.drafts_started,
+            stt_drafts_wasted=candidate.drafts_started - (1 if draft is not None and draft.reused else 0),
         )
 
         if code is not None:
@@ -195,8 +196,9 @@ class CandidateResolver:
     def start_draft(self, client_utterance_id: str, byte_length: int) -> bool:
         """candidate_draft: 지금까지 누적된 후보 PCM으로 STT를 먼저 시작한다. 시작했으면 True.
 
-        후보가 없거나 다르거나 오류 상태이거나 작품이 바뀌었으면, 이미 draft가 있으면(발화당 1회),
+        후보가 없거나 다르거나 오류 상태이거나 작품이 바뀌었으면,
         byte_length가 누적 길이와 다르거나 PCM16 길이가 아니거나 Voice가 없으면 조용히 무시한다.
+        이미 draft가 있으면 그 STT task를 취소하고 새로 시작한다(candidate_end 비교는 최신 draft 기준).
         """
         session = self.session
         candidate = session.candidate
@@ -204,14 +206,16 @@ class CandidateResolver:
             return False
         if session.invalidate_stale_candidate() or session.candidate is not candidate:
             return False
-        if candidate.draft is not None or byte_length != len(candidate.pcm) or byte_length % 2:
+        if byte_length != len(candidate.pcm) or byte_length % 2:
             return False
         voice = self._get_voice()
         if voice is None:
             return False
+        candidate.discard_draft("replaced_by_new_draft")  # 이전 draft가 없거나 이미 끝났으면 아무 일도 없다.
         task = asyncio.create_task(self._transcribe(voice, bytes(candidate.pcm), client_utterance_id))
         task.add_done_callback(_consume_task_result)
         candidate.draft = CandidateDraft(byte_length, task)
+        candidate.drafts_started += 1
         return True
 
     async def _transcribe(self, voice: GeminiVoice, pcm: bytes, client_utterance_id: str) -> DraftStt:

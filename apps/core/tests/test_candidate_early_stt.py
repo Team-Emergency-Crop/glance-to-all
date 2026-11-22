@@ -263,13 +263,48 @@ class EarlySttResolverTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.resolver.start_draft("C1", len(PCM) - 2))  # 누적 길이와 다름
         self.assertFalse(self.resolver.start_draft("other", len(PCM)))
         self.assertTrue(self.resolver.start_draft("C1", len(PCM)))
-        self.assertFalse(self.resolver.start_draft("C1", len(PCM)))  # 발화당 1회
         await self.tick()
         self.session.start_candidate("C2")
         self.session.add_candidate_audio("C2", b"\x00" * 3)
         self.assertFalse(self.resolver.start_draft("C2", 3))  # PCM16 길이가 아님
         await self.tick()
         self.assertEqual(self.voice.stt_calls, 1)
+
+    async def test_second_draft_replaces_previous_and_end_compares_latest(self):
+        self.voice.stt_gate.clear()
+        self.assertTrue(self.draft())
+        await asyncio.wait_for(self.voice.stt_entered.wait(), 2)
+        first = self.session.candidate.draft.task
+        extra = b"\x01\x00" * 80
+        self.session.add_candidate_audio("C1", extra)
+        with self.assertLogs("glance_core.orchestration", "INFO") as logs:
+            self.assertTrue(self.resolver.start_draft("C1", len(PCM) + len(extra)))
+            await self.tick()
+        self.assertTrue(first.cancelled())
+        self.assertIsNot(self.session.candidate.draft.task, first)
+        self.assertEqual(self.session.candidate.draft.byte_length, len(PCM) + len(extra))
+        self.assertTrue(any("candidate_draft_wasted" in line and "replaced_by_new_draft" in line
+                            for line in logs.output))
+        self.voice.stt_gate.set()
+        await self.end(length=len(PCM) + len(extra))  # 최신 draft와 같으므로 재사용한다.
+        self.assertEqual(self.voice.lengths, [len(PCM), len(PCM) + len(extra)])
+        self.assertEqual(self.results()[0]["result"], "request")
+        timings = self.results()[0]["timings"]
+        self.assertEqual((timings["stt_drafts"], timings["stt_drafts_wasted"]), (2, 1))
+
+    async def test_end_length_matching_only_replaced_draft_retranscribes(self):
+        self.assertTrue(self.draft())
+        await self.tick()
+        extra = b"\x01\x00" * 80
+        self.session.add_candidate_audio("C1", extra)
+        self.assertTrue(self.resolver.start_draft("C1", len(PCM) + len(extra)))
+        await self.tick()
+        more = b"\x02\x00" * 40
+        self.session.add_candidate_audio("C1", more)
+        await self.end(length=len(PCM) + len(extra) + len(more))  # 최신 draft와도 달라 전체로 다시 한다.
+        self.assertEqual(self.voice.lengths, [len(PCM), len(PCM) + len(extra), len(PCM) + len(extra) + len(more)])
+        timings = self.results()[0]["timings"]
+        self.assertEqual((timings["stt_drafts"], timings["stt_drafts_wasted"]), (2, 2))
 
     async def test_without_draft_counts_are_zero(self):
         self.session.start_candidate("C1")

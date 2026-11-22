@@ -57,7 +57,8 @@ class Candidate:
     started: float = field(default_factory=monotonic)
     error: str | None = None  # 오류 상태 코드. 오류가 나면 이후 byte는 더 받지 않는다.
     pcm: bytearray = field(default_factory=bytearray, repr=False)  # add_candidate_audio로 받은 PCM
-    draft: CandidateDraft | None = field(default=None, repr=False)  # 발화당 최대 1개
+    draft: CandidateDraft | None = field(default=None, repr=False)  # 최신 draft. 새 draft가 오면 이전 것을 취소하고 대체한다.
+    drafts_started: int = 0  # 이 후보에서 시작한 draft 수(대체된 것 포함)
 
     def discard_draft(self, reason: str) -> None:
         """미리 시작한 STT가 남아 있으면 취소하고 버린 것으로 센다. 재사용됐거나 이미 버렸으면 아무것도 하지 않는다."""

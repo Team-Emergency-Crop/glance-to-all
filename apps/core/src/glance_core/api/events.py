@@ -73,7 +73,7 @@ class CandidateEndEvent(BaseModel):
 
 
 class CandidateDraftEvent(BaseModel):
-    """후보 발화 중 0.5초 무음 시점에 발화당 1회 보낸다. capabilities.early_stt가 true일 때만 처리하고, 아니면 무시한다."""
+    """후보 발화 중 0.5초 무음 시점에 보낸다. 새 draft는 이전 draft를 대체한다. capabilities.early_stt가 true일 때만 처리하고, 아니면 무시한다."""
 
     model_config = ConfigDict(extra="forbid")
     type: Literal["candidate_draft"]

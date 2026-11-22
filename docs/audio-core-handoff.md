@@ -81,11 +81,11 @@ PC 마이크로 작품 질문 23회를 측정했다.
 아래는 Core에 구현된 계약이다(후보 발화 경로만). 정본은 `api/events.py`다.
 
 - 켜기: Core 환경 변수 `CANDIDATE_EARLY_STT_ENABLED=1`(기본 꺼짐, `CANDIDATE_INPUT_ENABLED`가 켜져 있을 때만). 켠 연결의 `session.created.capabilities`에 `early_stt: true`가 추가된다. 꺼져 있으면 필드를 보내지 않아 기존 wire와 같다. Web은 `early_stt === true`일 때만 `candidate_draft`를 보낸다.
-- `{ type: "candidate_draft", client_utterance_id, byte_length(누적) }`: 후보 중 0.5초 무음에 발화당 1회. Core는 그때까지 받은 PCM으로 STT task를 바로 시작한다. 켜지 않은 Core는 이 이벤트를 오류 없이 무시한다(`candidate_input`이 꺼진 Core는 다른 `candidate_*`처럼 `UNSUPPORTED_EVENT`). 후보가 없거나 id가 다르거나, `byte_length`가 지금까지 받은 누적 길이와 다르거나 홀수이거나, 같은 후보에 이미 draft가 있으면 무시한다(두 번째 draft는 새로 시작하지 않는다).
-- `candidate_end.byte_length`가 draft와 같으면 그 전사를 재사용한다(STT 재호출 없음, 진행 중이면 끝날 때까지 기다림). 다르면 draft를 취소·폐기하고 최종 PCM으로 STT 1회. draft가 실패·시간 초과이면 `candidate_end`에서 한 번만 다시 시도한다. STT 호출마다 `CANDIDATE_STT_TIMEOUT_S`(기본 2초)가 적용된다.
+- `{ type: "candidate_draft", client_utterance_id, byte_length(누적) }`: 후보 중 0.5초 무음에 보낸다(Web은 발화당 1회로 제한). Core는 그때까지 받은 PCM으로 STT task를 바로 시작한다. 켜지 않은 Core는 이 이벤트를 오류 없이 무시한다(`candidate_input`이 꺼진 Core는 다른 `candidate_*`처럼 `UNSUPPORTED_EVENT`). 후보가 없거나 id가 다르거나, `byte_length`가 지금까지 받은 누적 길이와 다르거나 홀수이면 무시한다. 같은 후보에 이미 draft가 있으면 이전 draft task를 취소하고 새로 시작한다(새 draft가 이전 것을 대체).
+- `candidate_end.byte_length`가 최신 draft와 같으면 그 전사를 재사용한다(STT 재호출 없음, 진행 중이면 끝날 때까지 기다림). 다르면 draft를 취소·폐기하고 최종 PCM으로 STT 1회. draft가 실패·시간 초과이면 `candidate_end`에서 한 번만 다시 시도한다. STT 호출마다 `CANDIDATE_STT_TIMEOUT_S`(기본 2초)가 적용된다.
 - 전사 처리는 기존과 같다. 빈 전사는 `ignore`, 내용이 있으면 보류 턴 취소 후 같은 전사로 새 턴이며, 결과 이벤트 순서는 draft와 무관하게 `candidate_end` 이후에만 시작한다.
 - 새 후보·`candidate_cancel`·작품 변경·보류 턴 교체·연결 종료에서 진행 중인 draft task를 취소하고 늦은 결과는 버린다(판별 중이면 `CANDIDATE_INVALIDATED`).
-- 기록: `candidate_result` 로그 1줄 끝에 `stt_wait_ms`(`candidate_end` → 전사 사용 가능), `stt_drafts`(미리 시작한 수 0/1), `stt_drafts_wasted`(쓰지 못하고 버린 수)가 붙고, 같은 값이 `candidate_result.timings`와 요청으로 이어진 턴의 `timings`(턴 기록)에도 남는다. draft가 `candidate_end` 전에 폐기된 경우는 `candidate_draft_wasted` 로그 1줄만 남는다. 꺼져 있어도 `stt_wait_ms`는 기록되고 `stt_drafts`는 0이므로 켠 경우와 비교할 수 있다. `stt_ms`는 실제로 쓴 STT 호출의 소요 시간이다.
+- 기록: `candidate_result` 로그 1줄 끝에 `stt_wait_ms`(`candidate_end` → 전사 사용 가능), `stt_drafts`(미리 시작한 수, 대체된 것 포함), `stt_drafts_wasted`(쓰지 못하고 버린 수)가 붙고, 같은 값이 `candidate_result.timings`와 요청으로 이어진 턴의 `timings`(턴 기록)에도 남는다. draft가 `candidate_end` 전에 폐기된 경우는 `candidate_draft_wasted` 로그 1줄만 남는다. 꺼져 있어도 `stt_wait_ms`는 기록되고 `stt_drafts`는 0이므로 켠 경우와 비교할 수 있다. `stt_ms`는 실제로 쓴 STT 호출의 소요 시간이다.
 - 아직 없는 것: `speech_draft`와 일반 질문 경로, Web의 `candidate_draft` 전송, 실제 STT 환경에서의 켠/끈 경우 측정.
 
 ## 출력과 식별자
