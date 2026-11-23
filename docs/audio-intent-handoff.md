@@ -49,13 +49,14 @@ Core가 후보 발화를 처리한다. Web은 통합 관람 화면(`/visit-lab.h
   - 전사 있음 → `candidate_result(request)` → (보류 턴이 진행 중이면) `turn_cancel(barge_in)` → `turn_start(trigger=user_speech, client_utterance_id=후보 ID)` → `transcript` … 순서. 같은 전사를 쓰므로 Web은 `speech_start`·PCM을 다시 보내지 않는다.
   - 실패 → `candidate_result(error)`, `reason`에 코드(`RATE_LIMIT`, `CANDIDATE_STT_TIMEOUT`, `INTERNAL_ERROR`, `AUDIO_LENGTH_MISMATCH`, `AUDIO_FORMAT_MISMATCH`, `CANDIDATE_TOO_LONG`, `VOICE_NOT_CONFIGURED`, `CANDIDATE_MISMATCH`, `CANDIDATE_INVALIDATED`). 해설 턴은 그대로다. `uncertain`은 아직 보내지 않는다.
 - STT 제한 시간은 `CANDIDATE_STT_TIMEOUT_S`로 조정한다(초, 기본 2.0).
+- STT 미리 시작(선택, 기본 꺼짐): `CANDIDATE_EARLY_STT_ENABLED=1`이면 `capabilities.early_stt: true`를 알리고, Web이 보낸 `candidate_draft { client_utterance_id, byte_length }`로 그 시점까지의 PCM을 먼저 전사한다(새 draft는 이전 draft를 취소·대체). `candidate_end`의 길이가 최신 draft와 같으면 전사를 재사용하고 다르면 폐기 후 재인식, draft 실패는 `candidate_end`에서 1회 재시도한다. 꺼져 있으면 draft는 무시한다. 상세·기록 필드(`stt_wait_ms`, `stt_drafts`, `stt_drafts_wasted`)는 [오디오–Core 연동](audio-core-handoff.md#stt-지연-단축-측정).
 - 작품 변경·보류 턴 교체·`candidate_cancel`·연결 종료는 후보를 폐기한다. 폐기된 판별의 늦은 결과는 `CANDIDATE_INVALIDATED`로 알리고 새 턴을 만들지 않는다.
 - 후보 결과마다 `candidate_result session_id=… candidate_id=… decision=… stt_ms=… audio_bytes=… error=…` 로그 1줄을 남긴다.
 
 ## Web 연결 현황 (visit-lab)
 
 - `session.created.capabilities.candidate_input === true`일 때만 후보 경로를 쓴다. 없거나 false면 기존 즉시 취소 경로다.
-- 재생 중인 해설이 있을 때 발화가 확정되면 `SpeechInput.start(true)`로 출력을 보류하고 `candidate_start(held_turn_id)` → PCM 1메시지 → `candidate_end`를 보낸다. 재생 중인 해설이 없으면 후보 없이 기존 질문 경로를 쓴다.
+- 재생 중인 해설이 있을 때 발화가 확정되면 `SpeechInput.start(true)`로 출력을 보류하고 `candidate_start(held_turn_id)` → PCM 1메시지 → `candidate_end`를 보낸다. Core가 `early_stt`를 알리면 0.5초 침묵에서 그때까지의 PCM → `candidate_draft`를 먼저 보내고, 종료 때는 남은 PCM만(다시 말하지 않았으면 보내지 않음) 보낸다. 재생 중인 해설이 없으면 후보 없이 기존 질문 경로를 쓴다.
 - `ignore`·`error`·`uncertain`·6초 무응답은 해설을 재개한다(무응답은 `candidate_cancel`도 보냄). `request`는 `speech_start`·PCM을 다시 보내지 않고 Core의 `turn_cancel` → `turn_start(client_utterance_id=후보 ID)` → `transcript`를 기존 처리 코드로 받는다.
 - 인식된 작품이 다른 작품으로 바뀌거나 연결이 끊기거나 관람을 끝내면 후보를 `candidate_cancel`로 정리하고 남은 보류를 푼다.
 - 구현: `apps/web/src/candidate-input.ts`(판단 로직, DOM 없음), `core-socket.ts`(capability·`candidate_*` 송수신).

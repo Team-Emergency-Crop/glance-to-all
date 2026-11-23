@@ -63,11 +63,11 @@ Voice의 `AudioPayload`는 Core가 검증한 raw PCM을 받으며 입력 레이�
 같은 녹음 5개(2.8~6.4초)를 끝에서 1.1초 잘라 무음 300ms만 남겨 Gemini STT를 51회 호출했다. 중앙값은 1,476 → 1,359ms(−117ms, 파일별 차이 중앙값 −106ms)로 판단 기준 0.2초에 못 미쳤고 호출 간 편차(1.0~1.8초)보다 작았다.
 음성 길이는 STT 시간에 거의 영향이 없었다. 전사는 2개 파일의 첫머리 감탄사("어"/"음")만 달랐다. 로컬 PC에서 공급자를 직접 호출한 값이라 서버 `stt_ms`와 절대값을 비교하지 않는다.
 
-**STT 미리 시작: 사전 측정 완료, Core 계약 미정.** 말끝 대기 중 침묵이 0.5초(16프레임·512ms) 이어지면 그때까지의 음성으로 STT를 먼저 시작하고,
+**STT 미리 시작: 사전 측정 완료, 후보 발화(`candidate_*`) 경로는 Core·Web 구현(Core 기본 꺼짐), 일반 질문(`speech_*`) 경로는 미구현.** 말끝 대기 중 침묵이 0.5초(16프레임·512ms) 이어지면 그때까지의 음성으로 STT를 먼저 시작하고,
 말끝 대기 안에 다시 말하면 그 결과를 버린다. 재사용하면 STT 결과를 최대 약 0.86초 일찍 받는다. 버린 발화는 종료 후 기존처럼 STT를 다시 하므로 늦어지지 않는다.
 버려지는 호출이 공급자 한도(STT 모델 분당 10회, 키가 아닌 프로젝트 단위)를 소모하므로 발화당 미리 보내기는 1회로 제한한다(최악 STT 2회).
 
-`/audio-lab.html`은 VAD 확률만으로 이 지점을 세어 로그에 남긴다(`EARLY_STT_PAUSE_MS`, `EARLY_STT_MAX_DRAFTS`, `vad/pause-probe.ts`). Core에는 보내지 않으며 관람 화면은 계산하지 않는다.
+`/audio-lab.html`은 VAD 확률만으로 이 지점을 세어 로그에 남긴다(`EARLY_STT_PAUSE_MS`, `EARLY_STT_MAX_DRAFTS`, `vad/pause-probe.ts`). Core에는 보내지 않는다. 관람 화면은 같은 지점에서 후보 발화의 `candidate_draft`를 보낸다(아래 계약).
 PC 마이크로 작품 질문 23회를 측정했다.
 
 | 발화 유형 | 발화 | 재사용 | 버림 | STT 호출(기존) |
@@ -78,14 +78,16 @@ PC 마이크로 작품 질문 23회를 측정했다.
 | 합계 | 23 | 18 | 5 | 28 (23), 1.22배 |
 
 머뭇거림이 절반인 구성이므로 실제 관람 비율은 배포 후 턴 기록으로 확인한다. 512ms·발화당 1회로 Core 연결을 제안한다.
-아래는 **제안이며 아직 wire 계약이 아니다**. 정본은 `api/events.py`이고 Core 담당자가 확정한다.
+아래는 Core에 구현된 계약이다(후보 발화 경로만). 정본은 `api/events.py`다.
 
-- `capabilities.early_stt`가 true일 때만 사용한다. 일반 질문(`speech_*`)도 후보(`candidate_*`)처럼 binary를 여러 프레임으로 누적한다.
-- `speech_draft`·`candidate_draft { client_utterance_id, byte_length(누적) }`: Core가 그 길이까지의 PCM으로 STT task를 시작한다.
-- 기존 `speech_end`·`candidate_end`의 `byte_length`가 최신 draft와 같으면 그 전사를 재사용하고, 다르면 draft를 취소하고 전체로 STT를 다시 한다. Web은 draft 뒤 다시 말하지 않았으면 남은 무음을 보내지 않는다.
-- draft 결과는 종료 이벤트 전에 보내지 않는다. RAG는 종료 이벤트 이후에만 시작하고 결과 이벤트 순서·끼어들기·`auto_done` 정책은 바꾸지 않는다.
-- 새 draft·`speech_misfire`·새 `speech_start`·`candidate_cancel`·작품 변경·연결 종료에서 draft task를 폐기한다. 후보 STT 시간 초과 2초는 STT 호출 자체에 적용한다.
-- 턴 기록에 `stt_wait_ms`(종료 이벤트 → 전사 사용 가능), `stt_drafts`, `stt_drafts_wasted`를 남긴다.
+- 켜기: Core 환경 변수 `CANDIDATE_EARLY_STT_ENABLED=1`(기본 꺼짐, `CANDIDATE_INPUT_ENABLED`가 켜져 있을 때만). 켠 연결의 `session.created.capabilities`에 `early_stt: true`가 추가된다. 꺼져 있으면 필드를 보내지 않아 기존 wire와 같다. Web은 `early_stt === true`일 때만 `candidate_draft`를 보낸다.
+- `{ type: "candidate_draft", client_utterance_id, byte_length(누적) }`: 후보 중 0.5초 무음에 보낸다(Web은 발화당 1회로 제한). Core는 그때까지 받은 PCM으로 STT task를 바로 시작한다. 켜지 않은 Core는 이 이벤트를 오류 없이 무시한다(`candidate_input`이 꺼진 Core는 다른 `candidate_*`처럼 `UNSUPPORTED_EVENT`). 후보가 없거나 id가 다르거나, `byte_length`가 지금까지 받은 누적 길이와 다르거나 홀수이면 무시한다. 같은 후보에 이미 draft가 있으면 이전 draft task를 취소하고 새로 시작한다(새 draft가 이전 것을 대체).
+- `candidate_end.byte_length`가 최신 draft와 같으면 그 전사를 재사용한다(STT 재호출 없음, 진행 중이면 끝날 때까지 기다림). 다르면 draft를 취소·폐기하고 최종 PCM으로 STT 1회. draft가 실패·시간 초과이면 `candidate_end`에서 한 번만 다시 시도한다. STT 호출마다 `CANDIDATE_STT_TIMEOUT_S`(기본 2초)가 적용된다.
+- 전사 처리는 기존과 같다. 빈 전사는 `ignore`, 내용이 있으면 보류 턴 취소 후 같은 전사로 새 턴이며, 결과 이벤트 순서는 draft와 무관하게 `candidate_end` 이후에만 시작한다.
+- 새 후보·`candidate_cancel`·작품 변경·보류 턴 교체·연결 종료에서 진행 중인 draft task를 취소하고 늦은 결과는 버린다(판별 중이면 `CANDIDATE_INVALIDATED`).
+- 기록: `candidate_result` 로그 1줄 끝에 `stt_wait_ms`(`candidate_end` → 전사 사용 가능), `stt_drafts`(미리 시작한 수, 대체된 것 포함), `stt_drafts_wasted`(쓰지 못하고 버린 수)가 붙고, 같은 값이 `candidate_result.timings`와 요청으로 이어진 턴의 `timings`(턴 기록)에도 남는다. draft가 `candidate_end` 전에 폐기된 경우는 `candidate_draft_wasted` 로그 1줄만 남는다. 꺼져 있어도 `stt_wait_ms`는 기록되고 `stt_drafts`는 0이므로 켠 경우와 비교할 수 있다. `stt_ms`는 실제로 쓴 STT 호출의 소요 시간이다.
+- Web(관람 화면): `early_stt === true`인 연결의 후보 발화에서 위 지점(512ms, 발화당 1회)에 그때까지의 PCM과 `candidate_draft`를 보낸다. 이 PCM은 VAD가 최종 제출하는 구간의 앞부분과 같도록 vad-web 발화 버퍼와 같은 프레임을 모은 것이다. draft 뒤 다시 말하지 않았으면 남은 무음을 보내지 않고 draft와 같은 `byte_length`로 `candidate_end`를 보내며, 다시 말했으면 나머지 PCM만 보내고 전체 길이로 닫는다. 최종 구간의 앞부분이 draft와 다르면 후보를 취소하고 해설을 재개한다. `candidate_result` 로그에 `stt_ms`·`stt_wait_ms`·`stt_drafts`·`stt_drafts_wasted`를 함께 남긴다. 관람 화면의 "STT 미리 시작" 토글을 끄면 Core가 지원해도 draft를 보내지 않는다(Core 로그 `stt_drafts=0`). 서버 설정·재배포 없이 켠/끈 경우를 비교하는 용도이며, 선택은 브라우저에 기억된다.
+- 아직 없는 것: `speech_draft`와 일반 질문 경로, 실제 STT 환경에서의 켠/끈 경우 측정.
 
 ## 출력과 식별자
 

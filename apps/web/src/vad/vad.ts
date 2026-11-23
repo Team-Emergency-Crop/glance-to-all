@@ -115,6 +115,13 @@ interface VadSessionCallbacks extends VadCallbacks {
   onSpeechDiscarded?(): void;
   /** STT 미리 시작 사전 측정. 연결한 경우에만 세며, 제출되는 발화(onSpeechEnd) 직후 한 번 전달한다. */
   onEarlySttProbe?(summary: PauseProbeSummary): void;
+  /**
+   * STT 미리 시작. 확정된 발화 중 침묵이 기준에 도달하면(발화당 최대 EARLY_STT_MAX_DRAFTS회) 그때까지의 음성을 준다.
+   * audio는 이 발화의 onSpeechEnd 구간의 앞부분과 같다(같은 프레임을 같은 순서로 모은다). 연결한 경우에만 프레임을 모은다.
+   */
+  onSpeechDraft?(audio: Float32Array): void;
+  /** 미리 시작한 뒤 다시 말했다. 그 draft의 전사는 쓸 수 없다. */
+  onSpeechResume?(): void;
   onState(state: VadState, message: string): void;
   onProbability(probability: number): void;
   onError(message: string): void;
@@ -132,6 +139,18 @@ interface VadRun {
   frameSamples: number;
   threshold: VadThreshold;
   probe: PauseProbe | null;
+  /** onSpeechDraft용으로 vad-web의 발화 버퍼와 같은 프레임을 모은다. 말하지 않을 때는 시작 전 여유 구간만 남긴다. */
+  frames: Float32Array[] | null;
+}
+
+function concatFrames(frames: Float32Array[]): Float32Array {
+  const audio = new Float32Array(frames.reduce((total, frame) => total + frame.length, 0));
+  let offset = 0;
+  for (const frame of frames) {
+    audio.set(frame, offset);
+    offset += frame.length;
+  }
+  return audio;
 }
 
 export class VadSession {
@@ -196,12 +215,16 @@ export class VadSession {
     }
     // vad-web과 같이 말끝 대기는 프레임 내림, 미리 시작 기준은 프레임 올림. 기준이 말끝 대기 이상이면 지점을 만들지 않는다.
     const pauseFrames = Math.ceil(EARLY_STT_PAUSE_MS / frameMs);
+    // vad-web은 말하지 않는 동안 시작 전 여유 구간을 프레임 내림으로 유지한다.
+    const padFrames = Math.floor(VAD_TUNING.preSpeechPadMs / frameMs);
+    const drafting = !!this.callbacks.onSpeechDraft;
     const run: VadRun = {
       engine: null, acceptingEvents: false, discardPending: false, speaking: false, accepted: false, confirmed: false, speechSamples: 0, frameSamples: 0,
       threshold,
-      probe: this.callbacks.onEarlySttProbe
+      probe: this.callbacks.onEarlySttProbe || drafting
         ? new PauseProbe(pauseFrames < Math.floor(redemptionMs / frameMs) ? pauseFrames : 0, EARLY_STT_MAX_DRAFTS)
         : null,
+      frames: drafting ? [] : null,
     };
     this.run = run;
     this.callbacks.onState("loading", "모델·오디오 처리기를 준비 중입니다. 로딩 중에도 종료할 수 있습니다.");
@@ -224,6 +247,7 @@ export class VadSession {
         if (this.isAccepting(run)) this.callbacks.onSpeechRealStart();
       },
       onSpeechEnd: (segment) => {
+        if (run.frames) run.frames.length = 0; // vad-web도 발화 버퍼를 비운다.
         if (!this.isAccepting(run)) return;
         const confirmed = run.confirmed;
         run.speaking = false;
@@ -235,6 +259,7 @@ export class VadSession {
         if (run.probe && this.isAccepting(run)) this.callbacks.onEarlySttProbe?.(run.probe.summary());
       },
       onVADMisfire: () => {
+        if (run.frames) run.frames.length = 0;
         if (!this.isAccepting(run)) return;
         run.speaking = false;
         run.confirmed = false;
@@ -248,12 +273,22 @@ export class VadSession {
       // 이전 프레임이 끝나면 엔진이 버퍼·모델 상태를 초기화하므로 다음 프레임부터 받는다.
       run.discardPending = false;
       run.frameSamples = frame.length;
+      if (run.frames) {
+        // vad-web은 이 콜백 직후 프레임을 버퍼에 넣고, 말하지 않는 동안에는 프레임 처리 끝에 여유 구간만 남긴다.
+        // 이 시점의 버퍼는 이전 프레임 처리가 끝난 상태이므로 먼저 같은 길이로 자른 뒤 넣는다.
+        if (!run.speaking && run.frames.length > padFrames) run.frames.splice(0, run.frames.length - padFrames);
+        run.frames.push(frame);
+      }
       this.callbacks.onProbability(probabilities.isSpeech);
       if (run.speaking) {
         // vad-web은 이 콜백을 같은 프레임의 발화 이벤트보다 먼저 부른다. 확정 프레임은 음성이므로 침묵 계산에 영향이 없다.
-        run.probe?.frame(probabilities.isSpeech, run.threshold, run.confirmed);
+        const pause = run.probe?.frame(probabilities.isSpeech, run.threshold, run.confirmed) ?? null;
+        if (pause === "draft" && run.frames && run.accepted) this.callbacks.onSpeechDraft?.(concatFrames(run.frames));
+        else if (pause === "resume" && run.frames && run.accepted) this.callbacks.onSpeechResume?.();
+        if (!this.isCurrent(run) || !run.acceptingEvents) return;
         run.speechSamples += frame.length;
         if (run.speechSamples >= VAD_SAMPLE_RATE * MAX_UTTERANCE_MS / 1000) {
+          if (run.frames) run.frames.length = 0; // 엔진 초기화로 vad-web 버퍼도 비워진다.
           run.discardPending = true;
           run.speaking = false;
           run.confirmed = false;

@@ -11,6 +11,26 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 128;
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
+/** whole이 prefix로 시작하는지 바이트 단위로 비교한다. */
+function startsWith(whole: ArrayBuffer, prefix: ArrayBuffer): boolean {
+  if (prefix.byteLength > whole.byteLength) return false;
+  const a = new Uint8Array(whole, 0, prefix.byteLength);
+  const b = new Uint8Array(prefix);
+  for (let index = 0; index < b.length; index++) if (a[index] !== b[index]) return false;
+  return true;
+}
+
+/** candidate_result.timings의 STT 대기 기록을 로그용으로 줄인다. 값이 없거나 형식이 다르면 빈 문자열. */
+function sttSummary(value: unknown, drafted: boolean): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const record = value as Record<string, unknown>;
+  const parts = (["stt_ms", "stt_wait_ms", "stt_drafts", "stt_drafts_wasted"] as const)
+    .filter(key => typeof record[key] === "number" && Number.isFinite(record[key]))
+    .map(key => `${key}=${record[key]}`);
+  if (drafted) parts.push("draft 전송");
+  return parts.length ? ` · ${parts.join(" ")}` : "";
+}
+
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Core 메시지 객체가 올바르지 않습니다.");
   return value as Record<string, unknown>;
@@ -126,7 +146,14 @@ export class CoreAudioSocket {
     awaitingTurn?: boolean;
   } | null = null;
   private candidateInput = false;
-  private candidate: { id: string; state: "recording" | "submitted"; submittedAt?: number } | null = null;
+  private earlyStt = false;
+  private candidate: {
+    id: string; state: "recording" | "submitted"; submittedAt?: number;
+    /** candidate_draft로 미리 보낸 PCM. Core에 이미 누적돼 있다. */
+    draft?: ArrayBuffer;
+    /** draft 뒤에 다시 말했다. 종료 때 나머지 PCM을 보내 Core가 전체로 STT를 다시 하게 한다. */
+    resumed?: boolean;
+  } | null = null;
   private ref: AudioTurnRef | null = null;
   private abortedTurnId: string | null = null;
   private lastSeq = -1;
@@ -146,6 +173,8 @@ export class CoreAudioSocket {
   get sessionId(): string | null { return this.ready ? this.currentSessionId : null; }
   /** 열린 연결의 session.created가 capabilities.candidate_input = true를 알렸을 때만 true. */
   get candidateReady(): boolean { return this.ready && this.candidateInput; }
+  /** 후보 경로에 더해 capabilities.early_stt = true를 알렸을 때만 true. 이때만 candidate_draft를 보낸다. */
+  get earlySttReady(): boolean { return this.candidateReady && this.earlyStt; }
 
   connect(url: string): void {
     if (this.disposed || this.socket) return;
@@ -207,7 +236,33 @@ export class CoreAudioSocket {
     return candidateId;
   }
 
-  /** 후보 PCM을 한 메시지로 보내고 candidate_end로 닫는다. 실패하면 후보를 취소하고 false. */
+  /**
+   * STT 미리 시작: 지금까지의 후보 음성을 PCM으로 보내고 candidate_draft로 그 누적 길이를 알린다. 후보당 1회.
+   * early_stt를 알리지 않은 연결, 녹음 중인 후보가 없거나 이미 보낸 경우, 상한을 넘거나 전송이 밀린 경우는 보내지 않는다.
+   * 보내지 않아도 candidateEnd가 기존처럼 전체 PCM을 보내므로 판별에는 영향이 없다.
+   */
+  candidateDraft(audio: Float32Array): boolean {
+    const candidate = this.candidate;
+    if (!this.earlySttReady || candidate?.state !== "recording" || candidate.draft) return false;
+    if (!audio.length || audio.length * 2 > MAX_INPUT_BYTES || this.socket!.bufferedAmount > MAX_INPUT_BYTES) return false;
+    const pcm = float32ToPcm16(audio);
+    try { this.socket!.send(pcm); }
+    catch { this.fail("Core에 후보 음성을 보내지 못했습니다."); return false; }
+    candidate.draft = pcm;
+    return this.send({ type: "candidate_draft", client_utterance_id: candidate.id, byte_length: pcm.byteLength });
+  }
+
+  /** draft를 보낸 뒤 다시 말했다. 종료 때 나머지 음성까지 보내 draft 전사를 쓰지 않게 한다. */
+  candidateResume(): void {
+    const candidate = this.candidate;
+    if (candidate?.state === "recording" && candidate.draft) candidate.resumed = true;
+  }
+
+  /**
+   * 후보 PCM을 보내고 candidate_end로 닫는다. 실패하면 후보를 취소하고 false.
+   * draft를 보냈으면 그 부분은 다시 보내지 않는다. 다시 말하지 않았으면 남은 무음도 보내지 않고 draft와 같은 길이로 닫아
+   * Core가 draft 전사를 그대로 쓰게 하고, 다시 말했으면 나머지를 보내 전체 길이로 닫는다(Core가 STT를 다시 한다).
+   */
   candidateEnd(segment: SpeechSegment): boolean {
     const candidate = this.candidate;
     if (!this.candidateReady || candidate?.state !== "recording") return false;
@@ -216,11 +271,21 @@ export class CoreAudioSocket {
         throw new Error("Core 입력은 16kHz mono PCM16이며 최대 15초입니다.");
       }
       const pcm = float32ToPcm16(segment.audio);
-      if (this.socket!.bufferedAmount > MAX_INPUT_BYTES) throw new Error("Core 음성 전송이 밀렸습니다. 다시 연결하세요.");
-      this.socket!.send(pcm);
+      const draft = candidate.draft;
+      if (draft && !startsWith(pcm, draft)) {
+        // VAD가 모은 draft 음성이 최종 구간의 앞부분과 다르다. Core의 누적 PCM을 바로잡을 수 없으므로 이 후보를 버린다.
+        throw new Error("미리 보낸 후보 음성이 최종 음성과 일치하지 않습니다.");
+      }
+      const reuse = !!draft && !candidate.resumed;
+      const rest = !draft ? pcm : reuse ? null : pcm.slice(draft.byteLength);
+      const byteLength = reuse ? draft!.byteLength : pcm.byteLength;
+      if (rest?.byteLength) {
+        if (this.socket!.bufferedAmount > MAX_INPUT_BYTES) throw new Error("Core 음성 전송이 밀렸습니다. 다시 연결하세요.");
+        this.socket!.send(rest);
+      }
       candidate.state = "submitted";
       candidate.submittedAt = performance.now();
-      if (!this.send({ type: "candidate_end", client_utterance_id: candidate.id, byte_length: pcm.byteLength })) return false;
+      if (!this.send({ type: "candidate_end", client_utterance_id: candidate.id, byte_length: byteLength })) return false;
       return true;
     } catch (error) {
       this.candidateCancel();
@@ -307,6 +372,7 @@ export class CoreAudioSocket {
     this.utterance = null;
     this.candidate = null;
     this.candidateInput = false;
+    this.earlyStt = false;
     this.ref = null;
     this.abortedTurnId = null;
     this.lastSeq = -1;
@@ -388,8 +454,10 @@ export class CoreAudioSocket {
       this.timer = null;
       this.currentSessionId = event.session_id;
       const capabilities = event.capabilities;
-      this.candidateInput = !!capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
-        && (capabilities as Record<string, unknown>).candidate_input === true;
+      const flags = !!capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
+        ? capabilities as Record<string, unknown> : {};
+      this.candidateInput = flags.candidate_input === true;
+      this.earlyStt = flags.early_stt === true;
       this.receiver.connect(this.currentSessionId);
       this.callbacks.onState("ready", "Core 세션 연결 완료.", this.currentSessionId);
       return;
@@ -463,7 +531,7 @@ export class CoreAudioSocket {
       if (!candidate || candidate.id !== candidateId) return; // 취소·교체된 후보의 늦은 결과
       this.candidate = null;
       const reason = typeof payload.reason === "string" ? payload.reason : null;
-      this.callbacks.onLog?.(`Core 후보 판별 · ${decision}${reason ? ` · ${reason}` : ""} · 후보=${candidateId}`);
+      this.callbacks.onLog?.(`Core 후보 판별 · ${decision}${reason ? ` · ${reason}` : ""}${sttSummary(payload.timings, !!candidate.draft)} · 후보=${candidateId}`);
       if (decision === "request") {
         // Core가 같은 전사로 사용자 턴을 열고 turn_cancel → turn_start를 보낸다. speech_start·PCM은 다시 보내지 않는다.
         this.utterance = { id: candidateId, state: "submitted", submittedAt: candidate.submittedAt, awaitingTurn: true };

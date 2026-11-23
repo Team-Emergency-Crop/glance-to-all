@@ -11,6 +11,9 @@ export interface CandidateCore {
   candidateStart(heldTurnId: string | null): string | null;
   candidateEnd(segment: SpeechSegment): boolean;
   candidateCancel(): void;
+  /** STT 미리 시작. Core가 early_stt를 알리지 않았으면 보내지 않고 false. */
+  candidateDraft?(audio: Float32Array): boolean;
+  candidateResume?(): void;
 }
 
 export interface CandidateSpeech {
@@ -42,7 +45,7 @@ interface CandidateInputOptions {
  * - 보류할 해설이 없으면(재생 중인 턴 없음) 후보 경로를 거치지 않고 기존 질문 경로를 쓴다.
  */
 export class CandidateInput {
-  private active: { speechId: string; candidateId: string; ended: boolean } | null = null;
+  private active: { speechId: string; candidateId: string; ended: boolean; drafted?: boolean } | null = null;
   private timer: unknown = null;
   private artworkId: string | null = null;
   private core: CandidateCore;
@@ -56,6 +59,12 @@ export class CandidateInput {
     this.receiver = receiver;
     this.options = options;
   }
+
+  /**
+   * STT 미리 시작을 쓸지(관람 화면 토글). 끄면 Core가 early_stt를 알려도 draft를 보내지 않아 기존 방식과 같다.
+   * Core 설정을 바꾸거나 재배포하지 않고 켠/끈 경우를 비교하기 위한 것이다. 이미 보낸 draft는 그대로 처리한다.
+   */
+  earlySttEnabled = true;
 
   /** 판별 중인 후보가 있는지. */
   get pending(): boolean { return this.active !== null; }
@@ -96,6 +105,22 @@ export class CandidateInput {
     }
     active.ended = true;
     this.armTimer(active.candidateId);
+  }
+
+  /** 후보 발화 중 0.5초 침묵(VAD onSpeechDraft). 그때까지의 음성으로 Core가 STT를 먼저 시작하게 한다. */
+  draft(audio: Float32Array): void {
+    const active = this.active;
+    if (!active || active.ended || !this.earlySttEnabled || !this.core.candidateDraft?.(audio)) return;
+    active.drafted = true;
+    this.log(`STT 미리 시작 · ${Math.round(audio.length / 16)}ms · 후보=${active.candidateId}`);
+  }
+
+  /** 미리 시작한 뒤 다시 말함(VAD onSpeechResume). 종료 때 전체 음성으로 다시 판별받는다. */
+  resume(): void {
+    const active = this.active;
+    if (!active?.drafted || active.ended) return;
+    this.core.candidateResume?.();
+    this.log(`미리 시작 뒤 다시 말함 · 종료 때 전체 음성으로 판별 · 후보=${active.candidateId}`);
   }
 
   /** 15초 상한 초과·마이크 종료로 발화를 버릴 때(VAD onSpeechDiscarded). */
