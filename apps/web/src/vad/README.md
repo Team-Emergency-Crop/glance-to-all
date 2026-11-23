@@ -5,7 +5,7 @@
 `microphone.ts`는 마이크 시작·종료와 입력 크기 확인을 담당합니다.
 `getInput()`으로 같은 MediaStream·AudioContext를 VAD에 전달합니다.
 `vad.ts`는 감지 설정·발화 콜백과 VAD 세션의 수명·늦은 결과 폐기를 담당합니다.
-`pause-probe.ts`는 STT 미리 시작의 사전 측정입니다. 말끝 대기 중 0.5초 침묵 지점과 재발화로 버려질 STT를 세며, `onEarlySttProbe`를 연결한 오디오 실험실만 사용합니다. Core에는 보내지 않습니다.
+`pause-probe.ts`는 STT 미리 시작 지점을 계산합니다. 말끝 대기 중 0.5초 침묵 지점과 재발화로 버려질 STT를 세며, 오디오 실험실은 `onEarlySttProbe`로 측정만 하고 관람 화면은 `onSpeechDraft`·`onSpeechResume`으로 후보 발화의 `candidate_draft`를 보냅니다. `onSpeechDraft`를 연결하면 `vad.ts`가 vad-web 발화 버퍼와 같은 프레임을 모아, 미리 보낸 음성이 최종 구간의 앞부분과 같게 합니다.
 `vad-engine.ts`는 `@ricky0123/vad-web@0.0.31` 호출과 추론 직렬화·자원 정리를 담당합니다.
 해당 버전의 시작 전/시작 실패 시 destroy 문제를 보완하므로 버전을 바꾸면 이 파일도 확인합니다.
 개발용 `/audio-lab.html`에서 마이크와 VAD를 함께 시작합니다.

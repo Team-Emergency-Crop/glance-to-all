@@ -302,3 +302,123 @@ test("malformed candidate_result is rejected like other malformed Core events", 
   emit("candidate_result", { client_utterance_id: candidateId(env), result: "maybe" });
   assert.equal(errors.length, 1);
 }));
+
+const earlyStt = { capabilities: { candidate_input: true, early_stt: true } };
+const utterance = (samples) => new Float32Array(samples).map((_, index) => ((index % 200) - 100) / 200);
+
+test("early_stt: a draft sends the PCM so far, and an unresumed end closes with the draft length and no more PCM", () => scenario(env => {
+  const { candidates, core, ws, sentTypes, sentEvents, narrate, logs } = env;
+  assert.equal(core.earlySttReady, true);
+  narrate();
+  candidates.start();
+  const audio = utterance(4000);
+  candidates.draft(audio.subarray(0, 3000));
+  assert.deepEqual(sentTypes(), ["candidate_start", "<pcm>", "candidate_draft"]);
+  const draft = sentEvents()[1];
+  assert.equal(draft.client_utterance_id, candidateId(env));
+  assert.equal(draft.byte_length, 6000);
+  assert.ok(ws.sent[1] instanceof ArrayBuffer);
+  assert.equal(ws.sent[1].byteLength, 6000);
+  // 같은 후보의 두 번째 draft는 보내지 않는다.
+  candidates.draft(audio.subarray(0, 3500));
+  assert.equal(sentTypes().length, 3);
+  candidates.end(segment(audio));
+  assert.deepEqual(sentTypes(), ["candidate_start", "<pcm>", "candidate_draft", "candidate_end"]);
+  assert.equal(sentEvents()[2].byte_length, 6000);
+  assert.equal(candidates.pending, true);
+  assert.ok(logs.some(message => message.startsWith("STT 미리 시작 · 188ms")));
+}, earlyStt));
+
+test("early_stt: speaking again after a draft sends only the remaining PCM and closes with the full length", () => scenario(env => {
+  const { candidates, ws, sentTypes, sentEvents, narrate } = env;
+  narrate();
+  candidates.start();
+  const audio = utterance(4000);
+  candidates.draft(audio.subarray(0, 3000));
+  candidates.resume();
+  candidates.end(segment(audio));
+  assert.deepEqual(sentTypes(), ["candidate_start", "<pcm>", "candidate_draft", "<pcm>", "candidate_end"]);
+  assert.ok(ws.sent[3] instanceof ArrayBuffer);
+  assert.equal(ws.sent[1].byteLength + ws.sent[3].byteLength, 8000);
+  assert.equal(sentEvents()[2].byte_length, 8000);
+}, earlyStt));
+
+test("without early_stt a draft is never sent and the end sends the whole PCM as before", async () => {
+  for (const capabilities of [{ candidate_input: true }, { candidate_input: true, early_stt: "true" }, { candidate_input: false, early_stt: true }]) {
+    await scenario(({ candidates, core, sentTypes, narrate }) => {
+      assert.equal(core.earlySttReady, false);
+      narrate();
+      candidates.start();
+      candidates.draft(utterance(3000));
+      candidates.resume();
+      candidates.end(segment(utterance(4000)));
+      assert.deepEqual(sentTypes(), capabilities.candidate_input
+        ? ["candidate_start", "<pcm>", "candidate_end"]
+        : ["speech_start", "<pcm>", "speech_end"]);
+    }, { capabilities });
+  }
+});
+
+test("early_stt: no draft without a recording candidate or on the legacy question path", () => scenario(env => {
+  const { candidates, sentTypes } = env;
+  candidates.draft(utterance(3000)); // 후보 없음
+  candidates.start(); // 재생 중인 해설이 없어 기존 질문 경로
+  candidates.draft(utterance(3000));
+  candidates.end(segment(utterance(4000)));
+  assert.deepEqual(sentTypes(), ["speech_start", "<pcm>", "speech_end"]);
+}, earlyStt));
+
+test("early_stt: no draft after the candidate has ended", () => scenario(env => {
+  const { candidates, sentTypes, narrate } = env;
+  narrate();
+  candidates.start();
+  candidates.end(segment(utterance(4000)));
+  candidates.draft(utterance(3000));
+  candidates.resume();
+  assert.deepEqual(sentTypes(), ["candidate_start", "<pcm>", "candidate_end"]);
+}, earlyStt));
+
+test("early_stt: a draft that is not the prefix of the final audio cancels the candidate and resumes the narration", () => scenario(env => {
+  const { candidates, sentTypes, narrate, errors, state } = env;
+  narrate();
+  candidates.start();
+  candidates.draft(utterance(3000).map(value => -value));
+  candidates.end(segment(utterance(4000)));
+  assert.deepEqual(sentTypes(), ["candidate_start", "<pcm>", "candidate_draft", "candidate_cancel"]);
+  assert.equal(candidates.pending, false);
+  assert.equal(state.paused, false);
+  assert.ok(errors.some(message => message.includes("일치하지 않습니다")));
+}, earlyStt));
+
+test("candidate_result logs STT wait timings when Core sends them", () => scenario(env => {
+  const { candidates, emit, narrate, logs } = env;
+  narrate();
+  candidates.start();
+  candidates.draft(utterance(3000));
+  candidates.end(segment(utterance(3000)));
+  emit("candidate_result", {
+    client_utterance_id: candidateId(env), held_turn_id: "t1", result: "ignore",
+    timings: { stt_ms: 900.5, stt_wait_ms: 120.2, stt_drafts: 1, stt_drafts_wasted: 0, server_elapsed_ms: 130 },
+  });
+  assert.ok(logs.some(message => message.includes("ignore · stt_ms=900.5 stt_wait_ms=120.2 stt_drafts=1 stt_drafts_wasted=0 draft 전송")));
+}, earlyStt));
+
+test("early_stt: the visit toggle turned off sends no draft and the whole PCM, like Core without early_stt", () => scenario(env => {
+  const { candidates, core, sentTypes, narrate, emit } = env;
+  assert.equal(core.earlySttReady, true);
+  candidates.earlySttEnabled = false;
+  narrate();
+  candidates.start();
+  candidates.draft(utterance(3000));
+  candidates.resume();
+  candidates.end(segment(utterance(4000)));
+  assert.deepEqual(sentTypes(), ["candidate_start", "<pcm>", "candidate_end"]);
+  emit("candidate_result", { client_utterance_id: candidateId(env), held_turn_id: "t1", result: "ignore" });
+
+  // 다시 켜면 다음 후보부터 미리 보낸다.
+  candidates.earlySttEnabled = true;
+  narrate();
+  candidates.start();
+  candidates.draft(utterance(3000));
+  assert.deepEqual(sentTypes().slice(3), ["candidate_start", "<pcm>", "candidate_draft"]);
+}, earlyStt));

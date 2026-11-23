@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { VadSession } from "../src/vad/vad.ts";
 
@@ -432,3 +433,73 @@ for (const stopAt of ["최소 발화 조건 충족", "발화 수집 완료"]) {
     await env.session.dispose();
   });
 }
+
+test("early STT draft audio is the exact prefix of the segment the real vad-web frame processor submits", async () => {
+  const require = createRequire(import.meta.url);
+  const { FrameProcessor } = require("@ricky0123/vad-web/dist/frame-processor.js");
+  const { Message } = require("@ricky0123/vad-web/dist/messages.js");
+  let options;
+  const drafts = [];
+  let resumes = 0;
+  const env = harness(async settings => { options = settings; return engine(); }, {
+    onSpeechDraft: (audio) => drafts.push(audio),
+    onSpeechResume: () => { resumes++; },
+  });
+  await env.session.start(input());
+
+  // vad-web의 실제 프레임 처리기를 같은 설정으로 돌리고 이벤트를 VadSession에 넘긴다.
+  let probability = 0;
+  const processor = new FrameProcessor(async () => ({ isSpeech: probability, notSpeech: 1 - probability }), () => {}, {
+    positiveSpeechThreshold: options.positiveSpeechThreshold, negativeSpeechThreshold: options.negativeSpeechThreshold,
+    preSpeechPadMs: options.preSpeechPadMs, redemptionMs: options.redemptionMs, minSpeechMs: options.minSpeechMs,
+    submitUserSpeechOnPause: false,
+  }, 32);
+  processor.resume();
+  const handle = (event) => {
+    if (event.msg === Message.FrameProcessed) options.onFrameProcessed(event.probs, event.frame);
+    else if (event.msg === Message.SpeechStart) options.onSpeechStart();
+    else if (event.msg === Message.SpeechRealStart) options.onSpeechRealStart();
+    else if (event.msg === Message.SpeechEnd) options.onSpeechEnd(event.audio);
+    else if (event.msg === Message.VADMisfire) options.onVADMisfire();
+  };
+  let sample = 0;
+  const frames = async (value, count) => {
+    for (let index = 0; index < count; index++) {
+      probability = value;
+      // 프레임마다 다른 값을 넣어 순서·경계가 어긋나면 비교가 실패하게 한다.
+      const frame = new Float32Array(512).map(() => ((sample++ % 2000) - 1000) / 1000);
+      await processor.process(frame, handle);
+    }
+  };
+  const isPrefix = (draft, audio) => draft.length <= audio.length && draft.every((value, index) => value === audio[index]);
+
+  // 여유 구간(25프레임)이 가득 찬 뒤 말하고, 0.5초 쉬면 미리 보내고, 그대로 끝나면 같은 앞부분이 제출된다.
+  await frames(0.05, 40);
+  await frames(0.9, 20);
+  await frames(0.05, 16);
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].length, (25 + 20 + 16) * 512);
+  await frames(0.05, 27);
+  assert.equal(env.segments.length, 1);
+  assert.ok(isPrefix(drafts[0], env.segments[0].audio));
+  assert.equal(resumes, 0);
+
+  // 끝난 직후 다시 말해 여유 구간이 짧고, 미리 보낸 뒤 다시 말한 발화도 앞부분이 같다.
+  await frames(0.05, 3);
+  await frames(0.9, 15);
+  await frames(0.05, 16);
+  await frames(0.9, 5);
+  await frames(0.05, 43);
+  assert.equal(drafts.length, 2);
+  assert.equal(drafts[1].length, (3 + 15 + 16) * 512);
+  assert.equal(resumes, 1);
+  assert.equal(env.segments.length, 2);
+  assert.ok(isPrefix(drafts[1], env.segments[1].audio));
+  assert.ok(env.segments[1].audio.length > drafts[1].length);
+
+  // 확정 전(최소 발화 미달) 쉼과 오탐은 미리 보내지 않는다.
+  await frames(0.9, 5);
+  await frames(0.05, 43);
+  assert.equal(drafts.length, 2);
+  await env.session.dispose();
+});
