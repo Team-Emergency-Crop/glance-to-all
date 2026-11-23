@@ -125,6 +125,13 @@ const vad = new VadSession({
     log(core.candidateReady ? "최소 발화 조건 충족 · 해설 보류 후 후보 판별" : "최소 발화 조건 충족 · 출력 중단 후 Core 입력 시작");
     candidates.start();
   },
+  // Core가 early_stt를 알린 후보 발화에서만 실제로 보냅니다. 그 밖에는 CandidateInput·CoreAudioSocket이 무시합니다.
+  onSpeechDraft(audio) {
+    if (firstRecognized) candidates.draft(audio);
+  },
+  onSpeechResume() {
+    if (firstRecognized) candidates.resume();
+  },
   onSpeechEnd(segment) {
     if (!firstRecognized) return;
     candidates.end(segment);

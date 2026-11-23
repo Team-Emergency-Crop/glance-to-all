@@ -11,6 +11,6 @@ export const VAD_TUNING = {
   minSpeechMs: 400, // 높이면 짧은 오탐과 짧은 대답을 함께 버릴 수 있음
 };
 
-// STT 미리 시작 사전 측정(오디오 실험실 로그 전용, Core 전송 없음)
+// STT 미리 시작 지점(오디오 실험실은 측정 로그만, 관람 화면은 Core가 early_stt를 알린 후보 발화에서 candidate_draft 전송)
 export const EARLY_STT_PAUSE_MS = 500; // 이만큼 침묵하면 그때까지의 음성으로 STT를 미리 시작했다고 본다(프레임 올림 → 512ms)
 export const EARLY_STT_MAX_DRAFTS = 1; // 발화당 미리 보내는 최대 횟수. 다시 말해 버려지는 STT 호출의 상한
