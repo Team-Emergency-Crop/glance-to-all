@@ -60,6 +60,12 @@ export class CandidateInput {
     this.options = options;
   }
 
+  /**
+   * STT 미리 시작을 쓸지(관람 화면 토글). 끄면 Core가 early_stt를 알려도 draft를 보내지 않아 기존 방식과 같다.
+   * Core 설정을 바꾸거나 재배포하지 않고 켠/끈 경우를 비교하기 위한 것이다. 이미 보낸 draft는 그대로 처리한다.
+   */
+  earlySttEnabled = true;
+
   /** 판별 중인 후보가 있는지. */
   get pending(): boolean { return this.active !== null; }
 
@@ -104,7 +110,7 @@ export class CandidateInput {
   /** 후보 발화 중 0.5초 침묵(VAD onSpeechDraft). 그때까지의 음성으로 Core가 STT를 먼저 시작하게 한다. */
   draft(audio: Float32Array): void {
     const active = this.active;
-    if (!active || active.ended || !this.core.candidateDraft?.(audio)) return;
+    if (!active || active.ended || !this.earlySttEnabled || !this.core.candidateDraft?.(audio)) return;
     active.drafted = true;
     this.log(`STT 미리 시작 · ${Math.round(audio.length / 16)}ms · 후보=${active.candidateId}`);
   }

@@ -402,3 +402,23 @@ test("candidate_result logs STT wait timings when Core sends them", () => scenar
   });
   assert.ok(logs.some(message => message.includes("ignore · stt_ms=900.5 stt_wait_ms=120.2 stt_drafts=1 stt_drafts_wasted=0 draft 전송")));
 }, earlyStt));
+
+test("early_stt: the visit toggle turned off sends no draft and the whole PCM, like Core without early_stt", () => scenario(env => {
+  const { candidates, core, sentTypes, narrate, emit } = env;
+  assert.equal(core.earlySttReady, true);
+  candidates.earlySttEnabled = false;
+  narrate();
+  candidates.start();
+  candidates.draft(utterance(3000));
+  candidates.resume();
+  candidates.end(segment(utterance(4000)));
+  assert.deepEqual(sentTypes(), ["candidate_start", "<pcm>", "candidate_end"]);
+  emit("candidate_result", { client_utterance_id: candidateId(env), held_turn_id: "t1", result: "ignore" });
+
+  // 다시 켜면 다음 후보부터 미리 보낸다.
+  candidates.earlySttEnabled = true;
+  narrate();
+  candidates.start();
+  candidates.draft(utterance(3000));
+  assert.deepEqual(sentTypes().slice(3), ["candidate_start", "<pcm>", "candidate_draft"]);
+}, earlyStt));

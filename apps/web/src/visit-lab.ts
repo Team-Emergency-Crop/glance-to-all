@@ -94,6 +94,10 @@ const core = new CoreAudioSocket(receiver, {
     syncSession();
     visit.observeCoreState(state, message);
     log(`Core · ${coreLabels[state]} · ${message}`);
+    syncEarlyStt();
+    if (state === "ready") {
+      log(`STT 미리 시작 · Core ${core.earlySttReady ? "지원" : "미지원"} · 토글 ${candidates.earlySttEnabled ? "켬" : "끔"}`);
+    }
   },
   onTranscript() {},
   onCandidateResult: (result) => candidates.handleResult(result),
@@ -105,6 +109,30 @@ const core = new CoreAudioSocket(receiver, {
 const speech = new SpeechInput(core, receiver);
 // Core가 candidate_input을 알린 연결에서만 후보 경로를 쓰고, 아니면 기존 즉시 취소 경로를 그대로 씁니다.
 const candidates = new CandidateInput(core, speech, receiver, { onLog: log });
+
+// ---------------------------------------------------------------- STT 미리 시작 토글
+// Core가 early_stt를 알린 연결에서만 바꿀 수 있습니다. 끄면 draft를 보내지 않아 기존 방식과 같고,
+// Core 로그의 stt_drafts=0으로 구분되므로 재배포 없이 켠/끈 경우를 비교할 수 있습니다. 선택은 이 브라우저에 기억합니다.
+const EARLY_STT_STORAGE_KEY = "glance.visit.earlyStt";
+const earlySttToggle = element<HTMLInputElement>("early-stt-enabled");
+try { earlySttToggle.checked = window.localStorage.getItem(EARLY_STT_STORAGE_KEY) !== "off"; } catch { earlySttToggle.checked = true; }
+candidates.earlySttEnabled = earlySttToggle.checked;
+function syncEarlyStt() {
+  earlySttToggle.disabled = !core.earlySttReady;
+  setText("early-stt-message", !core.ready
+    ? "Core 연결 후 지원 여부를 표시합니다."
+    : !core.earlySttReady
+      ? "이 Core는 STT 미리 시작을 켜지 않았습니다. 기존 방식으로 보냅니다."
+      : earlySttToggle.checked
+        ? "켬 · 해설 중 질문에서 0.5초 쉬면 그때까지의 음성으로 전사를 먼저 시작합니다."
+        : "끔 · Core는 지원하지만 기존 방식으로 보냅니다(비교 측정용).");
+}
+earlySttToggle.addEventListener("change", () => {
+  candidates.earlySttEnabled = earlySttToggle.checked;
+  try { window.localStorage.setItem(EARLY_STT_STORAGE_KEY, earlySttToggle.checked ? "on" : "off"); } catch { /* 기억만 못 할 뿐 동작은 같다 */ }
+  log(`STT 미리 시작 · ${earlySttToggle.checked ? "켬" : "끔"}`);
+  syncEarlyStt();
+});
 
 // ---------------------------------------------------------------- 마이크·VAD (audio-lab.ts와 같은 구성)
 // 이 페이지에서 첫 RECOGNIZED 응답을 받기 전의 발화는 Core에 보내지 않습니다. 한번 받으면 이후에는 막지 않습니다.

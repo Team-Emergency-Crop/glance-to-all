@@ -86,7 +86,7 @@ PC 마이크로 작품 질문 23회를 측정했다.
 - 전사 처리는 기존과 같다. 빈 전사는 `ignore`, 내용이 있으면 보류 턴 취소 후 같은 전사로 새 턴이며, 결과 이벤트 순서는 draft와 무관하게 `candidate_end` 이후에만 시작한다.
 - 새 후보·`candidate_cancel`·작품 변경·보류 턴 교체·연결 종료에서 진행 중인 draft task를 취소하고 늦은 결과는 버린다(판별 중이면 `CANDIDATE_INVALIDATED`).
 - 기록: `candidate_result` 로그 1줄 끝에 `stt_wait_ms`(`candidate_end` → 전사 사용 가능), `stt_drafts`(미리 시작한 수, 대체된 것 포함), `stt_drafts_wasted`(쓰지 못하고 버린 수)가 붙고, 같은 값이 `candidate_result.timings`와 요청으로 이어진 턴의 `timings`(턴 기록)에도 남는다. draft가 `candidate_end` 전에 폐기된 경우는 `candidate_draft_wasted` 로그 1줄만 남는다. 꺼져 있어도 `stt_wait_ms`는 기록되고 `stt_drafts`는 0이므로 켠 경우와 비교할 수 있다. `stt_ms`는 실제로 쓴 STT 호출의 소요 시간이다.
-- Web(관람 화면): `early_stt === true`인 연결의 후보 발화에서 위 지점(512ms, 발화당 1회)에 그때까지의 PCM과 `candidate_draft`를 보낸다. 이 PCM은 VAD가 최종 제출하는 구간의 앞부분과 같도록 vad-web 발화 버퍼와 같은 프레임을 모은 것이다. draft 뒤 다시 말하지 않았으면 남은 무음을 보내지 않고 draft와 같은 `byte_length`로 `candidate_end`를 보내며, 다시 말했으면 나머지 PCM만 보내고 전체 길이로 닫는다. 최종 구간의 앞부분이 draft와 다르면 후보를 취소하고 해설을 재개한다. `candidate_result` 로그에 `stt_ms`·`stt_wait_ms`·`stt_drafts`·`stt_drafts_wasted`를 함께 남긴다.
+- Web(관람 화면): `early_stt === true`인 연결의 후보 발화에서 위 지점(512ms, 발화당 1회)에 그때까지의 PCM과 `candidate_draft`를 보낸다. 이 PCM은 VAD가 최종 제출하는 구간의 앞부분과 같도록 vad-web 발화 버퍼와 같은 프레임을 모은 것이다. draft 뒤 다시 말하지 않았으면 남은 무음을 보내지 않고 draft와 같은 `byte_length`로 `candidate_end`를 보내며, 다시 말했으면 나머지 PCM만 보내고 전체 길이로 닫는다. 최종 구간의 앞부분이 draft와 다르면 후보를 취소하고 해설을 재개한다. `candidate_result` 로그에 `stt_ms`·`stt_wait_ms`·`stt_drafts`·`stt_drafts_wasted`를 함께 남긴다. 관람 화면의 "STT 미리 시작" 토글을 끄면 Core가 지원해도 draft를 보내지 않는다(Core 로그 `stt_drafts=0`). 서버 설정·재배포 없이 켠/끈 경우를 비교하는 용도이며, 선택은 브라우저에 기억된다.
 - 아직 없는 것: `speech_draft`와 일반 질문 경로, 실제 STT 환경에서의 켠/끈 경우 측정.
 
 ## 출력과 식별자
