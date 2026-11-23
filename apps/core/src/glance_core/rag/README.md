@@ -176,7 +176,7 @@ OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자�
 | `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 검색 경로에서 재작성 / `conditional` 필요할 때만 |
 | `RAG_RETRIEVAL_MODE` | `hybrid` | `dense` / `bm25` / `hybrid` |
 | `RAG_SEARCH_SCOPE` | `room` | `room`: 현재 전시관·전시실 / `corpus`: 설정한 컬렉션 전체 |
-| `RAG_RERANK_ENABLED` | `false` | `true`일 때 후보를 재정렬한 뒤 최종 개수 제한 |
+| `RAG_RERANK_ENABLED` | `false` | 검색기 설정. `open_rag()`에서는 함수의 `rerank_enabled` 인자가 우선합니다. |
 | `RAG_DENSE_CANDIDATES`, `RAG_BM25_CANDIDATES` | 각 `20` | 검색기별 최대 후보 수 |
 | `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `5` | 재정렬 후보 수와 최종 근거 수 |
 | `RAG_RRF_K` | `2` | 0부터 시작하는 순위에 적용하는 RRF 상수 |
@@ -314,7 +314,10 @@ Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 `RagSetti
 기본값은 `conditional` 검색·`conditional` 재작성·전시실 Hybrid이며, `RAG_DECISION_API_KEY`가 필요합니다.
 환경변수로 검색·재작성 모두 고정 정책을 선택하면 Jev 키 없이 사용할 수 있습니다.
 조건부 검색에서 Jev가 검색을 생략하면 전시실 조회·임베딩·검색·재작성 없이 질문·문맥·이력으로 생성합니다.
-`always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다. Cohere 어댑터는 실험실의 재정렬 선택 시 주입합니다.
+`always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다.
+`open_rag(artwork_to_record_ids, rerank_enabled=True)`는 해당 인스턴스에서 검색 후보가 있을 때 Cohere로 재정렬합니다.
+인자의 기본값은 `False`이며, 활성화에는 `RAG_RERANKER_API_KEY`가 필요합니다.
+`RAG_RERANKER_MODEL`이 비어 있으면 실험실과 같은 `rerank-v5.0-fast`를 사용합니다.
 
 ```python
 from glance_core.rag import open_rag

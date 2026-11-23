@@ -65,6 +65,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"result": {"points": [{"payload": payload()}], "next_page_offset": None}})
         if path == "/v1/systemone":
             return httpx.Response(200, json=self.decision_body)
+        if path == "/v2/rerank":
+            return httpx.Response(200, json={"results": [{"index": 0}]})
         if path == "/v1/responses":
             body = json.loads(request.content)
             text = "재작성한 검색 질문" if body["instructions"] == REWRITE_INSTRUCTIONS else "테스트 답변입니다."
@@ -106,8 +108,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_runtime_reads_environment_when_settings_omitted(self):
         with patch.dict("os.environ", {"RAG_EMBEDDING_API_KEY": "embedding-key",
                 "RAG_LLM_API_KEY": "llm-key", "RAG_DECISION_API_KEY": "decision-key",
-                "RAG_EMBEDDING_DIMENSIONS": "2"}, clear=True):
+                "RAG_EMBEDDING_DIMENSIONS": "2", "RAG_RERANK_ENABLED": "true"}, clear=True):
             async with open_rag(self.mapping) as service:
+                self.assertFalse(service.settings.rerank_enabled)
                 self.assertEqual(service.settings.embedding_api_key, "embedding-key")
                 self.assertEqual(service.settings.retrieval_policy.value, "conditional")
                 self.assertEqual(service.settings.rewrite_mode.value, "conditional")
@@ -118,7 +121,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_runtime_serves_packaged_intro_without_turn_http_calls(self):
         # 기동 시 collection 검사는 유지하고, 적중한 턴에서만 외부 호출을 생략합니다.
         mapping = {"760_27001": ("760_27001",)}
-        async with open_rag(mapping, settings=self.settings) as service:
+        config = replace(self.settings, retrieval_mode="dense", reranker_api_key="dummy-rerank")
+        async with open_rag(mapping, settings=config, rerank_enabled=True) as service:
             self.assertEqual([request.method for request in self.requests], ["GET"])
             self.requests.clear()
             events = [event async for event in service.stream_answer(
@@ -131,13 +135,26 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.requests, [])
         self.assertTrue(self.client.is_closed)
 
-    async def test_public_runtime_rejects_unimplemented_reranking_and_closes_owned_client(self):
-        with self.assertRaisesRegex(RagConfigurationError, "재정렬"):
-            async with self.open(rerank_enabled=True, reranker_model="unused"):
-                self.fail("실제 재정렬 어댑터 없이 서비스를 반환하면 안 됩니다")
-        self.client_factory.assert_called_once()
-        self.assertTrue(self.client.is_closed)
+    async def test_public_reranking_requires_key_before_network(self):
+        with self.assertRaisesRegex(RagConfigurationError, "RAG_RERANKER_API_KEY"):
+            async with open_rag(self.mapping, settings=self.settings, rerank_enabled=True):
+                self.fail("Cohere 키가 필요합니다")
         self.assertEqual(self.requests, [])
+
+    async def test_public_reranking_uses_owned_client_only_for_nonempty_candidates(self):
+        config = replace(self.settings, retrieval_mode="dense", reranker_api_key="dummy-rerank")
+        async with open_rag(self.mapping, settings=config, rerank_enabled=True) as service:
+            self.assertFalse(config.rerank_enabled)
+            self.assertTrue(service.settings.rerank_enabled)
+            self.assertTrue(all(r.method == "GET" for r in self.requests))
+            self.assertIsInstance((await self.collect(service))[0], SourcesFound)
+            self.empty = True
+            await self.collect(service)
+        calls = [r for r in self.requests if r.url.host == "api.cohere.com"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].headers["Authorization"], "Bearer dummy-rerank")
+        self.assertEqual(json.loads(calls[0].content)["model"], "rerank-v5.0-fast")
+        self.assertTrue(self.client.is_closed)
 
     def set_decision(self, *, search, rewrite, retrieval_confidence=0.9, rewrite_confidence=0.9):
         for name, enabled, confidence in (("needs_retrieval", search, retrieval_confidence),

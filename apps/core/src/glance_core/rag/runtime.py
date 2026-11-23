@@ -9,12 +9,15 @@ Core는 open_rag()의 블록 안에서 서비스를 사용합니다. 실험실�
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import httpx
 
-from .adapters import JevDecisionModel, OpenAIQueryEmbedder, OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
+from . import cohere
+from .adapters import CohereReranker, JevDecisionModel, OpenAIQueryEmbedder, OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from .config import RagConfigurationError, RagSettings, RetrievalMode, RewriteMode
 from .interfaces import Reranker
 from .llm import PromptAnswerGenerator, PromptQueryRewriter
@@ -108,6 +111,7 @@ async def open_rag(
     artwork_to_record_ids: Mapping[str, Sequence[str]],
     *,
     settings: RagSettings | None = None,
+    rerank_enabled: bool = False,
 ) -> AsyncIterator[RagService]:
     """
     실험실과 같은 공통 workflow를 조립하고 블록 종료 시 소유한 HTTP 클라이언트를 닫습니다.
@@ -115,12 +119,18 @@ async def open_rag(
     - 설정을 생략하면 RAG_* 환경변수를 읽습니다.
     - Dense·BM25·Hybrid 검색 방식, always/conditional 검색 정책과 off/always/conditional 재작성을 조합합니다.
     - 조건부 정책이 하나라도 있으면 Jev 판단과 RAG_DECISION_API_KEY가 필요합니다.
-    - 지원 여부와 필수 키 검사는 build_rag_service()에 공통으로 맡깁니다.
+    - 재정렬 여부는 인스턴스 단위로 이 함수의 인자가 결정합니다. 켜면 Cohere 키가 필요합니다.
     - 시작 시 기존 collection만 조회하며, 모델 호출·색인 생성은 하지 않습니다. 초기화 실패와 취소도 그대로 전파합니다.
     - 반환 스트림과 진행 중인 Core 턴은 이 블록을 나가기 전에 정리해야 합니다.
     """
     if settings is None:
-        settings = RagSettings.from_env()
+        # 환경 설정을 읽는 중에도 전역 플래그가 이 인스턴스의 재정렬 검증을 켜지 않도록 합니다.
+        settings = RagSettings.from_env({**os.environ, "RAG_RERANK_ENABLED": "false"})
+    settings = replace(settings, rerank_enabled=rerank_enabled,
+                       reranker_model=(settings.reranker_model or cohere.DEFAULT_MODEL)
+                       if rerank_enabled else settings.reranker_model)
+    if rerank_enabled and not settings.reranker_api_key.strip():
+        raise RagConfigurationError("Cohere 재정렬에는 RAG_RERANKER_API_KEY가 필요합니다.")
 
     async with httpx.AsyncClient(
         timeout=settings.timeout_seconds, follow_redirects=False,
@@ -128,7 +138,8 @@ async def open_rag(
     ) as client:
         processor = KiwiTextProcessor() if settings.retrieval_mode != RetrievalMode.DENSE else None
         service = build_rag_service(settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
-                                    lexical_processor=processor)
+                                    lexical_processor=processor,
+                                    reranker=CohereReranker(settings, client) if rerank_enabled else None)
         
         async with asyncio.timeout(settings.timeout_seconds):
             if settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID):

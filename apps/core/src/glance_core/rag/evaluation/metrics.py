@@ -178,7 +178,7 @@ RUN_STATUSES = {"completed", "error", "timeout", "blocked", "precondition_unmet"
 
 
 def chunk_ranking(candidates: list[dict]) -> list[dict]:
-    """Keep first occurrence of each chunk; distinct chunks of one parent keep their ranks."""
+    """중복 청크는 처음 등장한 위치에만 남깁니다. 같은 문서의 서로 다른 청크는 각각 순위에 남깁니다."""
     seen, ranking = set(), []
     for candidate in candidates:
         if candidate["chunk_id"] not in seen:
@@ -188,7 +188,7 @@ def chunk_ranking(candidates: list[dict]) -> list[dict]:
 
 
 def manifest_search_scope(manifest: dict) -> str:
-    """Old records were room-scoped; contradictory explicit metadata is not silently accepted."""
+    """검색 범위가 없는 이전 기록은 전시실 범위로 처리하고, 명시한 범위끼리 충돌하면 오류를 냅니다."""
     settings = manifest.get("settings", {})
     if not isinstance(settings, dict):
         raise ValueError("Invalid recorded settings")
@@ -209,13 +209,13 @@ def _searchable_chunks(case: dict, references: dict, search_scope: str) -> set[s
         raise ValueError("Unknown search scope")
     if "room" in case and all(isinstance(ref.get("rooms"), list) for ref in references.values()):
         return {key for key, ref in references.items() if case["room"] in ref["rooms"]}
-    # Standalone legacy unit fixtures do not contain location metadata. Production
-    # chunk datasets always have rooms, as enforced by load_cases/load_corpus.
+    # 기존 단위 테스트 자료에는 전시실 정보가 없어 문항의 관련성 판정 목록을 사용합니다.
+    # 실제 청크 평가셋의 전시실 정보는 load_cases와 load_corpus에서 검증합니다.
     return set(case["qrels"])
 
 
 def judgment_coverage(case: dict, references: dict, search_scope: str) -> dict:
-    """Coverage of the selected search universe; this never invents relevance labels."""
+    """선택한 검색 범위에서 관련성 판정이 있는 청크와 판정이 누락된 청크의 수를 집계합니다."""
     searchable = _searchable_chunks(case, references, search_scope)
     judged = searchable.intersection(case["qrels"])
     return {"search_scope": search_scope, "search_scope_chunk_count": len(searchable),
@@ -225,7 +225,7 @@ def judgment_coverage(case: dict, references: dict, search_scope: str) -> dict:
 
 
 def _checked_chunks(case: dict, chunks: object, references: dict, *, search_scope: str) -> list[dict]:
-    """Validate corpus identity separately from judgments. Missing judgments are never grade zero."""
+    """청크가 고정된 말뭉치와 일치하는지 검증합니다. 관련성 판정이 누락된 청크에 0점을 부여하지 않습니다."""
     if not isinstance(chunks, list):
         raise ValueError("Missing evidence list")
     searchable = _searchable_chunks(case, references, search_scope)
@@ -289,8 +289,8 @@ def _score_chunk_case(case: dict, result: dict, references: dict, *, search_scop
                 evaluation_ranking=[chunk["chunk_id"] for chunk in candidates],
                 unjudged_returned_chunk_ids=[chunk["chunk_id"] for chunk in candidates if chunk["chunk_id"] not in qrels])
     if not base["judgment_complete"]:
-        # Even a fully judged returned list cannot establish the corpus Recall
-        # denominator / ideal DCG / complete set of valid alternatives.
+        # 반환된 청크에 모두 판정이 있어도 검색 범위의 판정이 불완전하면 재현율의 분모,
+        # 이상적인 DCG, 정답으로 인정할 수 있는 모든 근거 조합을 확정할 수 없습니다.
         return {**base, "exclusion": "incomplete_judgments",
                 "t6_na_reason": "incomplete_judgments" if kind == "T6" else None}
     ideal = _dcg(sorted(qrels.values(), reverse=True)[:10])
@@ -315,7 +315,7 @@ def _score_chunk_case(case: dict, result: dict, references: dict, *, search_scop
 
 
 def _chunk_aggregate(rows: list[dict], planned: list[dict], references: dict, search_scope: str) -> dict:
-    """Report denominators and execution failures separately from T6 metric inapplicability."""
+    """지표별 평가 대상 수와 실행 실패 수를 집계하고, T6에 지표가 적용되지 않는 경우를 구분합니다."""
     planned_ids = [case["id"] for case in planned]
     recorded = {row["case_id"] for row in rows}
     completed = [row for row in rows if row["status"] == "completed"]

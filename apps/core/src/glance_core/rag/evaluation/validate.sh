@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate data, prepare shared queries, and compare three methods (room by default).
+# 평가 자료를 검증하고 공통 검색어를 준비해 세 검색 방식을 비교합니다. 기본 검색 범위는 전시실입니다.
 set -euo pipefail
 
 evaluation_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -77,7 +77,7 @@ if [[ ! -x "${core_python}" ]]; then
   exit 1
 fi
 
-# Dataset source paths are relative to the repository root.
+# 평가셋 원본 파일의 경로는 저장소 루트를 기준으로 해석합니다.
 cd -- "${project_root}"
 printf '%s\n' '[1] 로컬 시나리오·KB 검증' >&2
 "${core_python}" -m glance_core.rag.evaluation validate "${data_args[@]}" --search-scope "$validation_scope"
@@ -90,7 +90,7 @@ if [[ -n "$query_source" && ! -f "$query_source" ]]; then
 fi
 if [[ -n "$output_dir" ]]; then
   mkdir -p -- "$(dirname -- "$output_dir")"
-  # Exclusive directory creation also protects previous runs from accidental reuse.
+  # 새 출력 디렉터리만 생성해 이전 실행 결과를 실수로 덮어쓰지 않도록 합니다.
   mkdir -- "$output_dir"
 else
   mkdir -p -- data/artifacts/knowledge-index
@@ -99,7 +99,7 @@ fi
 printf '결과 디렉터리: %s\n' "$output_dir" >&2
 
 run_evaluation() {
-  # uv reads dotenv as configuration, never as executable shell code.
+  # uv는 환경변수 파일을 설정값으로 읽으며 셸 코드로 실행하지 않습니다.
   uv run --offline --no-sync --project apps/core --env-file "$env_file" \
     env RAG_QDRANT_URL="$qdrant_url" RAG_RERANK_ENABLED=false \
     "$core_python" -m glance_core.rag.evaluation run \
