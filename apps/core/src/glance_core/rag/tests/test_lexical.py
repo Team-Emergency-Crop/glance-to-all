@@ -9,6 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from glance_core.rag.lexical import (
     BM25_FIELD, BM25_INDEX_SCHEMA, KiwiTextProcessor, bm25_index_matches,
@@ -118,6 +119,18 @@ class LexicalTest(unittest.TestCase):
                              ["one", "two", "three", "four"])
         self.assertEqual(created, [True])
         self.assertEqual(maximum[0], 1)
+
+    def test_eager_processor_creates_once_without_tokenizing_until_first_query(self):
+        tokenizer = Mock()
+        tokenizer.tokenize.side_effect = lambda text: [SimpleNamespace(form=text, tag="NNG")]
+        factory = Mock(return_value=tokenizer)
+        processor = KiwiTextProcessor(tokenizer_factory=factory, eager=True)
+        factory.assert_called_once_with()
+        tokenizer.tokenize.assert_not_called()
+        self.assertEqual(processor.query_text("유물"), "유물")
+        self.assertEqual(processor.query_text("작품"), "작품")
+        factory.assert_called_once_with()
+        self.assertEqual(tokenizer.tokenize.call_count, 2)
 
     def test_oversized_token_is_not_silently_dropped_by_qdrant(self):
         tokenizer = SimpleNamespace(tokenize=lambda text: [SimpleNamespace(form="x" * 513, tag="SL")])

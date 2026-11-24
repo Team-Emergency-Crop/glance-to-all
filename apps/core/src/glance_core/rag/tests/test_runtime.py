@@ -5,7 +5,7 @@ import json
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 import httpx
 
@@ -34,7 +34,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.bm25_ready = True
         self.decision_body = decision_response()
         self.lexical_processor = SimpleNamespace(query_text_async=AsyncMock(side_effect=lambda query: query))
-        self.processor_patch = patch("glance_core.rag.runtime.KiwiTextProcessor", return_value=self.lexical_processor)
+        self.processor_patch = patch("glance_core.rag.lexical.KiwiTextProcessor", return_value=self.lexical_processor)
         self.processor_factory = self.processor_patch.start()
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
         self.client_patch = patch("glance_core.rag.runtime.httpx.AsyncClient", return_value=self.client)
@@ -421,7 +421,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         async with self.open(retrieval_mode="bm25", rewrite_mode="always", embedding_api_key="") as service:
             self.assertIsInstance((await self.collect(service))[0], SourcesFound)
         self.assertFalse(any(r.url.path in ("/v1/embeddings", "/v1/systemone") for r in self.requests))
-        self.lexical_processor.query_text_async.assert_awaited_once_with("재작성한 검색 질문")
+        self.assertEqual(self.lexical_processor.query_text_async.await_args_list,
+                         [call("안녕하세요"), call("재작성한 검색 질문")])
 
     async def test_public_conditional_rewrite_requires_decision_key_and_closes_client(self):
         with self.assertRaisesRegex(RagConfigurationError, "RAG_DECISION_API_KEY"):
@@ -471,6 +472,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bm25_without_embedding_key_returns_core_events_and_reuses_processor(self):
         async with self.open(retrieval_mode="bm25", embedding_api_key="", embedding_dimensions=999) as service:
+            self.processor_factory.assert_called_once_with(eager=True)
+            self.lexical_processor.query_text_async.assert_awaited_once_with("안녕하세요")
             for _ in range(2):
                 events = await self.collect(service)
                 self.assertIsInstance(events[0], SourcesFound)
@@ -478,7 +481,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.client.is_closed)
         self.assertTrue(self.client.is_closed)
         self.processor_factory.assert_called_once()
-        self.assertEqual(self.lexical_processor.query_text_async.await_count, 2)
+        self.assertEqual(self.lexical_processor.query_text_async.await_args_list,
+                         [call("안녕하세요"), call("어떤 작품인가요?"), call("어떤 작품인가요?")])
         self.assertFalse(any(request.url.path == "/v1/embeddings" for request in self.requests))
         queries = [json.loads(request.content) for request in self.requests if request.url.path.endswith("/points/query")]
         self.assertTrue(all(query["using"] == "bm25_text" for query in queries))
@@ -501,7 +505,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             async with self.open(retrieval_mode="bm25", embedding_api_key=""):
                 self.fail("준비되지 않은 BM25 인덱스를 사용하면 안 됩니다")
         self.assertEqual([request.method for request in self.requests], ["GET"])
-        self.lexical_processor.query_text_async.assert_not_awaited()
+        self.lexical_processor.query_text_async.assert_awaited_once_with("안녕하세요")
         self.assertTrue(self.client.is_closed)
 
     async def test_dense_does_not_require_bm25_contract_or_initialize_kiwi(self):

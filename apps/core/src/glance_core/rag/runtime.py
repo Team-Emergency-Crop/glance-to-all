@@ -18,7 +18,7 @@ from .adapters import CohereReranker, JevDecisionModel, OpenAIQueryEmbedder, Ope
 from .config import RagConfigurationError, RagSettings, RetrievalMode, RewriteMode
 from .interfaces import Reranker
 from .llm import PromptAnswerGenerator, PromptQueryRewriter
-from .lexical import KiwiTextProcessor
+from .lexical import create_warmed_kiwi_processor
 from .retriever import ConfigurableRetriever, StaticArtworkResolver
 from .service import RagService, RetrievalWorkflow
 from .trace import TraceObserver
@@ -141,7 +141,9 @@ async def open_rag(
         timeout=settings.timeout_seconds, follow_redirects=False,
         limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
     ) as client:
-        processor = KiwiTextProcessor() if settings.retrieval_mode != RetrievalMode.DENSE else None
+        processor = None
+        if settings.retrieval_mode != RetrievalMode.DENSE:
+            processor = await create_warmed_kiwi_processor()
         service = build_rag_service(settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
                                     lexical_processor=processor)
         
