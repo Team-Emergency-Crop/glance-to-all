@@ -63,8 +63,10 @@ def _overrides() -> tuple[dict[str, dict], str]:
     data = json.loads(_OVERRIDES_PATH.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema_version") != "gta-lexical-overrides-v1":
         raise ValueError("한국어 검색 표현 규칙의 schema_version이 올바르지 않습니다")
+    
     if not isinstance(data.get("rules"), list):
         raise ValueError("한국어 검색 표현 rules는 배열이어야 합니다")
+    
     rules, ids = {}, set()
     for rule in data["rules"]:
         if not isinstance(rule, dict) or any(
@@ -72,10 +74,13 @@ def _overrides() -> tuple[dict[str, dict], str]:
             for key in ("id", "parent_doc_id", "source_text_sha256", "source_text", "search_text")
         ):
             raise ValueError("한국어 검색 표현 규칙에 필수 문자열이 없습니다")
+        
         if rule["parent_doc_id"] in rules or rule["id"] in ids:
             raise ValueError("한국어 검색 표현 규칙의 문서나 ID가 중복되었습니다")
+        
         if _hash(rule["source_text"]) != rule["source_text_sha256"]:
             raise ValueError("한국어 검색 표현 규칙의 원문 해시가 다릅니다")
+        
         rules[rule["parent_doc_id"]] = rule
         ids.add(rule["id"])
     # JSON 줄바꿈·들여쓰기 차이가 플랫폼별 계약 불일치로 이어지지 않게 합니다.
@@ -113,6 +118,7 @@ def is_hanja_only_body(text: str) -> bool:
     한자와 숫자·기호로 된 본문의 검토 후보를 찾습니다. 번역 여부를 결정하지 않습니다.
     """
     names = [unicodedata.name(char, "") for char in text]
+
     return any(name.startswith(("CJK UNIFIED IDEOGRAPH", "CJK COMPATIBILITY IDEOGRAPH")) for name in names) and not any(
         "HANGUL" in name for name in names
     )
@@ -147,19 +153,21 @@ def bm25_index_matches(schema: object) -> bool:
 
 
 class KiwiTextProcessor:
-    """
-    Kiwi lazy initialization
-    - Processor instance마다 Kiwi를 최초 토큰화 시점에 초기화하고,
-      이후 호출에서 재사용합니다.
-    """
+    """프로세서마다 Kiwi 하나를 재사용합니다. eager=True이면 문장을 분석하지 않고 객체만 미리 생성합니다."""
 
-    def __init__(self, *, tokenizer_factory: Callable | None = None) -> None:
-        self._tokenizer_factory = tokenizer_factory
-        self._tokenizer = None
+    def __init__(self, *, tokenizer_factory: Callable | None = None, eager: bool = False) -> None:
+        self._tokenizer_factory = self._create_kiwi if tokenizer_factory is None else tokenizer_factory
+        self._tokenizer = self._tokenizer_factory() if eager else None
         self._lock = threading.Lock()
         self._async_loop = None
         self._async_gate = None
         self._active_worker = None
+
+    @staticmethod
+    def _create_kiwi():
+        from kiwipiepy import Kiwi
+
+        return Kiwi(num_workers=1)
 
     @staticmethod
     def _normalize(text: str) -> str:
@@ -173,21 +181,20 @@ class KiwiTextProcessor:
             return ""
         with self._lock:
             if self._tokenizer is None:
-                if self._tokenizer_factory is None:
-                    from kiwipiepy import Kiwi
-                    self._tokenizer = Kiwi(num_workers=1)
-                else:
-                    self._tokenizer = self._tokenizer_factory()
+                self._tokenizer = self._tokenizer_factory()
             tokens = self._tokenizer.tokenize(text)
             forms = []
             for token in tokens:
                 if token.tag.split("-", 1)[0] not in _CONTENT_TAGS:
                     continue
+
                 form = self._normalize(token.form).lower()
                 if form:
                     if any(len(part) > BM25_INDEX_SCHEMA["max_token_len"] for part in form.split()):
                         raise ValueError("BM25 토큰이 Qdrant 인덱스의 최대 길이 512자를 초과합니다")
+                    
                     forms.append(form)
+
         return " ".join(forms)
 
     async def query_text_async(self, text: str) -> str:
@@ -213,6 +220,7 @@ class KiwiTextProcessor:
             self._async_gate = asyncio.Semaphore(1)
         elif self._async_loop is not loop:
             raise RuntimeError("Kiwi 비동기 processor는 하나의 event loop에서 공유하세요")
+        
         gate = self._async_gate
         await gate.acquire()
         try:
@@ -221,6 +229,7 @@ class KiwiTextProcessor:
         except BaseException:
             gate.release()
             raise
+
         self._active_worker = worker
 
         def finished(task):
@@ -239,21 +248,27 @@ class KiwiTextProcessor:
     def enrich_payload(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             raise TypeError("BM25 payload는 객체여야 합니다")
+        
         for field in ("parent_doc_id", "title", "text", "text_hash"):
             if not isinstance(payload.get(field), str) or not payload[field].strip():
                 raise ValueError(f"BM25 payload의 {field}가 비어 있습니다")
+            
         original = payload["text"]
         if _hash(original) != payload["text_hash"]:
             raise ValueError("BM25 payload의 원문 해시가 다릅니다")
+        
         rules, _ = _overrides()
         rule = rules.get(payload["parent_doc_id"])
         if rule is not None and (rule["source_text_sha256"] != payload["text_hash"] or rule["source_text"] != original):
             raise ValueError("승인된 한국어 검색 표현의 원문이 변경되었습니다")
+        
         search_body = rule["search_text"] if rule else original
         source = self._normalize(payload["title"] + "\n" + search_body)
         text = self.query_text(source)
+
         if not text:
             raise ValueError("BM25 문서에 검색 가능한 토큰이 없습니다")
+        
         result = deepcopy(payload)
         result[BM25_FIELD] = text
         result["bm25_source_text"] = source
@@ -268,3 +283,12 @@ class KiwiTextProcessor:
             "untranslated_hanja_only": rule is None and is_hanja_only_body(original),
         }
         return result
+
+
+async def create_warmed_kiwi_processor() -> KiwiTextProcessor:
+    """
+    Startup 시점에서 실제 질의에 사용할 프로세서로 첫 형태소 분석까지 마칩니다.
+    """
+    processor = await asyncio.to_thread(KiwiTextProcessor, eager=True)
+    await processor.query_text_async("안녕하세요")
+    return processor

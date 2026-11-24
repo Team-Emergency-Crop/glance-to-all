@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
@@ -18,7 +19,7 @@ from glance_core.orchestration.turn_context import DialogueHistory, build_turn_c
 from .. import cohere
 from ..adapters import QdrantBM25Store, QdrantDenseStore
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
-from ..lexical import KiwiTextProcessor
+from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
 from ..prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
 from ..retriever import StaticArtworkResolver
 from ..runtime import build_rag_service
@@ -116,7 +117,7 @@ class LabRuntime:
         self.store = store if store is not None else (
             QdrantDenseStore(settings, client) if settings is not None and client is not None else None
         )
-        # 생성자는 모델을 로드하지 않습니다. 첫 BM25 질의부터 같은 Kiwi 인스턴스를 재사용합니다.
+        # 모든 실험 세션이 기동 시 준비한 프로세서를 공유합니다.
         self.lexical_processor = lexical_processor if lexical_processor is not None else KiwiTextProcessor()
         self.bm25_store = bm25_store if bm25_store is not None else (
             QdrantBM25Store(settings, client, lexical_processor=self.lexical_processor)
@@ -134,9 +135,17 @@ class LabRuntime:
         client = None
         try:
             settings = RagSettings.from_answer_env()
+            processor = None
+            if settings.llm_api_key:
+                # 실험실은 기본 검색 방식과 관계없이 실행마다 BM25·Hybrid를 선택할 수 있습니다.
+                try:
+                    processor = await create_warmed_kiwi_processor()
+                except (ImportError, OSError, ValueError, RuntimeError) as error:
+                    # Dense는 계속 제공하고 BM25 요청 시 기존 토큰화 오류 처리 경로로 재시도합니다.
+                    logging.getLogger(__name__).warning("Kiwi 워밍업 실패 (%s)", type(error).__name__)
             client = httpx.AsyncClient(timeout=settings.timeout_seconds, follow_redirects=False,
                                        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8))
-            return cls(settings, client=client)
+            return cls(settings, client=client, lexical_processor=processor)
         except (RagConfigurationError, ValueError):
             if client is not None:
                 await client.aclose()

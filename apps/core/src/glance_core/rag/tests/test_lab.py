@@ -6,7 +6,7 @@ import time
 import unittest
 from dataclasses import replace
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -306,7 +306,19 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             "run_id": str(uuid4()), "kind": "intro", "retrieval_mode": "invalid"})
         self.assertEqual(response.status_code, 422)
 
-    async def test_service_factory_reuses_lazy_lexical_processor_across_runs(self):
+    async def test_startup_prepares_kiwi_for_selectable_modes_with_dense_default(self):
+        with patch.dict("os.environ", {"RAG_LLM_API_KEY": "test", "RAG_RETRIEVAL_MODE": "dense"}, clear=True), \
+                patch("glance_core.rag.lexical.KiwiTextProcessor") as factory:
+            factory.return_value.query_text_async = AsyncMock()
+            lab = await LabRuntime.from_env()
+            try:
+                factory.assert_called_once_with(eager=True)
+                self.assertIs(lab.bm25_store.lexical_processor, factory.return_value)
+                factory.return_value.query_text_async.assert_awaited_once_with("안녕하세요")
+            finally:
+                await lab.aclose()
+
+    async def test_service_factory_reuses_lexical_processor_across_runs(self):
         processor = object()
         client = httpx.AsyncClient()
         lab = LabRuntime(self.lab.settings, client=client, lexical_processor=processor)
