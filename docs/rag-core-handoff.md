@@ -59,7 +59,7 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 | `RAG_DENSE_CANDIDATES` | `20` | Dense 검색 후보 수입니다. |
 | `RAG_FINAL_K` | `5` | 생성기에 전달할 최종 근거 수입니다. |
 | `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | 조건부 작업의 생략을 허용할 최소 confidence입니다. 검색·재작성에 각각 적용하며 정답 확률은 아닙니다. |
-| `RAG_RERANK_ENABLED` | `false` | 현재 실제 조립 함수에서는 비활성으로 사용합니다. |
+| `RAG_RERANK_ENABLED` | `false` | 검색기 설정. Core의 `open_rag()`에서는 함수 인자 `rerank_enabled`로 결정합니다. |
 
 Core용 `open_rag()`는 실험실과 같은 공통 workflow를 사용하며, 환경변수로 검색·재작성 정책을 선택합니다.
 검색 방식은 Dense/BM25/Hybrid를 지원합니다. 아래는 기본 설정이며 BM25·Hybrid를 사용하려면
@@ -95,7 +95,7 @@ Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략�
 아닙니다. 세션·턴·자동 해설 시작과 이력 저장은 Core가 소유합니다.
 기동 시에는 키·컬렉션만 검사하고 판단·재작성 모델은 실제 턴에서 호출합니다.
 
-실험실은 검색 방식과 판단·재작성 프리셋을 독립적으로 선택하며 재정렬은 끔을 사용합니다.
+실험실은 검색 방식, 판단·재작성 프리셋, Cohere 재정렬을 실행별로 선택합니다.
 조건부 프리셋에는 `RAG_DECISION_API_KEY`가 필요하며, 두 판단에 Jev 한 번의 결과를 공유합니다.
 조건부 작업은 Jev가 불필요(`false`)하다고 판단하고 해당 confidence가 기준값 이상일 때만 생략합니다.
 필요(`true`) 판단 또는 낮은 confidence의 false는 실행하며, 두 confidence는 합치지 않고 각각 적용합니다.
@@ -106,7 +106,9 @@ Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략�
 `RAG_BM25_CANDIDATES`(20), `RAG_RRF_K`(2), `RAG_BM25_FIELD`(`bm25_text`),
 `RAG_BM25_K1`(1.2), `RAG_BM25_B`(0.75)로 검색·결합을 설정합니다.
 BM25 검색 자체에는 임베딩 API 키가 필요하지 않으며, 답변 생성에는 LLM 키가 필요합니다.
-실제 reranker 어댑터는 아직 없으며 관련 설정만 바꿔 활성화하지 않습니다.
+Core에서는 `open_rag(mapping, rerank_enabled=True)`로 Cohere 재정렬을 켭니다. 기본값은 `False`입니다.
+켤 때는 `RAG_RERANKER_API_KEY`가 필요하며 `RAG_RERANKER_MODEL`이 비어 있으면 `rerank-v5.0-fast`를 사용합니다.
+이 설정은 인스턴스 내 모든 턴에 적용되며, 사전 해설 적중이나 검색 생략·빈 후보에서는 Cohere 호출을 건너뜁니다.
 폐기된 `RAG_ROUTING_MODE`, `RAG_REWRITE_DECIDER`가 환경에 있으면 빈 값이어도 설정 오류가 납니다.
 
 ## 실제 RAG 인스턴스 생성·종료
@@ -234,7 +236,7 @@ RAG 실험실은 `kind=intro`에만 이미 `True`를 전달합니다. 이는 정
 이 함수는 네트워크 호출·collection 검사·클라이언트 종료를 하지 않습니다. 직접 사용하는 쪽이
 실행 전 collection 검사를 수행하고 클라이언트 수명을 관리해야 합니다.
 
-공통 조립 함수는 Dense/BM25/Hybrid·재정렬 끔 범위에서 기존 조건부 정책과 재작성을 지원합니다.
+공통 조립 함수는 Dense/BM25/Hybrid 검색 후 선택적으로 주입한 재정렬 어댑터를 적용합니다.
 검색·재작성 중 조건부 정책이 하나라도 있으면 Jev 키가 필요합니다.
 항상 검색·항상 재작성 조합은 Jev 없이 생성 모델을 사용합니다.
 실험실은 관찰자를 실행마다 새로 전달하고 세션·history·제한·취소를 `lab/`에서 관리합니다.

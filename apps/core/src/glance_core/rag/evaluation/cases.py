@@ -19,7 +19,7 @@ JUDGMENT_SCOPES = {"all_chunks_in_case_gallery_and_room": "room",
 
 
 def judgment_scope(data: dict) -> str:
-    """The annotation universe is independent of the runtime search filter."""
+    """평가셋에 선언된 관련성 판정 범위를 반환합니다. 실행 시 적용하는 검색 필터는 이 범위와 독립적입니다."""
     policy = data.get("judgment_policy", {})
     if not isinstance(policy, dict):
         raise ValueError("Invalid judgment policy")
@@ -44,17 +44,17 @@ def _room(value: object) -> bool:
 
 
 def minimum_required_chunks(groups: list[dict]) -> int:
-    """Return the smallest distinct chunk union satisfying all AND/OR groups."""
+    """모든 필수 사실을 뒷받침할 수 있는 최소 청크 수를 반환합니다. 여러 사실이 같은 청크를 쓰면 한 번만 셉니다."""
     frontier = {frozenset()}
     for group in groups:
         unions = {chosen.union(path) for chosen in frontier for path in group["alternatives"]}
-        # A strict superset cannot lead to a smaller solution in later groups.
+        # 다른 조합을 전부 포함하는 더 큰 조합은 이후 근거를 추가해도 더 작은 해가 될 수 없습니다.
         frontier = {chosen for chosen in unions if not any(other < chosen for other in unions)}
     return min(map(len, frontier))
 
 
 def load_cases(path: str | Path) -> dict:
-    """Load the submitted legacy dataset or the new chunk-retrieval contract."""
+    """평가셋의 스키마를 확인해 기존 형식 또는 청크 단위 검색 평가 형식으로 읽습니다."""
     data = read_json(path)
     if not isinstance(data, dict):
         raise ValueError("Evaluation dataset must be an object")
@@ -86,8 +86,8 @@ def _validate_chunk_dataset(data: dict) -> None:
                 type(policy.get(key)) is not type(value) or policy[key] != value
                 for key, value in required.items()):
             raise ValueError("Incompatible retrieval input policy")
-        # Existing files describe the original room-filtered experiment. Runtime
-        # scope is now a run option, and must not be inferred from this metadata.
+        # 기존 파일의 메타데이터는 전시실로 범위를 제한했던 실험을 설명합니다.
+        # 현재 실행의 검색 범위는 실행 옵션에서 정합니다.
         if policy.get("search_scope") not in ("gallery_and_room", "configurable"):
             raise ValueError("Incompatible dataset search-scope metadata")
     label_scope = judgment_scope(data)
@@ -242,7 +242,7 @@ def _validate_composition(composition: object, cases: list[dict]) -> None:
 
 
 def load_corpus(path: str | Path, dataset: dict) -> dict:
-    """Check the frozen local corpus; this function never accesses Qdrant or APIs."""
+    """Qdrant 조회나 API 호출 없이 로컬에 고정한 평가용 말뭉치를 검증합니다."""
     if dataset.get("schema_version") != CHUNK_SCHEMA:
         return _load_legacy_corpus(path, dataset)
     raw = Path(path).read_bytes()

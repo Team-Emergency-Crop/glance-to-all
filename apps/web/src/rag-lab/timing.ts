@@ -3,7 +3,7 @@ import type { LabEvent, LabRun } from "./client";
 import { isPrecomputedIntro, runRetrievalMode } from "./client.ts";
 
 export type StageName = "routing" | "rewriting" | "retrieval" | "embedding" | "dense_search"
-  | "bm25_tokenization" | "bm25_search" | "fusion" | "generation";
+  | "bm25_tokenization" | "bm25_search" | "fusion" | "reranking" | "generation";
 export type StageTiming = {
   status: "waiting" | "running" | "completed" | "cancelled" | "error" | "skipped" | "unavailable" | "not_run" | "unmeasured";
   durationMs?: number;
@@ -109,7 +109,10 @@ export class RunClock {
       if (retrieval?.data.status === "not_requested") return { status: "skipped" };
       if (retrieval?.data.status === "unavailable") return { status: "unavailable" };
     }
-    if (["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"].includes(stage)) {
+    if (["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion", "reranking"].includes(stage)) {
+      if (stage === "reranking" && (!run.rerank_enabled || run.events.some(
+        event => event.type === "retrieval" && event.data.status === "empty",
+      ))) return { status: "skipped" };
       const mode = runRetrievalMode(run);
       if ((mode === "bm25" && (stage === "embedding" || stage === "dense_search"))
         || (mode === "dense" && (stage === "bm25_tokenization" || stage === "bm25_search"))

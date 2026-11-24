@@ -287,7 +287,7 @@ async def run_case(dataset, case, backend, *, mode, turn_timeout=120, query_repl
             history.add_user(message["content"])
         else:
             history.add_assistant(message["content"])
-    # The backend receives no qrels, gold groups, expected facts or annotations.
+    # 백엔드 입력에서 관련성 판정, 정답 근거 조합, 정답에 필요한 사실과 주석을 제외합니다.
     backend_case = ({**public, "id": case["id"], "type": case["type"],
                      "scenario_id": case["scenario_id"]} if chunk_case else case)
     question = query_replay["retrieval_query"] if query_replay is not None else case["question"]

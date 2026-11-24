@@ -19,6 +19,7 @@
         <div class="field"><label for="retrieval-mode">검색 방식</label><select id="retrieval-mode"><option value="dense">Dense · 의미 검색</option><option value="bm25">BM25 · 단어 검색</option><option value="hybrid">Hybrid · Dense + BM25</option></select></div>
         <div class="field"><label for="search-scope">검색 범위</label><select id="search-scope"><option value="room">현재 전시관·전시실</option><option value="corpus">전체 KB</option></select></div>
         <div class="field"><label for="preset">질문 실행 방식</label><select id="preset"><option value="conditional">조건부 · Jev 판단 + 질의 재작성</option><option value="baseline">기준 · 항상 검색 + 재작성 끔</option></select></div>
+        <div class="field"><label for="reranking">검색 후보 재정렬</label><select id="reranking"><option value="off">끔</option><option value="on" disabled>Cohere 사용</option></select></div>
         <button id="new-session" class="quiet" type="button" disabled>새 대화</button>
         <p id="model-summary" class="note settings-summary">서버 설정을 확인하는 중입니다.</p>
       </section>
@@ -54,6 +55,7 @@
                 <div><dt>Kiwi 토큰화</dt><dd id="bm25_tokenization-time">대기</dd></div>
                 <div><dt>Qdrant BM25</dt><dd id="bm25_search-time">대기</dd></div>
                 <div><dt>RRF 결합</dt><dd id="fusion-time">대기</dd></div>
+                <div><dt>Cohere 재정렬</dt><dd id="reranking-time">대기</dd></div>
               </dl>
             </div>
             <div><span>Generation</span><strong id="generation-time">대기</strong></div>

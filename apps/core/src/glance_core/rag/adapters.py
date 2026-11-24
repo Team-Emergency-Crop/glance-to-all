@@ -15,6 +15,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from . import cohere
 from .config import RagConfigurationError, RagSettings, SearchScope
 from .lexical import BM25_CONTRACT_KEY, BM25_CORPUS_KEY, KiwiTextProcessor, bm25_index_matches, get_bm25_contract
 from .llm import request_data
@@ -102,6 +103,24 @@ async def _request_json(
             return _json_object(await _read_limited(response, service, MAX_JSON_BYTES), service)
     except httpx.HTTPError as error:
         raise RagAdapterError(f"{service}: 연결 오류 또는 timeout") from error
+
+
+class CohereReranker:
+    def __init__(self, settings: RagSettings, client: httpx.AsyncClient) -> None:
+        self.settings, self.client = settings, client
+
+    async def rerank(self, query: str, candidates: Sequence[Evidence]) -> list[Evidence]:
+        documents = [f"{item.title}\n{item.text}" for item in candidates]
+        result = await _request_json(
+            self.client, "Cohere rerank", cohere.URL, timeout=self.settings.timeout_seconds,
+            headers=_authorization(self.settings.reranker_api_key.strip(), "Cohere (RAG_RERANKER_API_KEY)"),
+            body=cohere.request_body(self.settings.reranker_model or cohere.DEFAULT_MODEL, query, documents),
+        )
+        try:
+            order = cohere.result_order(result, len(candidates))
+        except ValueError as error:
+            raise RagAdapterError(str(error)) from error
+        return [candidates[i] for i in order]
 
 
 class OpenAIQueryEmbedder:

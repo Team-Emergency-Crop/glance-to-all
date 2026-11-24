@@ -9,13 +9,13 @@ Core RAG 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공�
 플래그 기본값은 `False`이며 기존 Core 호출은 계속 실시간 RAG를 사용합니다.
 실험실은 자동 해설(`kind=intro`)에만 `True`를 전달하고 일반 질문은 실시간 RAG를 사용합니다.
 BM25는 Kiwi 토큰화와 Qdrant 1.20의 영속 full-text 색인으로 연결합니다. Hybrid는 기존 RRF로
-Dense·BM25 결과를 결합합니다. 실제 reranker 어댑터는 후속 작업입니다.
+Dense·BM25 결과를 결합합니다. 실험실에서는 실행별로 Cohere 재정렬을 선택할 수 있습니다.
 [RAG 실험실](lab/README.md)은 같은 서비스를 기존 Web·Core에서 호출하고 단계별 실제 입력·결과를 표시합니다.
 
 ## Core와의 계약
 
-아래는 RAG 구현체가 제공하는 호출 형태입니다. Core의 `orchestration/rag_port.py` 계약 선언과
-호출부는 기존 두 인자 형태를 유지합니다. 자동 해설 플래그의 계약 선언·전달은 Core 담당자의 후속 작업입니다.
+아래는 `open_rag()`가 반환하는 RAG 구현체의 호출 형태입니다. Core의 기존 음성 턴은
+자동 해설 여부만 전달하므로 기본값으로 재정렬을 생략합니다.
 
 ```python
 def stream_answer(
@@ -23,6 +23,7 @@ def stream_answer(
     question: str,
     *,
     is_auto_commentary: bool = False,
+    rerank_enabled: bool = False,
 ) -> AsyncIterator[RagEvent]: ...
 ```
 
@@ -176,7 +177,7 @@ OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자�
 | `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 검색 경로에서 재작성 / `conditional` 필요할 때만 |
 | `RAG_RETRIEVAL_MODE` | `hybrid` | `dense` / `bm25` / `hybrid` |
 | `RAG_SEARCH_SCOPE` | `room` | `room`: 현재 전시관·전시실 / `corpus`: 설정한 컬렉션 전체 |
-| `RAG_RERANK_ENABLED` | `false` | `true`일 때 후보를 재정렬한 뒤 최종 개수 제한 |
+| `RAG_RERANK_ENABLED` | `false` | 독립 검색기의 설정. 답변 턴의 재정렬 여부는 `stream_answer()`에 전달합니다. |
 | `RAG_DENSE_CANDIDATES`, `RAG_BM25_CANDIDATES` | 각 `20` | 검색기별 최대 후보 수 |
 | `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `5` | 재정렬 후보 수와 최종 근거 수 |
 | `RAG_RRF_K` | `2` | 0부터 시작하는 순위에 적용하는 RRF 상수 |
@@ -308,20 +309,24 @@ Jev 어댑터를 연결하며, 실제 호출에는 유효한 키와 외부 서�
 
 ## 인스턴스 생성·종료와 어댑터 연결
 
-Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 `RagSettings.from_env()`로 읽고,
+Core는 공개 `open_rag()`를 사용합니다. 설정을 생략하면 답변 서비스용 환경 설정을 읽고,
 실험실과 동일한 공통 조립·정책 검증을 사용합니다. 검색 `always`/`conditional`,
 재작성 `off`/`always`/`conditional`, Dense/BM25/Hybrid 검색 방식을 조합할 수 있습니다.
 기본값은 `conditional` 검색·`conditional` 재작성·전시실 Hybrid이며, `RAG_DECISION_API_KEY`가 필요합니다.
 환경변수로 검색·재작성 모두 고정 정책을 선택하면 Jev 키 없이 사용할 수 있습니다.
 조건부 검색에서 Jev가 검색을 생략하면 전시실 조회·임베딩·검색·재작성 없이 질문·문맥·이력으로 생성합니다.
-`always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다. 실제 reranker는 양쪽 모두 미지원입니다.
+`always` 검색·`always` 재작성 조합은 Jev 없이 재작성 모델을 호출합니다.
+`stream_answer(..., rerank_enabled=True)`는 해당 질문의 검색 후보를 Cohere로 재정렬합니다.
+기본값은 `False`입니다. 실제 재정렬 요청에 `RAG_RERANKER_API_KEY`가 필요합니다.
+사전 해설을 찾았거나, 검색을 생략했거나, 후보가 비어 있으면 Cohere 호출을 건너뜁니다.
+`RAG_RERANKER_MODEL`이 비어 있으면 실험실과 같은 `rerank-v5.0-fast`를 사용합니다.
 
 ```python
 from glance_core.rag import open_rag
 
 async with open_rag(artwork_to_record_ids) as rag:
-    # Core는 이 블록 안에서 여러 턴의 rag.stream_answer(context, question)을 소비합니다.
-    ...
+    async for event in rag.stream_answer(context, question, rerank_enabled=True):
+        ...  # 이 턴의 이벤트를 처리합니다.
 ```
 
 시작 시 선택 모드의 필수 키와 매핑을 검증하고 기존 collection의 Dense 또는 BM25 계약을

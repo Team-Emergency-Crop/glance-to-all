@@ -233,7 +233,7 @@ class ConfigurableRetriever:
                 rrf_k=self.settings.rrf_k, rank_base=0)
         return result
 
-    async def retrieve(self, query: str, scope: RetrievalScope) -> tuple[Evidence, ...]:
+    async def retrieve(self, query: str, scope: RetrievalScope, *, rerank_enabled: bool | None = None) -> tuple[Evidence, ...]:
         """
         Search → Reranking(Optional) → 최종 개수 제한 순서로 근거를 반환합니다.
         """
@@ -257,15 +257,18 @@ class ConfigurableRetriever:
         observe(self.observer, "retrieval_candidates", mode=mode.value,
                 candidates=evidence_data(candidates))
         
-        if self.settings.rerank_enabled and candidates:
-            assert self.reranker is not None
+        if rerank_enabled is None:
+            rerank_enabled = self.settings.rerank_enabled
+        if rerank_enabled and candidates:
+            if self.reranker is None:
+                raise RagConfigurationError("재정렬 활성화에는 reranker가 필요합니다")
 
             shortlist = tuple(candidates[:self.settings.rerank_candidates])
-            reranked = await asyncio.wait_for(
-                self.reranker.rerank(query, shortlist), timeout=self.settings.timeout_seconds,
-            )
-            
-            candidates = self._validate_reranking(shortlist, reranked, scope)
+            with observe_stage(self.observer, "reranking"):
+                reranked = await asyncio.wait_for(
+                    self.reranker.rerank(query, shortlist), timeout=self.settings.timeout_seconds,
+                )
+                candidates = self._validate_reranking(shortlist, reranked, scope)
             
         return tuple(candidates[:self.settings.final_k])
 

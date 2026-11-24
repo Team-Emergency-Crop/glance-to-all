@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whole-KB experiments share validation, replay and output handling with validate.sh.
+# 전체 KB 실험도 validate.sh의 검증, 검색어 재사용, 결과 출력 절차를 따릅니다.
 set -euo pipefail
 
 evaluation_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

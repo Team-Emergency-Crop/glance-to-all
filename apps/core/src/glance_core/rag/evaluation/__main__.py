@@ -27,7 +27,7 @@ DEFAULT_CHUNKS = Path("data/artifacts/knowledge-index/chunks.jsonl")
 
 
 def label_coverage(dataset, selected, search_scope):
-    """Describe missing judgments without silently assigning zero relevance."""
+    """관련성 판정이 누락된 범위를 집계합니다. 미판정 청크를 관련성 0으로 처리하지 않습니다."""
     rows = [judgment_coverage(case, dataset["references"], search_scope) for case in selected]
     complete = sum(row["judgment_complete"] for row in rows)
     return {"search_scope": search_scope, "cases": len(rows), "complete_cases": complete,

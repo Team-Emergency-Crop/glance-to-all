@@ -303,13 +303,34 @@ function timedRun(maxBytes = 5 * 1024 * 1024) {
   };
 }
 
+test("Cohere reranking reports measured duration only for a stage that ran", () => {
+  const t = timedRun();
+  assert.equal(t.clock.stage(t.current(), "reranking").status, "skipped");
+  t.current().rerank_enabled = true;
+  assert.equal(t.clock.stage(t.current(), "reranking").status, "waiting");
+  t.send("stage_started", 120, { stage: "reranking" });
+  assert.equal(t.clock.stage(t.current(), "reranking").status, "running");
+  t.send("stage_finished", 170, { stage: "reranking", status: "completed", duration_ms: 50 });
+  assert.equal(formatStageTiming(t.clock.stage(t.current(), "reranking"), "milliseconds"), "완료 · 50.0 ms");
+  const empty = timedRun();
+  empty.current().rerank_enabled = true;
+  empty.send("retrieval", 111, { status: "empty" });
+  assert.deepEqual(empty.clock.stage(empty.current(), "reranking"), { status: "skipped" });
+
+  const cancelled = timedRun();
+  cancelled.current().rerank_enabled = true;
+  cancelled.send("run_cancelled", 90, { timings: { reranking: { status: "cancelled", duration_ms: 17 } } });
+  const saved = JSON.parse(exportRuns(cancelled.log.runs));
+  assert.deepEqual(cancelled.clock.stage(saved, "reranking"), { status: "cancelled", durationMs: 17 });
+});
+
 test("precomputed intro preserves provenance and sources without inventing search or generation times", () => {
   const t = timedRun();
   t.current().kind = "intro";
   t.send("run_started", 0, { settings: { retrieval_mode: "hybrid" } });
   t.send("auto_commentary", 15, { status: "hit", origin: "precomputed", intro_version: "v1", kb_version: "a".repeat(64) });
   assert.equal(isPrecomputedIntro(t.current()), true);
-  for (const stage of ["routing", "rewriting", "retrieval", "generation", "embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion"]) {
+  for (const stage of ["routing", "rewriting", "retrieval", "generation", "embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion", "reranking"]) {
     assert.deepEqual(t.clock.stage(t.current(), stage), { status: "skipped" });
   }
   assert.deepEqual(t.clock.embeddingProcessing(t.current()), { status: "skipped" });

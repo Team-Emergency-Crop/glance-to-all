@@ -669,3 +669,33 @@ uv run --project apps/core --locked python -m unittest discover \
 양쪽 모두 라벨 부족 미측정 0개, 네 주 지표 표본 수 260개, T6 nDCG 표본 수 52개를 확인했다.
 이는 데이터·채점기 연결 검사이며 검색 품질 점수나 실제 API 실험 결과는 아니다.
 최초 65문항의 데이터·보고서·결과는 변경하지 않으며, 새 평가와 직접 증감 비교하지 않는다.
+
+## Cohere 재정렬 전후 비교 (312문항)
+
+[`rerank_suite.py`](rerank_suite.py)는 11월 19일 v1 전시실 기준 실행의 Dense, BM25, Hybrid 후보를 비교한다.
+세 방식은 같은 조건부 재작성 결과와 작품·대화 문맥을 사용한다. 각 방식의 기존 상위 20청크(20개 미만이면 전부)를
+`rerank-v5.0-fast`에 넘기고, 원래 순서와 반환 순서를 같은 청크 라벨로 채점한다.
+T1~T5에는 네 주 지표와 최종 5개 근거 충족률, T6에는 배경 nDCG@10과 배경 Hit@5를 집계한다.
+
+저장소 루트에서 Core의 Python 3.11 환경으로 실행한다. 실행 잠금에는 Python 표준 라이브러리 `fcntl`을 사용한다(Linux/macOS).
+입력은 `data/artifacts/knowledge-index/evaluation-20261119-002434-wQ9Aw0/room-{dense,bm25,hybrid}-summary.json` 세 파일과
+[`scenario_cases_v2_corpus.json`](data/scenario_cases_v2_corpus.json)이다.
+
+**입력·진행 상황 확인.** 아래 명령은 API 키 없이 입력, 재정렬 전 기준 점수, 기존 완료 파일을 검사하고 남은 건수를 출력한다. Cohere 호출과 결과 쓰기는 수행하지 않는다.
+
+```sh
+uv run --project apps/core --locked python -m glance_core.rag.evaluation.rerank_suite --check
+```
+
+**실제 평가 시작 또는 재개.** `apps/core/.env`에 `RAG_RERANKER_API_KEY`를 설정한 후, 평가를 시작할 때에만 다음 명령을 실행한다.
+
+```sh
+uv run --project apps/core --locked --env-file apps/core/.env python -m glance_core.rag.evaluation.rerank_suite --run
+```
+
+호출 시작 간격은 세 방식 전체에서 최소 7초다. 성공할 때마다 `data/artifacts/knowledge-index/rerank-v1-room-312/`에
+방식·문항별 순위와 점수를 저장한다. 처음부터 936회를 모두 호출하면 첫 요청부터 마지막 요청을 시작할 때까지 최소 1시간 49분 5초가 걸린다.
+이전 Node.js 실행에서 저장한 결과도 같은 입력 지문과 순위로 검증해 재사용한다. 완료 파일이 13개라면 남은 요청은 923건이다.
+Ctrl+C로 중단한 뒤 같은 `--run` 명령으로 재개할 수 있다. 응답을 저장하기 전에 중단한 문항은 재개 시 다시 요청한다.
+HTTP 오류는 상태 코드와 서버의 재시도 안내를 출력하고 중단한다. 전체 완료 시 같은 디렉터리의 `summary.json`에
+방식별·질문 유형별 지표의 표본 수와 전후 평균, 차이를 기록한다.
