@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import com.gta.glance.ui.HomeScreen
 import com.gta.glance.ui.PlaceholderScreen
 import com.gta.glance.ui.theme.GlanceToAllTheme
+import com.gta.glance.ui.SessionScreen
+import androidx.compose.ui.graphics.Color
 
 enum class Screen { Home, Session, Debug }
 
@@ -25,7 +27,7 @@ class MainActivity : ComponentActivity() {
     setContent {
       GlanceToAllTheme {
         var screen by rememberSaveable { mutableStateOf(Screen.Home) }
-        Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+        Scaffold(modifier = Modifier.fillMaxSize(), containerColor = Color.White) { innerPadding ->
           val padding = Modifier.padding(innerPadding)
           when (screen) {
             Screen.Home -> HomeScreen(
@@ -33,8 +35,7 @@ class MainActivity : ComponentActivity() {
               onOpenDebug = { screen = Screen.Debug },
               modifier = padding,
             )
-            Screen.Session -> PlaceholderScreen(
-              title = "전시 세션 (준비 중)",
+            Screen.Session -> SessionScreen(
               onBack = { screen = Screen.Home },
               modifier = padding,
             )
