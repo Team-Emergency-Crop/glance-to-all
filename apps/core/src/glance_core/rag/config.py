@@ -155,6 +155,11 @@ class RagSettings:
         return self.retrieval_policy == RetrievalPolicy.CONDITIONAL or self.rewrite_mode == RewriteMode.CONDITIONAL
 
     @classmethod
+    def from_answer_env(cls) -> RagSettings:
+        """답변 서비스는 턴마다 재정렬을 선택하므로 독립 검색용 환경 플래그를 제외합니다."""
+        return cls.from_env({**os.environ, "RAG_RERANK_ENABLED": "false"})
+
+    @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> RagSettings:
         """
         RAG_* 변수만 읽습니다. 폐기된 설정은 잘못된 정책으로 조용히 실행하지 않고 거절합니다.

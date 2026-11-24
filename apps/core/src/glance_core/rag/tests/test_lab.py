@@ -38,7 +38,7 @@ class Answerer:
         self.block = False
         self.error = False
 
-    async def stream_answer(self, context, question, *, is_auto_commentary=False):
+    async def stream_answer(self, context, question, *, is_auto_commentary=False, rerank_enabled=False):
         self.calls.append((context, question))
         self.auto_flags.append(is_auto_commentary)
         self.started.set()
@@ -453,7 +453,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             def __init__(self, observer):
                 self.observer = observer
 
-            async def stream_answer(self, context, question, *, is_auto_commentary=False):
+            async def stream_answer(self, context, question, *, is_auto_commentary=False, rerank_enabled=False):
                 with observe_stage(self.observer, "generation"):
                     yield TextDelta("부분 답변")
                     started.set()

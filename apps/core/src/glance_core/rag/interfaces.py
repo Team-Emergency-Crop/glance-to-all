@@ -111,7 +111,7 @@ class Retriever(Protocol):
     선택한 검색 방식·결합·재정렬을 숨기는 서비스용 인터페이스입니다.
     """
 
-    async def retrieve(self, query: str, scope: RetrievalScope) -> Sequence[Evidence]:
+    async def retrieve(self, query: str, scope: RetrievalScope, *, rerank_enabled: bool = False) -> Sequence[Evidence]:
         """
         최종 근거를 반환합니다. 빈 목록은 정상적인 근거 부족을 의미합니다.
         """

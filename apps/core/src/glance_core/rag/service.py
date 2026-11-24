@@ -123,7 +123,7 @@ class RetrievalWorkflow:
                        reason="low_confidence" if fallback else None,
                        retrieval_reason=retrieval_reason, rewrite_reason=rewrite_reason)
 
-    async def _retrieve(self, request: RagRequest, rewrite: bool) -> RetrievalResult:
+    async def _retrieve(self, request: RagRequest, rewrite: bool, *, rerank_enabled: bool) -> RetrievalResult:
         """
         검색 가능 여부와 결과를 생성 입력으로 정리합니다. 사용자용 문구는 만들지 않습니다.
         작품 미확정·매핑 누락은 명시적 상태로 전달하고, DB/API 실행 오류는 전파합니다.
@@ -170,7 +170,7 @@ class RetrievalWorkflow:
                             or resolved.search_scope != scope.search_scope):
                         raise RagAdapterError("전시실 조회가 현재 작품의 연결을 변경했거나 위치를 확정하지 못했습니다")
                     scope = resolved
-                evidence = tuple(await self.retriever.retrieve(query, scope))
+                evidence = tuple(await self.retriever.retrieve(query, scope, rerank_enabled=rerank_enabled))
             result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence, scope=scope)
             # 사용자 정의 Retriever에도 설정한 검색 범위의 검증을 동일하게 적용합니다.
             if any(not scope.accepts(item) for item in result.evidence):
@@ -179,13 +179,13 @@ class RetrievalWorkflow:
                 query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
         return result
 
-    async def retrieve(self, request: RagRequest) -> RetrievalResult:
+    async def retrieve(self, request: RagRequest, *, rerank_enabled: bool = False) -> RetrievalResult:
         """
         판단·재작성·검색만 수행합니다. 답변 생성기와 사전 해설은 사용하지 않습니다.
         """
         needs_retrieval, rewrite = await self._decisions(request)
         if needs_retrieval:
-            return await self._retrieve(request, rewrite)
+            return await self._retrieve(request, rewrite, rerank_enabled=rerank_enabled)
         observe(self.observer, "rewrite", status="skipped", original_query=request.question,
                 rewritten_query=None, query=None, reason="retrieval_not_requested")
         observe(self.observer, "retrieval", status="not_requested", reason=None,
@@ -295,7 +295,12 @@ class RagService(RetrievalWorkflow):
         return None
 
     async def stream_answer(
-        self, context: common_pb2.TurnContext, question: str, *, is_auto_commentary: bool = False,
+        self,
+        context: common_pb2.TurnContext,
+        question: str,
+        *,
+        is_auto_commentary: bool = False,
+        rerank_enabled: bool = False,
     ) -> AsyncIterator[RagEvent]:
         """
         기본 호출은 기존 RAG를 사용하고 명시적인 자동 해설 요청만 사전 문안을 조회합니다.
@@ -307,6 +312,8 @@ class RagService(RetrievalWorkflow):
         """
         if type(is_auto_commentary) is not bool:
             raise TypeError("is_auto_commentary는 boolean이어야 합니다")
+        if type(rerank_enabled) is not bool:
+            raise TypeError("rerank_enabled는 boolean이어야 합니다")
         
         request = RagRequest.from_core(context, question)
         if not request.question:
@@ -323,7 +330,7 @@ class RagService(RetrievalWorkflow):
                 yield TextDelta(intro.text)
                 return
 
-        retrieval = await self.retrieve(request)
+        retrieval = await self.retrieve(request, rerank_enabled=rerank_enabled)
 
         # 검색 생략·근거 없음·검색 불가에서는 새로운 출처를 주장하지 않습니다.
         if retrieval.status == RetrievalStatus.FOUND:

@@ -88,7 +88,7 @@ class FakeRetriever:
         self.evidence = tuple(evidence) if evidence is not None else (make_evidence(),)
         self.calls: list[tuple[str, RetrievalScope]] = []
 
-    async def retrieve(self, query: str, scope: RetrievalScope) -> Sequence[Evidence]:
+    async def retrieve(self, query: str, scope: RetrievalScope, *, rerank_enabled: bool = False) -> Sequence[Evidence]:
         """
         호출이 전달한 작품 범위를 보존합니다.
         """

@@ -432,7 +432,7 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         """실행 오류를 정상적인 무근거 결과로 숨기지 않는다."""
         class BrokenRetriever:
             """DB 장애 대역."""
-            async def retrieve(self, query, scope):
+            async def retrieve(self, query, scope, *, rerank_enabled=False):
                 """호출 오류를 발생시킨다."""
                 raise OSError("database unavailable")
 

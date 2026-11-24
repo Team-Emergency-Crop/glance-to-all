@@ -16,7 +16,7 @@ from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
 from .. import cohere
-from ..adapters import CohereReranker, QdrantBM25Store, QdrantDenseStore
+from ..adapters import QdrantBM25Store, QdrantDenseStore
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor
 from ..prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
@@ -133,7 +133,7 @@ class LabRuntime:
         """
         client = None
         try:
-            settings = RagSettings.from_env()
+            settings = RagSettings.from_answer_env()
             client = httpx.AsyncClient(timeout=settings.timeout_seconds, follow_redirects=False,
                                        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8))
             return cls(settings, client=client)
@@ -341,8 +341,7 @@ class LabRuntime:
         assert self.client is not None
         return build_rag_service(settings, client=self.client,
                                  artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer,
-                                 lexical_processor=self.lexical_processor,
-                                 reranker=CohereReranker(settings, self.client) if settings.rerank_enabled else None)
+                                 lexical_processor=self.lexical_processor)
 
     async def _produce(self, session: LabSession, run: LabRun, settings: RagSettings, kind: str, question: str) -> None:
         first_text_ms = None
@@ -371,7 +370,7 @@ class LabRuntime:
                 observer("collection", {"collection": settings.qdrant_collection, "info": collection})
                 service = self.service_factory(settings, observer)
                 async with aclosing(service.stream_answer(
-                    context, question, is_auto_commentary=(kind == "intro"),
+                    context, question, is_auto_commentary=(kind == "intro"), rerank_enabled=settings.rerank_enabled,
                 )) as stream:
                     async for event in stream:
                         if isinstance(event, TextDelta):

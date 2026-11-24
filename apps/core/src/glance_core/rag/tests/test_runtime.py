@@ -84,8 +84,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         return build_rag_service(replace(self.settings, **changes), client=self.client,
                                  artwork_to_record_ids=self.mapping, lexical_processor=self.lexical_processor)
 
-    async def collect(self, service, artwork_id="art-1"):
-        return [event async for event in service.stream_answer(make_context(artwork_id), "어떤 작품인가요?")]
+    async def collect(self, service, artwork_id="art-1", **turn_options):
+        return [event async for event in service.stream_answer(make_context(artwork_id), "어떤 작품인가요?", **turn_options)]
 
     async def test_public_runtime_returns_core_events_and_reuses_client(self):
         async with self.open() as service:
@@ -121,12 +121,12 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_runtime_serves_packaged_intro_without_turn_http_calls(self):
         # 기동 시 collection 검사는 유지하고, 적중한 턴에서만 외부 호출을 생략합니다.
         mapping = {"760_27001": ("760_27001",)}
-        config = replace(self.settings, retrieval_mode="dense", reranker_api_key="dummy-rerank")
-        async with open_rag(mapping, settings=config, rerank_enabled=True) as service:
+        config = replace(self.settings, retrieval_mode="dense")
+        async with open_rag(mapping, settings=config) as service:
             self.assertEqual([request.method for request in self.requests], ["GET"])
             self.requests.clear()
             events = [event async for event in service.stream_answer(
-                make_context("760_27001"), "이 작품에 대해 설명해 주세요.", is_auto_commentary=True,
+                make_context("760_27001"), "이 작품에 대해 설명해 주세요.", is_auto_commentary=True, rerank_enabled=True,
             )]
             self.assertIs(type(events[0]), SourcesFound)
             self.assertIn("exhibit:760_27001:description", events[0].sources[0])
@@ -135,23 +135,31 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.requests, [])
         self.assertTrue(self.client.is_closed)
 
-    async def test_public_reranking_requires_key_before_network(self):
-        with self.assertRaisesRegex(RagConfigurationError, "RAG_RERANKER_API_KEY"):
-            async with open_rag(self.mapping, settings=self.settings, rerank_enabled=True):
-                self.fail("Cohere 키가 필요합니다")
-        self.assertEqual(self.requests, [])
+    async def test_missing_cohere_key_only_affects_a_turn_that_reranks(self):
+        async with self.open(retrieval_mode="dense") as service:
+            with self.assertRaisesRegex(RagConfigurationError, "RAG_RERANKER_API_KEY"):
+                await self.collect(service, rerank_enabled=True)
+            self.assertIsInstance((await self.collect(service))[0], SourcesFound)
+        self.assertFalse(any(r.url.host == "api.cohere.com" for r in self.requests))
 
     async def test_public_reranking_uses_owned_client_only_for_nonempty_candidates(self):
         config = replace(self.settings, retrieval_mode="dense", reranker_api_key="dummy-rerank")
-        async with open_rag(self.mapping, settings=config, rerank_enabled=True) as service:
-            self.assertFalse(config.rerank_enabled)
-            self.assertTrue(service.settings.rerank_enabled)
+        async with open_rag(self.mapping, settings=config) as service:
             self.assertTrue(all(r.method == "GET" for r in self.requests))
-            self.assertIsInstance((await self.collect(service))[0], SourcesFound)
+            self.block_path = "/v2/rerank"
+            enabled = asyncio.create_task(self.collect(service, rerank_enabled=True))
+            try:
+                await asyncio.wait_for(self.waiting.wait(), 1)
+                self.assertIsInstance((await asyncio.wait_for(self.collect(service), 1))[0], SourcesFound)
+            finally:
+                enabled.cancel()
+                await asyncio.gather(enabled, return_exceptions=True)
+            self.block_path = None
+            self.assertIsInstance((await self.collect(service, rerank_enabled=True))[0], SourcesFound)
             self.empty = True
-            await self.collect(service)
+            await self.collect(service, rerank_enabled=True)
         calls = [r for r in self.requests if r.url.host == "api.cohere.com"]
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0].headers["Authorization"], "Bearer dummy-rerank")
         self.assertEqual(json.loads(calls[0].content)["model"], "rerank-v5.0-fast")
         self.assertTrue(self.client.is_closed)
@@ -451,7 +459,6 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             (replace(self.settings, llm_api_key="  "), self.mapping),
             (replace(self.settings, retrieval_policy="conditional"), self.mapping),
             (replace(self.settings, retrieval_mode="hybrid", embedding_api_key=""), self.mapping),
-            (replace(self.settings, rerank_enabled=True, reranker_model="unused"), self.mapping),
         ]
         for config, mapping in cases:
             with self.subTest(config=config, mapping=mapping), self.assertRaises(RagConfigurationError):
