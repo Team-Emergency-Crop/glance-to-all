@@ -565,12 +565,21 @@ class ConfigurationAndPromptTests(unittest.IsolatedAsyncioTestCase):
         """잘못된 선택과 지원되지 않은 모드를 기본값으로 숨기지 않는다."""
         for values in ({"RAG_RETRIEVAL_POLICY": "rules"}, {"RAG_REWRITE_MODE": "jev"}, {"RAG_RERANK_ENABLED": "yes"},
                        {"RAG_RRF_K": "0"}, {"RAG_TIMEOUT_SECONDS": "nan"},
-                       {"RAG_FINAL_K": "100"}, {"RAG_RERANK_ENABLED": "true"}):
+                       {"RAG_FINAL_K": "100"}, {"RAG_RERANK_ENABLED": "true", "RAG_RERANK_CANDIDATES": "2"}):
             with self.subTest(values=values), self.assertRaises(RagConfigurationError):
                 RagSettings.from_env(values)
         for settings in (RagSettings(retrieval_policy="conditional"), RagSettings(rewrite_mode="always"), RagSettings(rewrite_mode="conditional")):
             with self.assertRaises(RagConfigurationError):
                 RagService(settings, resolver=StaticArtworkResolver({}), retriever=FakeRetriever(), generator=FakeGenerator())
+
+    def test_reranker_model_default_and_override(self):
+        self.assertEqual(RagSettings().reranker_model, "rerank-v5.0-fast")
+        for env in ({}, {"RAG_RERANKER_MODEL": "  ", "RAG_RERANK_ENABLED": "true"}):
+            settings = RagSettings.from_env(env)
+            self.assertEqual(settings.reranker_model, "rerank-v5.0-fast")
+            self.assertEqual(settings.reranker_api_key, "")
+        custom = RagSettings.from_env({"RAG_RERANKER_MODEL": "custom-model"})
+        self.assertEqual(custom.reranker_model, "custom-model")
 
     def test_obsolete_environment_names_are_explicit_migration_errors(self):
         """빈 값과 새 설정 동시 사용도 거절해 이전 템플릿의 조용한 오동작을 막는다."""

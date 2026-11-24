@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Mapping
 
+from . import cohere
+
 
 class RetrievalPolicy(str, Enum):
     """
@@ -91,7 +93,7 @@ class RagSettings:
     llm_model: str = "gpt-6-luna"
     rewrite_model: str = "gpt-6-luna"
     decision_model: str = "jev-1.14.0"
-    reranker_model: str = "" # 미정
+    reranker_model: str = cohere.DEFAULT_MODEL
     embedding_api_key: str = field(default="", repr=False)
     llm_api_key: str = field(default="", repr=False)
     decision_api_key: str = field(default="", repr=False)
@@ -134,8 +136,10 @@ class RagSettings:
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 raise RagConfigurationError(f"{name}는 비어 있을 수 없습니다")
         
-        if self.rerank_enabled and not self.reranker_model.strip():
-            raise RagConfigurationError("reranking 활성화에는 RAG_RERANKER_MODEL이 필요합니다")
+        if not isinstance(self.reranker_model, str):
+            raise RagConfigurationError("reranker_model은 문자열이어야 합니다")
+        # 기존 .env 예시의 빈 모델명도 미지정으로 처리합니다.
+        object.__setattr__(self, "reranker_model", self.reranker_model.strip() or cohere.DEFAULT_MODEL)
         
         active_limits = []
         if self.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID):

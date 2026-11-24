@@ -15,7 +15,6 @@ import httpx
 from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
-from .. import cohere
 from ..adapters import QdrantBM25Store, QdrantDenseStore
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor
@@ -218,7 +217,7 @@ class LabRuntime:
                 "decision_model": s.decision_model, "collection": s.qdrant_collection,
                 "retrieval_policy": s.retrieval_policy.value, "rewrite_mode": s.rewrite_mode.value,
                 "retrieval_mode": s.retrieval_mode.value, "rerank_enabled": bool(settings and s.rerank_enabled),
-                "reranker_model": s.reranker_model or cohere.DEFAULT_MODEL, "rerank_candidates": s.rerank_candidates,
+                "reranker_model": s.reranker_model, "rerank_candidates": s.rerank_candidates,
                 "search_scope": s.search_scope.value,
                 "dense_candidates": s.dense_candidates, "bm25_candidates": s.bm25_candidates,
                 "final_k": self._final_k(s, s.retrieval_mode), "rrf_k": s.rrf_k,
@@ -330,7 +329,7 @@ class LabRuntime:
         settings = replace(s, retrieval_policy="conditional" if conditional else "always",
                            rewrite_mode="conditional" if conditional else "off", retrieval_mode=mode,
                            search_scope=s.search_scope if scope is None else scope,
-                           rerank_enabled=rerank_enabled, reranker_model=s.reranker_model or cohere.DEFAULT_MODEL,
+                           rerank_enabled=rerank_enabled,
                            final_k=final_k)
         run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size))
         session.active = run

@@ -114,7 +114,7 @@ class CohereReranker:
         result = await _request_json(
             self.client, "Cohere rerank", cohere.URL, timeout=self.settings.timeout_seconds,
             headers=_authorization(self.settings.reranker_api_key.strip(), "Cohere (RAG_RERANKER_API_KEY)"),
-            body=cohere.request_body(self.settings.reranker_model or cohere.DEFAULT_MODEL, query, documents),
+            body=cohere.request_body(self.settings.reranker_model, query, documents),
         )
         try:
             order = cohere.result_order(result, len(candidates))
