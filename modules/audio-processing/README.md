@@ -132,6 +132,28 @@ try {
 
 입력 오류는 기존 계약대로 미완성 발화만 취소하며 이미 제출한 질문·Core 연결·재생을 닫지 않는다. 큐 자체는 Core 이벤트를 전송하지 않는다. **15초 발화 상한은 감지를 계속하지만, 입력 큐 초과는 입력 시도를 끝낸다.** SDK 한 번의 콜백이 256ms보다 큰 음성을 묶어 주는지도 실기기에서 확인해야 한다. 이 경우 추론 속도와 별개로 초과할 수 있으므로 실제 청크 크기·간격과 `outstandingFrames`를 측정한 뒤 상한을 조정한다.
 
+## Core 음성 프레임·WAV 검증
+
+`CoreAudioFrame.decode(message, parseHeader)`는 Core가 보낸 **완성된 binary 메시지 한 개**에서 헤더와 WAV를 검사하고 출력용 PCM16LE를 추출한다. 형식은 `[4바이트 unsigned big-endian JSON 길이][UTF-8 JSON][완성 WAV]`이며, 기준은 `apps/core/src/glance_core/orchestration/voice_turn.py`의 `pack_audio_frame`과 Web의 `decodeCoreAudioFrame`이다.
+
+```kotlin
+// parseCoreAudioHeader는 앱의 JSON 라이브러리로 구현할 함수다.
+val audio = CoreAudioFrame.decode(message, ::parseCoreAudioHeader)
+val outputRate = audio.header.sampleRateHz
+val pcm = audio.pcm // 별도 복사된 mono PCM16LE. 추후 수신·재생 모듈에 전달한다.
+```
+
+JSON 파서 함수는 문자열을 `CoreAudioFrame.Header`로 바꿔 반환한다. wire의 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_hz`, `sample_count`, `duration_ms`를 각각 `sessionId`, `turnId`, `chunkSeq`, `mimeType`, `sampleRateHz`, `sampleCount`, `durationMs`에 대응시킨다. **JSON 구문·필드 누락·값의 원래 타입은 앱 파서에서 검사해야 한다.** 숫자 문자열을 허용하거나 소수를 정수로 잘라 넣거나 누락 필드에 기본값을 넣지 않는다. `chunkSeq/sampleCount`는 Long, `sampleRateHz`는 Int, `durationMs`는 Double이다. 선택 필드 `timings` 해석은 통합부에 남긴다.
+
+- 헤더는 1–4,096바이트, WAV는 최대 10MiB다. 선언 길이를 먼저 검사해 비정상 크기의 복사를 막으며 UTF-8 오류도 거절한다.
+- ID 길이 1–128, 비음수 안전 정수 `chunkSeq`, `audio/wav`, 8–96kHz, 양수 샘플 수와 유한한 재생 시간을 검사한다. `durationMs`와 `sampleCount × 1000 / sampleRateHz`의 허용 오차는 Web과 같은 0.01ms다. WAV 데이터 크기도 `sampleCount × 2`와 정확히 일치해야 한다.
+- 현재 Core TTS의 24kHz를 그대로 보존한다. 입력 VAD의 16kHz로 변환하지 않는다. 레이트·샘플 수·길이가 서로 맞으면 Web처럼 8–96kHz 범위를 허용한다.
+- RIFF/WAVE 전체 길이, 각 청크의 unsigned 길이와 홀수 길이 패딩을 검증한다. 알 수 없는 청크는 범위를 검사한 뒤 건너뛰므로 데이터 시작을 44바이트로 고정하지 않는다.
+- `fmt `는 PCM 형식 1·mono·16비트여야 한다. Web 검사에 더해 byte rate와 block align도 대조하고, `fmt `/`data` 중복은 모호한 해석을 막기 위해 거절한다. 정상 Core 출력 형식은 바뀌지 않는다.
+- 성공 결과는 `header`와 독립된 `pcm` 배열이다. 호출 중에는 원본 메시지를 변경하지 않는다. `Decoded`는 PCM 전체를 출력하는 자동 `toString`을 만들지 않는다. 길이·형식 오류는 `IllegalArgumentException`, 앱 파서 오류는 해당 예외로 호출부에 전달된다.
+
+현재 모듈은 턴 유효성·순서·중복·총 수신 용량·재생 완료를 판정하지 않는다. 다음 수신·재생 상태 모듈이 검증된 결과를 받아 처리하며, 소켓 조립·JSON 파서·AudioTrack 연결은 스켈레톤에서 구현한다. 디코딩 실패를 실제 재생 완료로 처리하지 않는다.
+
 ## 검증 범위
 
 기본 테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 연결 테스트는 가짜 VAD로 이벤트 순서, 상한 프레임의 확정·종료 억제와 reset, 이후 후보 복구, 추론/reset 오류 후 입력 차단을 확인한다. 기본 테스트는 모델 추론 없이 실행하며, 실제 추론 검증은 아래 별도 sileroTest 결과와 구분한다.
@@ -169,7 +191,7 @@ node scripts/export-web-vad-reference.mjs $web $wav build/web-vad-reference
 
 내보내기 도구는 실제 Web FrameProcessor로 확률 시퀀스의 경계를 계산하고, 실제 Web Silero/ORT로 녹음의 프레임별 확률과 경계를 계산한다. 출력 PCM·CSV는 무시되는 `build/` 아래에 둔다. Kotlin 검사는 모델 해시 일치, 확률 오차 0.0001 미만, 프레임별 경계 일치, reset 후 새 모델과 일치, close 후 호출 거절, 실제 모델→입력 세션→완료 PCM 흐름을 검사한다. 비교 보고서는 `build/reports/tests/sileroTest/index.html`이다. 경로나 파일이 없으면 실패하며 모델 검증을 조용히 건너뛰지 않는다.
 
-2026-11-25 JDK 17에서 기본 50개와 실제 추론 비교 4개가 통과했다. 기본 테스트에는 입력 큐 11개가 포함된다. SDK 배열 복사·홀수 청크 순서, 처리 중 프레임을 포함한 초과, 추론 도중 중지·늦은 이벤트 폐기, 캡처/추론/이벤트 오류, 대기 중 종료·작업 스레드 인터럽트, 재시작 시 이전 입력 차단을 검증했다. 합성 확률 396프레임의 경계와 로컬 녹음 1개(197프레임)의 경계가 Web과 일치했고, 음성 확률의 최대 절대 오차는 약 `3.58e-7`이었다. 이는 제한된 회귀 비교이며 다양한 실제 한국어 질문의 정확도를 평가한 결과는 아니다.
+2026-11-25 JDK 17에서 기본 65개와 실제 추론 비교 5개가 통과했다. 추가 편집한 세션·Silero 보완 테스트와 입력 큐 11개, Core 음성 프레임/WAV 검증 11개를 함께 실행한 결과다. 입력 큐는 SDK 배열 복사·홀수 청크 순서, 처리 중 프레임을 포함한 초과, 추론 도중 중지·늦은 이벤트 폐기, 캡처/추론/이벤트 오류, 대기 중 종료·작업 스레드 인터럽트, 재시작 시 이전 입력 차단을 검증했다. WAV 검증은 JDK의 독립된 WAV writer가 만든 24kHz PCM과 여러 레이트, UTF-8/길이 오류, 메타데이터 불일치, 잘림·패딩·추가/중복 청크, 최대 크기와 PCM 복사 소유권을 확인했다. 합성 확률 396프레임의 경계와 로컬 녹음 1개(197프레임)의 경계가 Web과 일치했고, 음성 확률의 최대 절대 오차는 약 `3.58e-7`이었다. 이는 제한된 회귀 비교이며 다양한 실제 한국어 질문의 정확도를 평가한 결과는 아니다.
 
 이 비교는 Web 모델/경계 판정과의 비교다. Web 전체 입력·Core·재생의 동등성, 발화 의도/화자 구분, TTS 에코 제거, Android 속도·발열은 검증하지 않는다. 현재처럼 앞 여유가 부족한 초기 구간에서 실제 저장 길이를 세는 Kotlin과 고정 앞 여유를 예약하는 Web의 상한 도달 차이도 남아 있다.
 
