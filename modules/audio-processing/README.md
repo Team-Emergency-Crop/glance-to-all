@@ -21,8 +21,8 @@ Windows의 현재 한글 사용자 경로에서 JDK 21은 `GradleWorkerMain` 로
 
 ```text
 스마트폰 또는 CXR-L에서 확인/변환한 16kHz mono PCM16LE
-  → Pcm16Framer.push(data, offset, length)
-  → AudioInputProcessor.process(frame)
+  → AudioInputSession.accept(attempt, data, offset, length)
+      → Pcm16Framer.push → AudioInputProcessor.process(frame)
       → Float32 변환 → FrameVad.process → 현재 프레임의 VadDecision
       → UtteranceBuffer.begin / append / confirm / finish
   → AudioInputEvent (후보 시작 / 확정 / 완료 PCM / 폐기)
@@ -63,13 +63,40 @@ for (frame in framer.push(data, offset, length)) {
 
 추론·초기화 오류는 예외를 그대로 전달하고 진행 음성을 버린다. 이후 같은 processor는 입력을 거절한다. 호출부는 열린 서버 입력을 정리하고 처리기를 폐기해야 한다. 상한 시 reset이 실패하면 `Discarded` 이벤트 대신 예외가 전달되므로 오류 경로에서도 정리가 필요하다. 자동 재시작·장치 해제·VAD 자원 해제는 구현하지 않았다. 잘못된 프레임 크기는 추론 전에 거절하여 기존 후보를 훼손하지 않는다.
 
-클래스는 thread-safe하지 않다. SDK 콜백, VAD 처리, 종료를 한 직렬 처리 흐름으로 연결해야 한다. 콜백 배열을 비동기 큐에 넘기려면 그 시점에 유효 구간을 복사한다. 큐에는 상한이 필요하다. 이전 캡처 시도의 늦은 콜백은 **모듈 호출 전에** 시도 ID로 버린다. 취소 뒤 도착한 바이트가 새 캡처로 섞이지 않도록 하는 책임은 어댑터에 있다. 추론 모델의 내부 상태도 입력 재시작 시 별도로 초기화한다.
+클래스는 thread-safe하지 않다. SDK 콜백, VAD 처리, 종료를 한 직렬 처리 흐름으로 연결해야 한다. 콜백 배열을 비동기 큐에 넘기려면 그 시점에 유효 구간을 복사한다. 큐에는 상한이 필요하다. `AudioInputSession`을 사용하면 시도 식별자 검사는 모듈 안에서 수행한다. 어댑터는 콜백을 등록할 때 발급받은 식별자를 캡처하고, 늦은 콜백에 현재 식별자를 다시 붙이지 않아야 한다.
+
+## 입력 시작·중지·재시작
+
+`AudioInputSession`은 입력 시도와 프레임/발화 버퍼를 소유한다. SDK나 Core 세션은 소유하지 않는다. 상태 변경과 반환값은 동기식이며 실제 SDK 준비·종료의 완료는 어댑터가 통지한다.
+
+```text
+IDLE / ERROR → start(sourceReady=true) → STARTING
+  → prepared(attempt, freshVad) → AWAITING_PCM
+  → 첫 완전한 프레임 처리 성공 → RUNNING
+STARTING / AWAITING_PCM / RUNNING → stop 또는 fail → STOPPING
+  → stopped(attempt) → IDLE (정상 중지) / ERROR (입력 오류)
+  → stopped(attempt, cleanupError) → BLOCKED (재시작 금지)
+```
+
+- `start`는 준비 조건이 충족되고 이전 입력 정리가 끝났을 때만 새로운 `Attempt`를 반환한다. 중복 시작·정리 중 시작은 null이다. `sourceReady`는 어댑터가 판단한다. CXR-L에서는 글라스 화면 준비를 포함하며 스마트폰 경로에 글라스 조건을 적용하지 않는다. 공용 Core 준비 여부 등 관람 조건은 앱 통합부가 추가로 확인한다.
+- 발급받은 시도로 캡처와 새 VAD를 준비한 뒤 `prepared`를 호출한다. 성공해도 PCM을 받았다는 뜻은 아니다. 완전한 1프레임 처리 후에만 `RUNNING`이 된다. 준비 중 PCM은 처리하지 않으므로 어댑터는 VAD 준비·`prepared` 성공 뒤 PCM을 전달하도록 순서를 맞춘다.
+- `accept(attempt, data, offset, length) { event -> ... }`는 프레임 조립과 처리, 이벤트 순서 전달을 수행한다. 콜백에서 중지하면 같은 청크의 나머지 이벤트·프레임도 중단한다. 오래된 시도의 PCM은 형식 검사·VAD 실행 전에 무시한다. 반환 이벤트를 비동기로 다시 전달한다면 그 큐에서도 시도 유효성을 검사해야 한다.
+- `stop`은 즉시 입력을 차단하고 미완성 프레임을 비우며, 앞 여유·진행 발화를 가진 처리기를 버린다. 부분 발화를 제출하지 않는다. 정리할 `Attempt`를 반환하며 중복 stop도 같은 시도를 반환한다.
+- `fail(attempt, error)`는 현재 시도의 SDK/준비 오류를 기록하고 stop한다. `accept` 안의 추론·초기화·잘못된 PCM 구간·이벤트 소비 오류도 STOPPING으로 바꾸고 예외를 전달한다. 호출부는 예외를 받아 실제 정리를 실행해야 한다. 오래된 시도의 오류는 무시한다.
+- 어댑터가 캡처 정지, 진행 중 준비 작업 완료/취소와 늦게 얻은 자원 해제, VAD 해제를 모두 확인한 뒤 `stopped`를 호출한다. 준비 중 취소된 시도의 `prepared`는 false이며, 이때 전달한 VAD/캡처 자원도 어댑터가 해제해야 한다. `stopped`를 먼저 호출해 새 시도와 이전 자원의 수명이 겹치게 하면 안 된다.
+- 정리가 실패하면 `BLOCKED`가 된다. 새 관리자를 만들어 이를 우회하지 말고 통합부에서 전체 세션 종료와 실제 자원 회수를 처리한다. 정리가 성공한 입력 오류는 명시적으로 `start`해 복구하며 새 framer·processor와 새 VAD를 사용한다. 자동 재시작은 하지 않는다.
+
+SDK 준비/첫 PCM의 시간 제한, 준비 조건 상실·장치 해제 감지, 실제 캡처 정지·모델 해제, 비동기 큐의 상한은 어댑터 연결 시 구현한다. 이 관리자가 마이크를 직접 켜고 끄는 것은 아니다.
+
+Web과 맞춘 범위는 입력 오류 후 정리→명시적 복구, 이전 시도 차단, 발화 상한 시 캡처 유지다. 통합부는 stop/fail 때 열어 둔 미완성 서버 입력만 `speech_misfire` 또는 `candidate_cancel`로 닫고, 이미 제출한 질문·Core 연결·응답 재생을 유지해야 한다. **이 서버 연결은 아직 구현하지 않았다.** Web의 최초 관람 시작 실패·Core 끊김 때 전체 관람을 종료하는 정책, 정리 실패 시 전체 종료 역시 통합부의 책임이다. 따라서 Web 전체와 동일한 동작을 완성한 단계는 아니다.
 
 ## 검증 범위
 
 테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 연결 테스트는 가짜 VAD로 이벤트 순서, 상한 프레임의 확정·종료 억제와 reset, 이후 후보 복구, 추론/reset 오류 후 입력 차단을 확인한다. 모델 추론 없이 경계를 직접 주입하므로 VAD 정확도나 기존 vad-web과의 완전한 동작 동등성 시험은 아니다.
 
 이번 단계에는 스마트폰 AudioRecord, CXR-L 1.0.4 연결·인증, CustomView, 네이티브 VAD 모델, 재생 큐, Core WebSocket, 후보 선행 STT, AEC가 없다. 입력 기반 처리를 먼저 검증한 다음 실제 스켈레톤에 붙인다.
+
+입력 수명 테스트는 준비 전 시작 거절, 첫 PCM 대기, 준비 중 취소, 정리 완료 전 재시작 금지, 이전 PCM/준비/오류/정리 콜백 차단, 재시작 후 앞 여유·미완성 프레임·진행 발화 혼입 방지, 이벤트 전달 도중 중지, 오류 후 복구와 정리 실패 차단을 확인한다. 가짜 준비/정리 통지로 수행하며 실제 SDK의 자원 해제 성공을 검증한 것은 아니다.
 
 ## 스켈레톤 통합
 
