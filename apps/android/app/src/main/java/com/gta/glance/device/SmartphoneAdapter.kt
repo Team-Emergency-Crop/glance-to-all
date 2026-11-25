@@ -1,17 +1,59 @@
 package com.gta.glance.device
 
 import android.util.Log
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 
 /** 폰 마이크/스피커를 쓰는 어댑터. 지금은 껍데기이고, 다음 단계에서 채운다. */
 class SmartphoneAdapter : DeviceAdapter {
 
   private val tag = "SmartphoneAdapter"
+  private val sampleRate = 16000
+  private val frameBytes = 1024 // 32ms 분량 (512샘플 * 2byte), VAD 프레임과 동일
+  private var recorder: AudioRecord? = null
+  private var recordThread: Thread? = null
+  @Volatile private var recording = false
 
+  @SuppressLint("MissingPermission") // 권한 요청은 화면(MainActivity)에서 처리
   override fun startMic(onFrame: (ByteArray) -> Unit) {
-    Log.d(tag, "startMic (TODO: AudioRecord 16kHz mono PCM16)")
+    if (recording) return
+    val minBuf = AudioRecord.getMinBufferSize(
+      sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+    )
+    val rec = AudioRecord(
+      MediaRecorder.AudioSource.MIC, sampleRate,
+      AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+      maxOf(minBuf, frameBytes * 4)
+    )
+    if (rec.state != AudioRecord.STATE_INITIALIZED) {
+      Log.e(tag, "AudioRecord 초기화 실패 (권한 확인)")
+      rec.release()
+      return
+    }
+    recorder = rec
+    recording = true
+    rec.startRecording()
+    recordThread = Thread {
+      val buf = ByteArray(frameBytes)
+      while (recording) {
+        val n = rec.read(buf, 0, buf.size)
+        if (n > 0) onFrame(buf.copyOf(n))
+      }
+    }.also { it.start() }
+    Log.d(tag, "startMic: 16kHz mono PCM16, ${frameBytes}B/frame")
   }
 
   override fun stopMic() {
+    recording = false
+    recordThread?.join(500)
+    recordThread = null
+    recorder?.let {
+      runCatching { it.stop() }
+      it.release()
+    }
+    recorder = null
     Log.d(tag, "stopMic")
   }
 
@@ -28,6 +70,7 @@ class SmartphoneAdapter : DeviceAdapter {
   }
 
   override fun release() {
+    stopMic()
     Log.d(tag, "release")
   }
 }
