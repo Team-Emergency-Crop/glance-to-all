@@ -12,4 +12,26 @@ java {
     targetCompatibility = JavaVersion.VERSION_1_8
 }
 
-dependencies { testImplementation(kotlin("test-junit")) }
+dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime:1.22.0")
+    testImplementation(kotlin("test-junit"))
+}
+
+dependencyLocking { lockAllConfigurations() }
+
+tasks.test { exclude("**/SileroIntegrationTest.class") }
+
+tasks.register<Test>("sileroTest") {
+    description = "Compare native Silero V5 inference with an exported Web reference."
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    include("**/SileroIntegrationTest.class")
+    val model = providers.gradleProperty("sileroModel")
+    val reference = providers.gradleProperty("vadReference")
+    inputs.files(model, reference).optional()
+    doFirst {
+        require(model.isPresent && reference.isPresent) { "Supply -PsileroModel=<onnx> -PvadReference=<reference directory>" }
+        systemProperty("sileroModel", model.get())
+        systemProperty("vadReference", reference.get())
+    }
+}

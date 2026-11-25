@@ -1,19 +1,19 @@
 # Android Audio 사전 구현
 
-스켈레톤 없이 검증할 수 있는 **16kHz mono PCM16LE 입력 처리**다. Android·CXR-L·VAD 런타임 의존성이 없는 Kotlin/JVM 모듈이며, 마이크 입력과 VAD 판단은 나중에 연결한다. 앱이나 Maven 배포 프로젝트는 만들지 않는다.
+스켈레톤 없이 검증할 수 있는 **16kHz mono PCM16LE 입력 처리**다. Android·CXR-L 의존성이 없는 Kotlin/JVM 모듈이며, PCM 처리·입력 수명·발화 경계 판정과 Silero V5의 로컬 추론을 제공한다. 실제 마이크는 나중에 연결한다. 앱이나 Maven 배포 프로젝트는 만들지 않는다.
 
 팀의 Kotlin + CXR-L 1.0.4 + Hi Rokid + CustomView, minSdk 31 방향을 전제로 한다. 이 모듈의 빌드 성공이 해당 SDK·기기의 지원이나 호환성 검증을 뜻하지 않는다. 초기 Audio 흐름에는 글라스 버튼·IMU가 필요하지 않다.
 
 ## 실행
 
-JDK 17을 준비한다. 첫 실행은 Gradle·Kotlin·JUnit을 내려받는다. Android Studio·Android SDK·실기기·API 키는 필요 없다.
+JDK 17을 준비한다. 첫 실행은 Gradle·Kotlin·JUnit·ONNX Runtime을 내려받는다. Android Studio·Android SDK·실기기·API 키는 필요 없다.
 
 ```powershell
 cd modules/audio-processing
 .\gradlew.bat test
 ```
 
-macOS/Linux에서는 `sh gradlew test`를 쓴다. 결과는 `build/reports/tests/test/index.html`에서 확인한다. 테스트는 합성 PCM과 가짜 VAD 경계만 쓰며 외부 음성 API를 호출하지 않는다.
+macOS/Linux에서는 `sh gradlew test`를 쓴다. 결과는 `build/reports/tests/test/index.html`에서 확인한다. 기본 `test`는 합성 PCM·확률과 가짜 VAD로 검증하며 모델 파일이 필요 없다. 실제 추론 비교는 아래 `sileroTest`로 별도 실행한다. 어느 쪽도 외부 음성 API를 호출하지 않는다.
 
 Windows의 현재 한글 사용자 경로에서 JDK 21은 `GradleWorkerMain` 로딩에 실패했고, JDK 17에서는 테스트 실행이 가능했다. 같은 오류가 나면 `JAVA_HOME`을 설치된 JDK 17 경로로 지정하고 다시 실행한다. 개인 JDK 경로는 빌드 파일에 저장하지 않는다.
 
@@ -48,14 +48,14 @@ Windows의 현재 한글 사용자 경로에서 JDK 21은 `GradleWorkerMain` 로
 
 ```kotlin
 val framer = Pcm16Framer()
-val processor = AudioInputProcessor(vad) // vad: 추후 구현할 FrameVad
+val processor = AudioInputProcessor(vad) // vad: SileroVad 또는 테스트용 FrameVad
 for (frame in framer.push(data, offset, length)) {
     val events = processor.process(frame)
     // 다음 프레임 전에 events를 순서대로 앱의 입력/전송 담당에 전달한다.
 }
 ```
 
-`FrameVad.process`는 현재 512샘플에 대한 `VadDecision(startsSpeech, confirmsSpeech, endsSpeech)`를 동기적으로 반환한다. 확률→최소 발화/말끝 판정은 실제 VAD 구현의 책임이다. 콜백을 나중에 보내거나 이전 프레임의 시작을 뒤늦게 보고하는 모델은 이 계약에 맞춘 별도 연결이 필요하다. 한 프레임에 시작·확정·종료가 함께 있어도 이 순서로 처리한다.
+`FrameVad.process`는 현재 512샘플에 대한 `VadDecision(startsSpeech, confirmsSpeech, endsSpeech)`를 동기적으로 반환한다. `SileroVad`는 모델 추론 후 `SpeechBoundaryDetector`에 확률을 전달해 이 결정을 만든다. 콜백을 나중에 보내거나 이전 프레임의 시작을 뒤늦게 보고하는 다른 모델은 이 계약에 맞춘 별도 연결이 필요하다. 한 프레임에 시작·확정·종료가 함께 있어도 이 순서로 처리한다.
 
 `CandidateStarted`는 로컬 후보 시작이다. `SpeechConfirmed`에서 일반 `speech_start` 또는 해설 보류용 `candidate_start` 경로를 선택한다. `UtteranceReady.pcm`만 정상 발화로 제출한다. 미확정 종료는 `Discarded(TOO_SHORT, false)`다. 대기 중 확정/종료는 무시하며, 같은 발화의 중복 확정은 한 번만 통지한다.
 
@@ -92,15 +92,44 @@ Web과 맞춘 범위는 입력 오류 후 정리→명시적 복구, 이전 시�
 
 ## 검증 범위
 
-테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 연결 테스트는 가짜 VAD로 이벤트 순서, 상한 프레임의 확정·종료 억제와 reset, 이후 후보 복구, 추론/reset 오류 후 입력 차단을 확인한다. 모델 추론 없이 경계를 직접 주입하므로 VAD 정확도나 기존 vad-web과의 완전한 동작 동등성 시험은 아니다.
+기본 테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 연결 테스트는 가짜 VAD로 이벤트 순서, 상한 프레임의 확정·종료 억제와 reset, 이후 후보 복구, 추론/reset 오류 후 입력 차단을 확인한다. 기본 테스트는 모델 추론 없이 실행하며, 실제 추론 검증은 아래 별도 sileroTest 결과와 구분한다.
 
-이번 단계에는 스마트폰 AudioRecord, CXR-L 1.0.4 연결·인증, CustomView, 네이티브 VAD 모델, 재생 큐, Core WebSocket, 후보 선행 STT, AEC가 없다. 입력 기반 처리를 먼저 검증한 다음 실제 스켈레톤에 붙인다.
+이번 단계에는 스마트폰 AudioRecord, CXR-L 1.0.4 연결·인증, CustomView, Android에서의 모델 로딩·실행 연결, 재생 큐, Core WebSocket, 후보 선행 STT, AEC가 없다. 입력 기반 처리를 먼저 검증한 다음 실제 스켈레톤에 붙인다.
 
 입력 수명 테스트는 준비 전 시작 거절, 첫 PCM 대기, 준비 중 취소, 정리 완료 전 재시작 금지, 이전 PCM/준비/오류/정리 콜백 차단, 재시작 후 앞 여유·미완성 프레임·진행 발화 혼입 방지, 이벤트 전달 도중 중지, 오류 후 복구와 정리 실패 차단을 확인한다. 가짜 준비/정리 통지로 수행하며 실제 SDK의 자원 해제 성공을 검증한 것은 아니다.
 
 ## 스켈레톤 통합
 
 `src/main/kotlin/glance/audio`를 스켈레톤의 Audio 패키지로 옮기거나, 같은 Gradle 프로젝트의 Kotlin/JVM 하위 모듈로 포함할 수 있다. 독립 실행용 settings/wrapper는 그때 중복 유지하지 않는다. Kotlin 플러그인 버전도 스켈레톤의 공용 버전에 맞춘다. 임의의 DeviceAdapter 인터페이스나 Android applicationId를 선점하지 않는다.
+
+## 발화 경계와 Silero V5 추론
+
+Silero는 모델, 추론은 모델에 음성을 넣어 확률을 계산하는 작업, 발화 경계 판정은 그 확률로 시작·확정·끝을 정하는 규칙이다. 계획상 추론 실행 위치는 **휴대폰 앱**이며 글라스 내부 DSP와 별개다. 현재는 PC JVM에서 실행한다.
+
+`SpeechBoundaryDetector`는 Web의 `@ricky0123/vad-web@0.0.31` FrameProcessor와 `settings.ts`의 기본값에 맞춘다. `probability >= 0.3`이면 시작/음성 프레임으로 세고, 12개 음성 프레임에서 한 번 확정한다. 400/32를 내림하므로 실제 384ms이며 연속 프레임만 세는 것은 아니다. 발화 중 `probability < 0.25`이면 말끝 카운터를 늘리고 43개에서 끝낸다(1400/32 내림, 1376ms). 0.25 이상 0.3 미만 구간은 카운터를 늘리지도 초기화하지도 않는다. 0.3 이상에서 말끝 카운터를 초기화한다. 짧은 오탐도 endsSpeech를 반환하며, PCM 제출 여부는 기존 processor가 확정 상태로 판단한다.
+
+`SileroVad(modelBytes)`는 512샘플 앞에 이전 프레임의 64샘플 문맥을 붙이고, `[2,1,128]` 순환 상태를 다음 추론에 전달한다. `speechProbability`는 마지막 추론 확률이다. 일반 발화 종료에서는 경계 카운터만 비우고 모델 기억은 유지한다. 상한/reset에서는 모델 기억·64샘플 문맥·경계 카운터를 모두 비운다. 재시작마다 새 VAD를 준비하고, 수음·추론 종료 후 소유자가 `close()`한다. 입력 텐서와 추론 결과는 매번 해제하며, 프로세스 공용 OrtEnvironment는 이 객체가 닫지 않는다. 추론 실패 후 같은 VAD 재사용은 차단한다.
+
+의존성은 Web과 버전을 맞춘 `com.microsoft.onnxruntime:onnxruntime:1.22.0`이며 Gradle lockfile에 고정한다. 이는 **데스크톱 CPU용** 의존성이다. Android 통합 시 스켈레톤에서 `onnxruntime-android` 의존성으로 교체하고 ABI·패키징·기기 실행을 확인해야 하며 데스크톱 native 라이브러리를 그대로 APK에 넣지 않는다. [ORT Java 문서](https://onnxruntime.ai/docs/get-started/with-java.html) · [ORT Android 설치](https://onnxruntime.ai/docs/install/#install-on-android)
+
+모델은 기존 Web 의존성의 `dist/silero_vad_v5.onnx`를 사용한다. 확인한 SHA-256은 `2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f`다. V6나 최신 upstream 파일로 임의 교체하지 않는다. 가중치와 원본 음성은 Git에 넣지 않는다.
+
+### 실제 Web과 비교 실행
+
+기존 Web checkout에 package-lock에 맞는 의존성이 설치돼 있어야 한다. 아래 경로는 자신의 로컬 경로로 바꾸고 이 모듈 디렉토리에서 실행한다. WAV는 16kHz mono PCM16, 3분 이내이며 실제 짧은 발화가 있어야 한다. 자동 리샘플링하지 않는다.
+
+```powershell
+$web = 'C:\path\to\glance-to-all\apps\web'
+$wav = 'C:\path\to\question.wav'
+node scripts/export-web-vad-reference.mjs $web $wav build/web-vad-reference
+.\gradlew.bat test sileroTest "-PsileroModel=$web/node_modules/@ricky0123/vad-web/dist/silero_vad_v5.onnx" '-PvadReference=build/web-vad-reference'
+```
+
+내보내기 도구는 실제 Web FrameProcessor로 확률 시퀀스의 경계를 계산하고, 실제 Web Silero/ORT로 녹음의 프레임별 확률과 경계를 계산한다. 출력 PCM·CSV는 무시되는 `build/` 아래에 둔다. Kotlin 검사는 모델 해시 일치, 확률 오차 0.0001 미만, 프레임별 경계 일치, reset 후 새 모델과 일치, close 후 호출 거절, 실제 모델→입력 세션→완료 PCM 흐름을 검사한다. 비교 보고서는 `build/reports/tests/sileroTest/index.html`이다. 경로나 파일이 없으면 실패하며 모델 검증을 조용히 건너뛰지 않는다.
+
+2026-11-25 JDK 17에서 기본 39개와 실제 추론 비교 4개가 통과했다. 합성 확률 396프레임의 경계와 로컬 녹음 1개(197프레임)의 경계가 Web과 일치했고, 음성 확률의 최대 절대 오차는 약 `3.58e-7`이었다. 이는 제한된 회귀 비교이며 다양한 실제 한국어 질문의 정확도를 평가한 결과는 아니다.
+
+이 비교는 Web 모델/경계 판정과의 비교다. Web 전체 입력·Core·재생의 동등성, 발화 의도/화자 구분, TTS 에코 제거, Android 속도·발열은 검증하지 않는다. 현재처럼 앞 여유가 부족한 초기 구간에서 실제 저장 길이를 세는 Kotlin과 고정 앞 여유를 예약하는 Web의 상한 도달 차이도 남아 있다.
 
 ## 팀 공유용
 
