@@ -162,9 +162,24 @@ JSON 파서 함수는 문자열을 `CoreAudioFrame.Header`로 바꿔 반환한�
 
 입력 수명 테스트는 준비 전 시작 거절, 첫 PCM 대기, 준비 중 취소, 정리 완료 전 재시작 금지, 이전 PCM/준비/오류/정리 콜백 차단, 재시작 후 앞 여유·미완성 프레임·진행 발화 혼입 방지, 이벤트 전달 도중 중지, 오류 후 복구와 정리 실패 차단을 확인한다. 가짜 준비/정리 통지로 수행하며 실제 SDK의 자원 해제 성공을 검증한 것은 아니다.
 
-## 스켈레톤 통합
+## Android 앱 연결
 
-`src/main/kotlin/glance/audio`를 스켈레톤의 Audio 패키지로 옮기거나, 같은 Gradle 프로젝트의 Kotlin/JVM 하위 모듈로 포함할 수 있다. 독립 실행용 settings/wrapper는 그때 중복 유지하지 않는다. Kotlin 플러그인 버전도 스켈레톤의 공용 버전에 맞춘다. 임의의 DeviceAdapter 인터페이스나 Android applicationId를 선점하지 않는다.
+앱의 `settings.gradle.kts`에 복합 빌드로 추가한다. 일반 `include`는 Kotlin 플러그인 버전·저장소 설정·lockfile이 앱과 충돌해 빌드되지 않는다.
+
+```kotlin
+includeBuild("../../modules/audio-processing") {
+  dependencySubstitution {
+    substitute(module("glance:audio-processing")).using(project(":"))
+  }
+}
+```
+
+앱의 `build.gradle.kts`:
+
+```kotlin
+implementation("glance:audio-processing")
+implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+```
 
 ## 발화 경계와 Silero V5 추론
 
