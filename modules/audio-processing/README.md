@@ -22,9 +22,10 @@ Windows의 현재 한글 사용자 경로에서 JDK 21은 `GradleWorkerMain` 로
 ```text
 스마트폰 또는 CXR-L에서 확인/변환한 16kHz mono PCM16LE
   → Pcm16Framer.push(data, offset, length)
-  → 512샘플(32ms) 프레임별로 Pcm16.toFloatSamples(frame)
-  → 추후 연결할 VAD 모델의 판단
-  → UtteranceBuffer.begin / append / confirm / finish
+  → AudioInputProcessor.process(frame)
+      → Float32 변환 → FrameVad.process → 현재 프레임의 VadDecision
+      → UtteranceBuffer.begin / append / confirm / finish
+  → AudioInputEvent (후보 시작 / 확정 / 완료 PCM / 폐기)
   → 완료된 raw PCM을 앱 공용 Core 연결로 전달
 ```
 
@@ -43,28 +44,30 @@ Windows의 현재 한글 사용자 경로에서 JDK 21은 `GradleWorkerMain` 로
 
 ## 나중에 스켈레톤에 붙이는 예
 
-다음 코드는 호출 순서 예시이며 **실제 DeviceAdapter·VAD·서버 API 정의가 아니다**. 입력 경로의 샘플레이트·채널·인코딩을 확인하고 필요한 변환을 한 뒤 이 모듈을 호출한다. VAD가 이전 프레임의 시작을 뒤늦게 알려주는 라이브러리라면 해당 라이브러리의 프레임/버퍼 계약에 맞춘 별도 연결이 필요하다.
+`AudioInputProcessor`는 프레임 처리 순서를 구현한다. `FrameVad`는 실제 모델을 연결할 작은 접점으로, **공용 DeviceAdapter나 서버 API 정의가 아니다**. 입력 경로의 샘플레이트·채널·인코딩을 확인하고 필요한 변환을 한 뒤 호출한다.
 
 ```kotlin
-// PCM 프레임 한 개마다, 같은 직렬 처리 흐름에서:
-// 1. VAD 모델에 Pcm16.toFloatSamples(frame)을 전달한다.
-// 2. 이 프레임에서 후보가 시작되면 buffer.begin()을 먼저 호출한다.
-val overflow = buffer.append(frame)
-// overflow가 있으면: 열어 둔 서버 입력을 닫고 VAD를 초기화한 뒤,
-// 현재 프레임의 나머지 시작/확정/종료 이벤트를 무시하고 다음 프레임으로 넘어간다.
-// 3. overflow가 없고 최소 발화 조건을 충족했으면 buffer.confirm().
-//    true일 때 일반 speech_start 또는 해설 보류용 candidate_start를 선택한다.
-// 4. VAD 종료 시 buffer.finish()의 non-null PCM만 제출한다.
-// 5. 짧은 오탐은 buffer.cancel().
+val framer = Pcm16Framer()
+val processor = AudioInputProcessor(vad) // vad: 추후 구현할 FrameVad
+for (frame in framer.push(data, offset, length)) {
+    val events = processor.process(frame)
+    // 다음 프레임 전에 events를 순서대로 앱의 입력/전송 담당에 전달한다.
+}
 ```
 
-상한 초과 시 실제로 열어 둔 입력 경로에 맞춰 닫는다. 일반 경로는 `speech_misfire`, 후보 경로는 `candidate_cancel`을 사용한다. `wasConfirmed`는 로컬 VAD 확정 상태일 뿐, 서버가 입력을 수락했다는 증거는 아니다. 발화 ID·서버 전송 성공 여부는 호출부가 소유한다. 상한 이벤트를 받은 호출부는 VAD 내부 상태를 초기화하고 해당 프레임의 나머지 VAD 콜백을 억제해야 한다. `IDLE`로 돌아온 버퍼만으로는 같은 프레임의 새 begin이나 과거 종료 이벤트를 구별할 수 없다. 캡처 자체는 유지하며 다음 PCM 프레임은 정상 처리한다.
+`FrameVad.process`는 현재 512샘플에 대한 `VadDecision(startsSpeech, confirmsSpeech, endsSpeech)`를 동기적으로 반환한다. 확률→최소 발화/말끝 판정은 실제 VAD 구현의 책임이다. 콜백을 나중에 보내거나 이전 프레임의 시작을 뒤늦게 보고하는 모델은 이 계약에 맞춘 별도 연결이 필요하다. 한 프레임에 시작·확정·종료가 함께 있어도 이 순서로 처리한다.
+
+`CandidateStarted`는 로컬 후보 시작이다. `SpeechConfirmed`에서 일반 `speech_start` 또는 해설 보류용 `candidate_start` 경로를 선택한다. `UtteranceReady.pcm`만 정상 발화로 제출한다. 미확정 종료는 `Discarded(TOO_SHORT, false)`다. 대기 중 확정/종료는 무시하며, 같은 발화의 중복 확정은 한 번만 통지한다.
+
+상한 프레임에서는 `Discarded(LIMIT, wasConfirmed)`만 반환한다. 확정·종료 판단을 무시하고, 추론 반환 후 `FrameVad.reset()`을 호출해 다음 프레임 전에 모델 메모리와 발화 경계 상태를 초기화한다. 캡처는 유지한다. 실제로 열어 둔 서버 입력은 호출부가 일반 경로의 `speech_misfire` 또는 후보 경로의 `candidate_cancel`로 닫는다. `wasConfirmed`는 로컬 확정 상태이며 서버 수락을 의미하지 않는다. 발화 ID·서버 전송 성공 여부는 호출부가 소유한다.
+
+추론·초기화 오류는 예외를 그대로 전달하고 진행 음성을 버린다. 이후 같은 processor는 입력을 거절한다. 호출부는 열린 서버 입력을 정리하고 처리기를 폐기해야 한다. 상한 시 reset이 실패하면 `Discarded` 이벤트 대신 예외가 전달되므로 오류 경로에서도 정리가 필요하다. 자동 재시작·장치 해제·VAD 자원 해제는 구현하지 않았다. 잘못된 프레임 크기는 추론 전에 거절하여 기존 후보를 훼손하지 않는다.
 
 클래스는 thread-safe하지 않다. SDK 콜백, VAD 처리, 종료를 한 직렬 처리 흐름으로 연결해야 한다. 콜백 배열을 비동기 큐에 넘기려면 그 시점에 유효 구간을 복사한다. 큐에는 상한이 필요하다. 이전 캡처 시도의 늦은 콜백은 **모듈 호출 전에** 시도 ID로 버린다. 취소 뒤 도착한 바이트가 새 캡처로 섞이지 않도록 하는 책임은 어댑터에 있다. 추론 모델의 내부 상태도 입력 재시작 시 별도로 초기화한다.
 
 ## 검증 범위
 
-테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 모델 추론 없이 경계를 직접 주입하므로 VAD 정확도나 기존 vad-web과의 완전한 동작 동등성 시험은 아니다.
+테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 연결 테스트는 가짜 VAD로 이벤트 순서, 상한 프레임의 확정·종료 억제와 reset, 이후 후보 복구, 추론/reset 오류 후 입력 차단을 확인한다. 모델 추론 없이 경계를 직접 주입하므로 VAD 정확도나 기존 vad-web과의 완전한 동작 동등성 시험은 아니다.
 
 이번 단계에는 스마트폰 AudioRecord, CXR-L 1.0.4 연결·인증, CustomView, 네이티브 VAD 모델, 재생 큐, Core WebSocket, 후보 선행 STT, AEC가 없다. 입력 기반 처리를 먼저 검증한 다음 실제 스켈레톤에 붙인다.
 
@@ -77,3 +80,29 @@ val overflow = buffer.append(frame)
 Audio는 버튼·IMU에 의존하지 않는 PCM 입력 기반부터 별도 브랜치에서 준비한다. 공용 연결과 실제 DeviceAdapter는 스켈레톤을 따른다. 우선 프레임 조립·앞 여유·발화 상한/폐기를 합성 데이터로 검증하고 이후 스마트폰 입력, VAD, 재생을 붙인다. 글라스에서는 CustomView 수음·안경 스피커 동시 재생·우리 TTS의 AEC를 별도로 확인한다. 스마트폰 입력에 적용한 Android AEC가 CXR-L 콜백에도 적용된다고 가정하지 않는다.
 
 참고: [현재 오디오–Core 계약](../../docs/audio-core-handoff.md), [현재 Web VAD 설정](../../apps/web/src/vad/settings.ts), [Core 이벤트 정본](../../apps/core/src/glance_core/api/events.py).
+
+## Rokid 실기기 리스크 대응안
+
+Web의 발화 처리 정책을 먼저 구현하되, Web에서 동작한 결과를 글라스의 에코 억제 보장으로 보지 않는다. 이번 연결 코드는 AEC를 포함하지 않는다. **2026-11-25 Audio 준비 결정: 안경 스피커의 TTS 재유입을 허용 수준으로 줄이지 못하면 최종 대안은 휴대폰에 연결한 이어폰 출력으로 전환한다.** 아래 측정 조건은 팀 논의용 제안이며 실측 결과나 합의된 출시 기준이 아니다.
+
+사용자가 2026-11-25 공유한 SDK 주요 기능 표는 PCM 오디오 스트림과 원격 JPEG 촬영의 조건을 **글라스 화면 준비 후**로, 밝기·볼륨 조회/설정은 **연결 직후**로 구분한다. 따라서 SDK 연결 완료만으로 Audio 시작 가능 상태를 만들지 않는다. 통합부에서 해당 준비 상태를 전달받은 뒤 수음을 요청하고, 첫 유효 PCM 수신은 또 별도로 확인한다. 표의 출처 URL·SDK 버전·준비 콜백 이름은 제공되지 않았으므로 대상 1.0.4에서의 정확한 이벤트, CustomView 화면을 닫거나 잠갔을 때 수음 유지 여부는 확인 대상이다. 여기서 화면 준비를 물리 디스플레이의 지속 점등 조건으로 단정하지 않는다.
+
+같은 표에서 사용자 정의 양방향 명령은 Custom App 세션에서만 가능하다고 설명한다. 이는 그 명령 경로의 조건이며, CustomView의 버튼·IMU 지원 여부를 이 표만으로 확정하지 않는다. 초기 Audio는 버튼·IMU에 의존하지 않는다.
+
+| 확인할 위험 | 첫 실험과 기록 | 실패했을 때의 대응 |
+| --- | --- | --- |
+| 인증/CustomView 상태에서 수음 불가 | 인증·연결·글라스 화면 준비·수음 요청·첫 PCM 콜백을 각각 기록 | 준비 전 수음 요청 방지. 통합 담당과 샘플/토큰/세션 확인. 스마트폰 경로로 모듈 개발은 계속 |
+| TTS 재생 시 수음 중단 또는 출력 경로 변경 | 같은 세션에서 수음만 → 고정 TTS 동시 재생 → 재생 종료. 실제 출력 장치, 콜백 간격·바이트 수 기록 | 라우팅·오디오 포커스·SDK 제약 확인. AEC로 수음 중단을 해결하려 하지 않음 |
+| 우리 TTS가 질문으로 재유입 | 사람이 말하지 않고 동일 TTS를 낮음/보통/높음 볼륨으로 반복. VAD 확정 횟수와 TTS 문구 전사 여부 기록 | 입력 경로별 AEC 검토. 임계값 조정만으로 에코를 해결했다고 판정하지 않음 |
+| 에코 억제와 함께 사용자 말도 사라짐 | 같은 질문을 TTS 없이/재생 중 각각 발화. 첫음절·전사·끼어들기 지연 비교 | 에코만 있는 경우와 동시 발화 모두 개선되는 설정 선택 |
+| 추론 적체·끊김 | 프레임 처리 시간, 입력 간격, 큐 길이, 끊김 뒤 복구 기록 | Android 연결부에서 직렬 처리와 제한된 큐 적용. 상한 도달 시 입력 오류로 정리; 무한 적재 금지 |
+
+초기 시험은 각 조건을 같은 문장으로 10회 반복하는 것으로 제안한다. 최소 목표는 무발화 TTS 조건에서 잘못된 질문 제출 0회이며, 실제 사용자 질문 성공률과 끼어들기 지연도 함께 보고 판단한다. 10회 통과만으로 현장 신뢰성을 보장하지 않는다. 모델·SDK·Hi Rokid·펌웨어·폰·출력 볼륨·적용한 전처리 설정을 결과와 같이 남긴다. 원본 음성은 동의한 시험 데이터만 로컬에 보관하며 Git에 넣지 않는다.
+
+AEC 대응은 입력 경로를 나눈다. 스마트폰 `AudioRecord` 입력은 Android `AcousticEchoCanceler.isAvailable()`과 생성 결과·활성 상태를 확인한 뒤 같은 녹음 세션에서 비교할 수 있다. [공식 API](https://developer.android.com/reference/android/media/audiofx/AcousticEchoCanceler)는 AEC를 `AudioRecord`의 세션 ID에 연결하며, 기기에 따라 기본 활성화될 수 있다고 설명한다. 따라서 CXR-L 콜백의 PCM에 폰의 AEC가 자동 적용된다고 볼 수 없다. 글라스 경로는 SDK/펌웨어가 우리 재생 경로까지 처리하는지 공급사 확인과 실측을 우선한다.
+
+글라스의 잔류 에코가 문제라면 재생 참조 신호를 받는 소프트웨어 AEC를 별도 실험 후보로 검토한다. 예를 들어 [WebRTC APM API](https://webrtc.googlesource.com/src/+/1ecf29c1ce1119723da384aa998159ef9d1ce59f/modules/audio_processing/include/audio_processing.h)는 재생 방향 입력과 캡처 사이의 지연을 다룬다. 실제 렌더링 신호와 입력의 지연·클록 차이를 다뤄야 하므로 단순 함수 추가로 해결된다고 약속하지 않는다. AEC 구현을 무조건 마쳐야 이어폰으로 전환하는 것은 아니다. 효과·구현 비용·시연 일정을 보고 전환하며, 전환 기준 수치는 실측 후 정한다.
+
+이어폰 대안의 목표 경로는 **글라스 마이크 → CXR-L → 폰 앱 → Core → 폰 앱 → 이어폰**이다. 이어폰 연결 후에도 입력이 글라스인지, 출력이 이어폰인지, 동시 수음과 끼어들기가 유지되는지 확인해야 한다. 글라스 입력을 유지할 수 없으면 이어폰/폰 마이크 전환은 별도 결정으로 남긴다. 이어폰 종류·연결 방식은 아직 정하지 않았으며, 유선/무선 중 실제 경로가 안정적인 구성을 실험으로 선택한다. 이어폰 해제 시에는 재생을 중단하고 출력 경로 확인 후 재개하도록 구현할 계획이다. 자동 스피커 전환으로 에코가 다시 생기는 것을 막기 위한 정책이며 아직 구현되지 않았다.
+
+TTS 중 발화 제출을 막는 방식은 끼어들기를 포기하므로 최종 대응으로 채택하지 않는다. 이어폰 사용 역시 무에코 보장은 아니며, 같은 무발화 TTS/동시 발화 시험을 통과해야 한다.
