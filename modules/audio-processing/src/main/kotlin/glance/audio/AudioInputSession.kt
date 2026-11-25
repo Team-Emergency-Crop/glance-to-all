@@ -60,8 +60,8 @@ class AudioInputSession {
     }
 
     /** Invalidate input now; the returned attempt still needs adapter cleanup and stopped(). */
-    fun stop(): Attempt? {
-        val attempt = current ?: return null
+    fun stop(attempt: Attempt? = current): Attempt? {
+        if (attempt == null || current !== attempt) return null
         if (state != State.STOPPING) {
             state = State.STOPPING
             framer?.reset()
