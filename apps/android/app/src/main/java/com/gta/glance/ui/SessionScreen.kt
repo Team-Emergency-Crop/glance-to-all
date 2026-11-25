@@ -32,12 +32,48 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import android.Manifest
+import android.content.pm.PackageManager
+import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import com.gta.glance.device.SmartphoneAdapter
 
 data class ChatMessage(val fromUser: Boolean, val text: String, val time: String)
 
 @Composable
 fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
   var active by remember { mutableStateOf(false) }
+  val context = LocalContext.current
+  val adapter = remember { SmartphoneAdapter() }
+
+  // 임시 확인용: 프레임이 들어오는지 1초에 한 번 로그로 확인
+  val startMicWithLog = {
+    adapter.playAudio(testTone(), 24000)
+    var n = 0
+    adapter.startMic { frame ->
+      n++
+      if (n % 31 == 0) Log.d("MicTest", "frames=$n, lastBytes=${frame.size}")
+    }
+  }
+
+  val permissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    if (granted) {
+      active = true
+      startMicWithLog()
+    } else {
+      Log.w("MicTest", "마이크 권한 거부됨")
+    }
+  }
+
+  DisposableEffect(Unit) {
+    onDispose { adapter.release() }
+  }
   val messages = remember {
     listOf(
       ChatMessage(false, "이 작품은 ...의 대표작입니다. 먼저 전체 구도를 보시면 좋아요.", "오후 11:29"),
@@ -107,7 +143,20 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Button(
-        onClick = { active = !active },
+        onClick = {
+          if (active) {
+            adapter.stopMic()
+            active = false
+          } else if (
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+          ) {
+            active = true
+            startMicWithLog()
+          } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        },
         modifier = Modifier.weight(1f),
       ) {
         Text(if (active) "세션 종료" else "세션 시작")
@@ -146,4 +195,16 @@ private fun MessageBubble(msg: ChatMessage) {
       Text(msg.time, color = Color(0xFF9E9E9E), fontSize = 12.sp)
     }
   }
+}
+
+/** 임시 확인용: 440Hz 신호음 PCM16 */
+private fun testTone(rate: Int = 24000, seconds: Double = 1.0): ByteArray {
+  val n = (rate * seconds).toInt()
+  val out = ByteArray(n * 2)
+  for (i in 0 until n) {
+    val s = (Math.sin(2 * Math.PI * 440.0 * i / rate) * 0.3 * Short.MAX_VALUE).toInt()
+    out[2 * i] = (s and 0xFF).toByte()
+    out[2 * i + 1] = ((s shr 8) and 0xFF).toByte()
+  }
+  return out
 }
