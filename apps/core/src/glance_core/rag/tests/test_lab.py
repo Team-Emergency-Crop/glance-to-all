@@ -1,6 +1,7 @@
 """실험실의 HTTP·history·메모리 제한·취소를 대역으로 확인합니다. 외부 API는 호출하지 않습니다."""
 
 import asyncio
+import hashlib
 import json
 import time
 import unittest
@@ -16,6 +17,7 @@ from glance_core.rag.config import RagSettings
 from glance_core.rag.lab.api import LabStreamResponse, router
 from glance_core.rag.lab.runtime import LabError, LabLimits, LabRun, LabRuntime, history_data
 from glance_core.rag.lab.scenarios import SCENARIOS
+from glance_core.rag.prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT
 from glance_core.rag.schemas import RagAdapterError, TextDelta
 from glance_core.rag.trace import observe_stage
 from glance_core.rag.tests.test_adapters import ByteStream, collection_info, decision_response, event_bytes, payload
@@ -107,14 +109,20 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             # Lab은 실행 전 collection 확인을 유지하되, 적중한 해설의 검색·모델 POST는 없습니다.
             self.assertEqual([request.method for request in requests], ["GET"])
             for index, preset in enumerate(("baseline", "conditional")):
+                mode = "few_shot" if index == 0 else "zero_shot"
+                instructions = ANSWER_INSTRUCTIONS_FEW_SHOT if index == 0 else ANSWER_INSTRUCTIONS
                 run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?",
-                                    preset=preset, rerank_enabled=index == 0)
+                                    preset=preset, rerank_enabled=index == 0, prompt_mode=mode)
                 events = [event async for event in lab.events(run)]
                 self.assertEqual(events[-1]["type"], "run_finished")
                 decision = next(e["data"] for e in events if e["type"] == "decision")
                 self.assertEqual(decision["status"], "skipped" if index == 0 else "applied")
                 prompts = [e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer"]
                 self.assertEqual(len(prompts), 1)
+                self.assertEqual(prompts[0]["instructions"], instructions)
+                self.assertEqual(json.loads(requests[-1].content)["instructions"], instructions)
+                self.assertEqual(events[0]["data"]["settings"]["prompt_mode"], mode)
+                self.assertEqual(events[0]["data"]["prompt_sha256"]["answer"], hashlib.sha256(instructions.encode()).hexdigest())
                 actual = json.loads(prompts[0]["input_text"])
                 self.assertEqual(len(actual["recent_dialogue"]), 1 + index * 2)
                 self.assertEqual(actual["recent_dialogue"][0], {"role": "assistant", "text": intro.text})
@@ -149,7 +157,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.answerer = Answerer()
         self.settings_seen = []
 
-        def factory(settings, observer):
+        def factory(settings, observer, prompt_mode):
             self.settings_seen.append(settings)
             return self.answerer
 
@@ -181,6 +189,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["type"], "run_finished")
         self.assertEqual([e["seq"] for e in events], list(range(len(events))))
         self.assertEqual(events[0]["data"]["history"], [])
+        self.assertEqual(events[0]["data"]["settings"]["prompt_mode"], "zero_shot")
         self.assertEqual(len(history_data(self.lab.get_session(self.sid).history)), 2)
         self.assertFalse(self.answerer.auto_flags[-1])
         self.assertIsNone(self.lab.get_session(self.sid).active)
@@ -324,8 +333,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         lab = LabRuntime(self.lab.settings, client=client, lexical_processor=processor)
         try:
             with patch("glance_core.rag.lab.runtime.build_rag_service", return_value=self.answerer) as factory:
-                lab._make_service(replace(lab.settings, retrieval_mode="bm25"), lambda *_: None)
-                lab._make_service(replace(lab.settings, retrieval_mode="hybrid"), lambda *_: None)
+                lab._make_service(replace(lab.settings, retrieval_mode="bm25"), lambda *_: None, "zero_shot")
+                lab._make_service(replace(lab.settings, retrieval_mode="hybrid"), lambda *_: None, "zero_shot")
             self.assertEqual(factory.call_count, 2)
             self.assertTrue(all(call.kwargs["lexical_processor"] is processor for call in factory.call_args_list))
         finally:
@@ -471,7 +480,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                     started.set()
                     await asyncio.Event().wait()
 
-        self.lab.service_factory = lambda settings, observer: TimedAnswerer(observer)
+        self.lab.service_factory = lambda settings, observer, prompt_mode: TimedAnswerer(observer)
         run = self.start_run()
         await asyncio.wait_for(started.wait(), 1)
         await self.lab.cancel(self.sid, run.run_id)

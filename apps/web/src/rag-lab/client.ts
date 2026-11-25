@@ -9,6 +9,7 @@ export type LabEvent = { run_id: string; seq: number; type: string; elapsed_ms?:
 export type RunStatus = "running" | "completed" | "error" | "cancelled";
 export type RetrievalMode = "dense" | "bm25" | "hybrid";
 export type SearchScope = "room" | "corpus";
+export type PromptMode = "zero_shot" | "few_shot";
 export const SEARCH_SCOPE_LABELS: Record<SearchScope, string> = { room: "현재 전시관·전시실", corpus: "전체 KB" };
 export type ModeReadiness = { ready: boolean; error: string | null };
 export type LabStatus = ModeReadiness & {
@@ -38,6 +39,7 @@ export type LabRun = {
   retrieval_mode?: RetrievalMode;
   search_scope?: SearchScope;
   rerank_enabled?: boolean;
+  prompt_mode?: PromptMode;
   question: string;
   started_at: string;
   status: RunStatus;
@@ -156,7 +158,7 @@ export async function readLabEvents(
 }
 
 export async function streamRun(
-  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string; retrieval_mode?: RetrievalMode; search_scope?: SearchScope; rerank_enabled?: boolean },
+  sessionId: string, input: { run_id: string; kind: string; question: string; preset: string; retrieval_mode?: RetrievalMode; search_scope?: SearchScope; rerank_enabled?: boolean; prompt_mode?: PromptMode },
   onEvent: (event: LabEvent) => void, signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${LAB_API}/sessions/${encodeURIComponent(sessionId)}/runs`, {
@@ -166,7 +168,7 @@ export async function streamRun(
   await readLabEvents(response, input.run_id, onEvent, signal);
 }
 
-export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope" | "rerank_enabled">): LabRun {
+export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope" | "rerank_enabled" | "prompt_mode">): LabRun {
   return { ...input, schema_version: "gta-rag-lab-run-v1", started_at: new Date().toISOString(),
     status: "running", answer: "", events: [], truncated: false, stream_complete: false };
 }

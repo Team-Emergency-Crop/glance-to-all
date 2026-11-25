@@ -17,16 +17,33 @@ from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
 from .. import cohere
-from ..adapters import QdrantBM25Store, QdrantDenseStore
+from ..adapters import OpenAITextModel, QdrantBM25Store, QdrantDenseStore
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
-from ..prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
+from ..llm import PromptAnswerGenerator
+from ..prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS
 from ..retriever import StaticArtworkResolver
 from ..runtime import build_rag_service
 from ..schemas import RagAdapterError, SourcesFound, TextDelta
 from ..service import RagService
-from ..trace import TraceObserver
+from ..trace import TraceObserver, observe
 from .scenarios import BY_ID, INTRO_QUESTION_TEMPLATE
+
+
+ANSWER_PROMPTS = {"zero_shot": ANSWER_INSTRUCTIONS, "few_shot": ANSWER_INSTRUCTIONS_FEW_SHOT}
+
+
+class LabAnswerModel(OpenAITextModel):
+    """공통 생성기가 조립한 입력에 실험 지침을 적용하고 실제 전송값을 기록합니다."""
+
+    def __init__(self, settings, client, answer_instructions: str, observer: TraceObserver):
+        super().__init__(settings, client)
+        self.answer_instructions = answer_instructions
+        self.observer = observer
+
+    def stream(self, *, instructions: str, input_text: str) -> AsyncIterator[str]:
+        observe(self.observer, "prompt", purpose="answer", instructions=self.answer_instructions, input_text=input_text)
+        return super().stream(instructions=self.answer_instructions, input_text=input_text)
 
 
 class LabError(Exception):
@@ -302,7 +319,8 @@ class LabRuntime:
             raise LabError(503, "연결 자료를 읽지 못했습니다. Qdrant 연결과 collection을 확인하세요.") from error
 
     def start_run(self, sid: str, *, run_id: str, kind: str, question: str, preset: str,
-                  retrieval_mode: str = "dense", search_scope: str | None = None, rerank_enabled: bool = False) -> LabRun:
+                  retrieval_mode: str = "dense", search_scope: str | None = None, rerank_enabled: bool = False,
+                  prompt_mode: str = "zero_shot") -> LabRun:
         session = self.get_session(sid)
         if self._closed:
             raise LabError(503, "실험실이 종료 중입니다.")
@@ -312,6 +330,8 @@ class LabRuntime:
             raise LabError(429, "동시 실행 한도에 도달했습니다. 잠시 후 다시 시도하세요.")
         if kind not in ("intro", "question") or preset not in ("baseline", "conditional"):
             raise LabError(422, "실행 종류 또는 프리셋이 올바르지 않습니다.")
+        if prompt_mode not in ANSWER_PROMPTS:
+            raise LabError(422, "답변 프롬프트는 zero_shot 또는 few_shot이어야 합니다.")
         try:
             mode = RetrievalMode(retrieval_mode)
         except ValueError as error:
@@ -343,16 +363,21 @@ class LabRuntime:
                            final_k=final_k)
         run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size))
         session.active = run
-        run.task = asyncio.create_task(self._produce(session, run, settings, kind, question))
+        run.task = asyncio.create_task(self._produce(session, run, settings, kind, question, prompt_mode))
         return run
 
-    def _make_service(self, settings: RagSettings, observer: TraceObserver) -> RagService:
+    def _make_service(self, settings: RagSettings, observer: TraceObserver, prompt_mode: str) -> RagService:
         assert self.client is not None
-        return build_rag_service(settings, client=self.client,
-                                 artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer,
-                                 lexical_processor=self.lexical_processor)
+        service = build_rag_service(settings, client=self.client,
+                                    artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer,
+                                    lexical_processor=self.lexical_processor)
+        if prompt_mode == "few_shot":
+            model = LabAnswerModel(settings, self.client, ANSWER_PROMPTS[prompt_mode], observer)
+            service.generator = PromptAnswerGenerator(model)
+        return service
 
-    async def _produce(self, session: LabSession, run: LabRun, settings: RagSettings, kind: str, question: str) -> None:
+    async def _produce(self, session: LabSession, run: LabRun, settings: RagSettings, kind: str, question: str,
+                       prompt_mode: str) -> None:
         first_text_ms = None
         answer: list[str] = []
         length = 0
@@ -369,15 +394,15 @@ class LabRuntime:
                     1, session.history)
                 observer("run_started", {"session_id": session.session_id, "kind": kind,
                     "question": question, "artwork": {"id": session.artwork_id, "title": BY_ID[session.artwork_id]["title"]},
-                    "history": history_data(session.history), "settings": self.public_settings(settings),
+                    "history": history_data(session.history), "settings": {**self.public_settings(settings), "prompt_mode": prompt_mode},
                     "started_at": datetime.now(timezone.utc).isoformat(),
-                    "prompt_sha256": {"answer": hashlib.sha256(ANSWER_INSTRUCTIONS.encode()).hexdigest(),
+                    "prompt_sha256": {"answer": hashlib.sha256(ANSWER_PROMPTS[prompt_mode].encode()).hexdigest(),
                                       "rewrite": hashlib.sha256(REWRITE_INSTRUCTIONS.encode()).hexdigest()}})
                 if kind == "question":
                     session.history.add_user(question)
                 collection = await self._check_collections(settings.retrieval_mode)
                 observer("collection", {"collection": settings.qdrant_collection, "info": collection})
-                service = self.service_factory(settings, observer)
+                service = self.service_factory(settings, observer, prompt_mode)
                 async with aclosing(service.stream_answer(
                     context, question, is_auto_commentary=(kind == "intro"), rerank_enabled=settings.rerank_enabled,
                 )) as stream:

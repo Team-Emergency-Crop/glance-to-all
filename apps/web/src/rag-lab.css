@@ -21,7 +21,7 @@ select, textarea { width: 100%; color: inherit; background: #fff; border: 1px so
 select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid #82b8a5; outline-offset: 2px; }
 textarea { resize: vertical; min-height: 90px; line-height: 1.7; }
 textarea:disabled, select:disabled { background: #f3f5f2; }
-.controls { display: grid; grid-template-columns: minmax(175px, 1.2fr) minmax(145px, 1fr) minmax(150px, 1fr) minmax(195px, 1.2fr) minmax(118px, .85fr) auto; gap: 16px; align-items: end; margin: 0; padding: 20px 24px; }
+.controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 16px; align-items: end; margin: 0; padding: 20px 24px; }
 .settings-summary { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
 .notice { min-height: 22px; margin: 13px 2px 18px; color: #526a61; font-size: 13px; }
 .notice[data-error="true"] { color: #913e31; }

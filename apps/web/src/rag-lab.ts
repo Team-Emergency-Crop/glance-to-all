@@ -3,7 +3,7 @@ import "./rag-lab.css";
 import {
   LAB_API, RETRIEVAL_LABELS, SEARCH_SCOPE_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
   requestJson, runRetrievalMode, runSearchScope, streamRun,
-  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type RetrievalMode, type SearchScope,
+  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type PromptMode, type RetrievalMode, type SearchScope,
 } from "./rag-lab/client";
 import { RunClock, formatStageTiming } from "./rag-lab/timing";
 
@@ -17,6 +17,7 @@ const artworkInput = element<HTMLSelectElement>("artwork");
 const presetInput = element<HTMLSelectElement>("preset");
 const modeInput = element<HTMLSelectElement>("retrieval-mode");
 const rerankInput = element<HTMLSelectElement>("reranking");
+const promptInput = element<HTMLSelectElement>("prompt-mode");
 const scopeInput = element<HTMLSelectElement>("search-scope");
 const questionInput = element<HTMLTextAreaElement>("question");
 const introButton = element<HTMLButtonElement>("generate-intro");
@@ -67,7 +68,8 @@ function runConfigurationLabel(run: LabRun): string {
   const label = scope ? `설정 범위: ${SEARCH_SCOPE_LABELS[scope]}` : "검색 범위 미기록";
   const skipped = latest(run, "retrieval")?.data.status === "not_requested" ? " · 검색 생략" : "";
   const rerank = run.rerank_enabled ? " · Cohere 재정렬 켬" : "";
-  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped}`;
+  const prompt = run.prompt_mode === "few_shot" ? "Few-shot" : "Zero-shot";
+  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped} · ${prompt}`;
 }
 function renderModeStatus(): void {
   const ready = modeReadiness(status, selectedMode()), label = RETRIEVAL_LABELS[selectedMode()];
@@ -95,6 +97,7 @@ function updateControls(): void {
   modeInput.disabled = active !== null || closingRuns > 0;
   scopeInput.disabled = !status || preparing || active !== null || closingRuns > 0;
   rerankInput.disabled = scopeInput.disabled;
+  promptInput.disabled = scopeInput.disabled;
   const cohereOption = rerankInput.options[1];
   cohereOption.disabled = !status?.configured.reranker;
   cohereOption.textContent = status && cohereOption.disabled ? "Cohere · 키 미설정" : "Cohere 사용";
@@ -473,7 +476,8 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const retrieval_mode = selectedMode();
   const search_scope = selectedScope();
   const rerank_enabled = rerankInput.value === "on";
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled });
+  const prompt_mode = promptInput.value as PromptMode;
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, prompt_mode });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -482,7 +486,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   scheduleRender();
   updateControls();
   try {
-    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope,
+    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode,
       ...(rerank_enabled ? { rerank_enabled } : {}) }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);

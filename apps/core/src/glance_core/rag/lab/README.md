@@ -83,6 +83,10 @@ Hybrid는 두 검색 모두 준비되어야 하며, 실패한 검색을 조용�
    기본 모델은 `rerank-v5.0-fast`이며 `RAG_RERANKER_MODEL`로 바꿀 수 있습니다.
    사전 해설 적중, 검색 생략, 빈 결과에서는 Cohere 호출을 건너뜁니다.
    실행 화면의 **Retrieval · 전체 → Cohere 재정렬**에 요청과 응답 검증에 걸린 시간이 ms로 표시됩니다.
+   **답변 생성 프롬프트**에서 기본 지침(Zero-shot) 또는 같은 지침에 답변 예시를 더한 Few-shot을 선택합니다.
+   같은 작품과 질문으로 비교할 때는 각 실행 전에 새 대화를 시작하고 검색 설정을 동일하게 맞춥니다.
+   Augmented Prompt의 답변 생성 요청에서 두 실행의 근거와 순서, 대화 이력이 일치하는지 확인할 수 있습니다.
+   사전 해설 적중 시에는 답변 생성 프롬프트가 사용되지 않습니다.
 4. 대화의 턴을 선택해 실제 Routing 판단·fallback·검색 질의·후보·최종 근거를 봅니다.
    Routing의 `raw_decision`에는 `retrieval_confidence`와 `rewrite_confidence`가 각각 남습니다.
    최종 `needs_retrieval`/`needs_rewrite`와 `retrieval_reason`/`rewrite_reason`을 함께 확인합니다.
@@ -206,6 +210,8 @@ Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_ra
 `preset=baseline|conditional`과 독립적입니다. 선택적인 `search_scope`는 `room` 또는 `corpus`입니다.
 생략하거나 null이면 서버 설정을 상속하며, 빈 문자열·다른 값은 422로 거절합니다.
 실행별 `rerank_enabled`는 boolean이며 생략하면 false입니다.
+실행별 `prompt_mode`는 `zero_shot`(기본값) 또는 `few_shot`입니다. 선택값과 지침 해시는
+`run_started.settings.prompt_mode`와 `run_started.prompt_sha256.answer`에 기록됩니다.
 서버는 실행별 `RagSettings` 사본에 선택값을 적용하고 `public_settings`와 `run_started`에 실제 값을 남깁니다.
 실행 POST는 `run_started`, 단계별 관찰 이벤트, `text_delta`, 종료 이벤트를 한 스트림으로
 보냅니다. 모든 이벤트에는 `run_id`, 실행 내 순번 `seq`, `type`, `data`와 서버의 실행 시작부터
