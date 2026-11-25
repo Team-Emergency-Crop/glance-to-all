@@ -41,22 +41,44 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.gta.glance.device.SmartphoneAdapter
+import com.gta.glance.device.DeviceListener
+import com.gta.glance.device.PcmFormat
+import java.util.concurrent.atomic.AtomicLong
 
 data class ChatMessage(val fromUser: Boolean, val text: String, val time: String)
 
+private enum class MicState { IDLE, PERMISSION, STARTING, RUNNING, STOPPING, BLOCKED }
+
 @Composable
 fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
-  var active by remember { mutableStateOf(false) }
+  var micState by remember { mutableStateOf(MicState.IDLE) }
+  var micMessage by remember { mutableStateOf<String?>(null) }
+  var currentAttempt by remember { mutableStateOf<Long?>(null) }
+  val nextAttempt = remember { AtomicLong() }
   val context = LocalContext.current
   val adapter = remember { SmartphoneAdapter() }
 
   // 임시 확인용: 프레임이 들어오는지 1초에 한 번 로그로 확인
   val startMicWithLog = {
-    adapter.playAudio(testTone(), 24000)
-    var n = 0
-    adapter.startMic { frame ->
-      n++
-      if (n % 31 == 0) Log.d("MicTest", "frames=$n, lastBytes=${frame.size}")
+    val id = nextAttempt.incrementAndGet()
+    currentAttempt = id
+    micState = MicState.STARTING
+    micMessage = null
+    var bytes = 0L
+    var nextLog = 32000L
+    val accepted = adapter.startMic(id) { frame ->
+      bytes += frame.size
+      if (bytes >= nextLog) {
+        Log.d("MicTest", "attempt=$id, bytes=$bytes, lastBytes=${frame.size}")
+        nextLog = bytes + 32000
+      }
+    }
+    if (accepted) {
+      adapter.playAudio(testTone(), 24000)
+    } else {
+      currentAttempt = null
+      micState = MicState.BLOCKED
+      micMessage = "마이크를 시작할 수 없습니다. 이전 입력의 정리 상태를 확인해 주세요."
     }
   }
 
@@ -64,15 +86,47 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     ActivityResultContracts.RequestPermission()
   ) { granted ->
     if (granted) {
-      active = true
       startMicWithLog()
     } else {
+      micState = MicState.IDLE
+      micMessage = "음성 질문을 위해 마이크 권한이 필요합니다. 다시 시작하거나 앱 설정에서 권한을 허용해 주세요."
       Log.w("MicTest", "마이크 권한 거부됨")
     }
   }
 
-  DisposableEffect(Unit) {
-    onDispose { adapter.release() }
+  DisposableEffect(adapter) {
+    var attached = true
+    adapter.listener = object : DeviceListener {
+      override fun onMicStarted(attemptId: Long, format: PcmFormat) {
+        context.mainExecutor.execute {
+          if (attached && currentAttempt == attemptId && micState == MicState.STARTING) {
+            micState = MicState.RUNNING
+          }
+        }
+      }
+      override fun onMicError(attemptId: Long, error: Exception) {
+        context.mainExecutor.execute {
+          if (attached && currentAttempt == attemptId) {
+            micState = MicState.STOPPING
+            micMessage = "마이크 오류: ${error.message ?: error.javaClass.simpleName}"
+          }
+        }
+      }
+      override fun onMicStopped(attemptId: Long, cleanupError: Exception?) {
+        context.mainExecutor.execute {
+          if (attached && currentAttempt == attemptId) {
+            currentAttempt = null
+            micState = if (cleanupError == null) MicState.IDLE else MicState.BLOCKED
+            if (cleanupError != null) micMessage = "마이크 정리에 실패해 재시작을 중단했습니다."
+          }
+        }
+      }
+    }
+    onDispose {
+      attached = false
+      adapter.listener = null
+      adapter.release()
+    }
   }
   val messages = remember {
     listOf(
@@ -137,6 +191,12 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     // 아래쪽: 시작/종료, 뒤로
+    micMessage?.let { message ->
+      Text(
+        message,
+        color = MaterialTheme.colorScheme.error,
+      )
+    }
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -144,22 +204,32 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     ) {
       Button(
         onClick = {
-          if (active) {
-            adapter.stopMic()
-            active = false
+          val id = currentAttempt
+          if (id != null) {
+            micState = MicState.STOPPING
+            adapter.stopMic(id)
+            adapter.stopPlayback()
           } else if (
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
           ) {
-            active = true
             startMicWithLog()
           } else {
+            micState = MicState.PERMISSION
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
           }
         },
         modifier = Modifier.weight(1f),
+        enabled = micState in listOf(MicState.IDLE, MicState.STARTING, MicState.RUNNING),
       ) {
-        Text(if (active) "세션 종료" else "세션 시작")
+        Text(when (micState) {
+          MicState.IDLE -> "세션 시작"
+          MicState.PERMISSION -> "권한 확인 중"
+          MicState.STARTING -> "시작 취소"
+          MicState.RUNNING -> "세션 종료"
+          MicState.STOPPING -> "종료 중"
+          MicState.BLOCKED -> "마이크 사용 불가"
+        })
       }
       OutlinedButton(onClick = onBack) { Text("뒤로") }
     }
