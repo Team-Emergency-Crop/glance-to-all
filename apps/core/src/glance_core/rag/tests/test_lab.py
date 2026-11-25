@@ -112,7 +112,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 mode = "few_shot" if index == 0 else "zero_shot"
                 instructions = ANSWER_INSTRUCTIONS_FEW_SHOT if index == 0 else ANSWER_INSTRUCTIONS
                 run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?",
-                                    preset=preset, rerank_enabled=index == 0, prompt_mode=mode)
+                                    preset=preset, rerank_enabled=index == 0, prompt_mode=mode,
+                                    final_k=1 if index == 0 else None)
                 events = [event async for event in lab.events(run)]
                 self.assertEqual(events[-1]["type"], "run_finished")
                 decision = next(e["data"] for e in events if e["type"] == "decision")
@@ -127,7 +128,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(actual["recent_dialogue"]), 1 + index * 2)
                 self.assertEqual(actual["recent_dialogue"][0], {"role": "assistant", "text": intro.text})
                 self.assertFalse(any(event["type"] == "auto_commentary" for event in events))
-                self.assertTrue(actual["evidence"])
+                self.assertEqual(len(actual["evidence"]), 1 if index == 0 else 2)
+                self.assertEqual(events[0]["data"]["settings"]["final_k"], 1 if index == 0 else 5)
                 self.assertEqual(actual["evidence"][0]["chunk_id"], "chunk-b" if index == 0 else "chunk-a")
                 retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
                 self.assertEqual(retrieval["evidence"][0]["record_ids"], ("760_27001",))
@@ -314,6 +316,22 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(f"/api/rag-lab/sessions/{self.sid}/runs", json={
             "run_id": str(uuid4()), "kind": "intro", "retrieval_mode": "invalid"})
         self.assertEqual(response.status_code, 422)
+
+    async def test_api_final_k_override_and_bounds(self):
+        self.lab.settings = replace(self.lab.settings, bm25_candidates=3, rerank_candidates=6, reranker_api_key="test")
+        self.lab.bm25_store = Store()
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        body = {"kind": "question", "question": "질문", "preset": "baseline"}
+        for mode, rerank, limit in (("dense", False, 20), ("bm25", False, 3), ("hybrid", True, 6)):
+            options = {**body, "retrieval_mode": mode, "rerank_enabled": rerank}
+            for invalid in (0, -1, 1.5, True, "2", limit + 1):
+                with self.subTest(mode=mode, invalid=invalid):
+                    response = await self.client.post(path, json={**options, "run_id": str(uuid4()), "final_k": invalid})
+                    self.assertEqual(response.status_code, 422)
+            response = await self.client.post(path, json={**options, "run_id": str(uuid4()), "final_k": limit})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.settings_seen[-1].final_k, limit)
+        self.assertEqual(self.lab.settings.final_k, 5)
 
     async def test_startup_prepares_kiwi_for_selectable_modes_with_dense_default(self):
         with patch.dict("os.environ", {"RAG_LLM_API_KEY": "test", "RAG_RETRIEVAL_MODE": "dense"}, clear=True), \

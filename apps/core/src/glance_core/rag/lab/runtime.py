@@ -247,89 +247,137 @@ class LabRuntime:
                 "reranker_model": s.reranker_model or cohere.DEFAULT_MODEL, "rerank_candidates": s.rerank_candidates,
                 "search_scope": s.search_scope.value,
                 "dense_candidates": s.dense_candidates, "bm25_candidates": s.bm25_candidates,
-                "final_k": self._final_k(s, s.retrieval_mode), "rrf_k": s.rrf_k,
+                "final_k": s.final_k, "rrf_k": s.rrf_k,
                 "bm25_field": s.bm25_field, "bm25_k1": s.bm25_k1, "bm25_b": s.bm25_b,
                 "min_decision_confidence": s.min_decision_confidence}
 
     @staticmethod
-    def _final_k(settings: RagSettings, mode: RetrievalMode) -> int:
-        budget = settings.bm25_candidates if mode == RetrievalMode.BM25 else settings.dense_candidates
+    def _candidate_limit(settings: RagSettings, mode: RetrievalMode) -> int:
+        if mode == RetrievalMode.BM25:
+            return settings.bm25_candidates
+        
         if mode == RetrievalMode.HYBRID:
-            budget = max(settings.dense_candidates, settings.bm25_candidates)
-        return min(settings.final_k, budget)
+            return max(settings.dense_candidates, settings.bm25_candidates)
+        
+        return settings.dense_candidates
 
     def _configuration_error(self, mode: RetrievalMode) -> str | None:
         s = self.settings
         if self.error or s is None:
             return self.error or "RAG 실험실 설정이 없습니다."
+        
         if not s.llm_api_key:
             return "답변 생성 API 키 설정이 필요합니다."
+        
         if mode != RetrievalMode.BM25 and not s.embedding_api_key:
             return "Dense 검색에 필요한 임베딩 API 키 설정이 없습니다."
+        
         return None
 
     async def _check_collections(self, mode: RetrievalMode) -> dict:
         stores = {"dense": self.store} if mode == RetrievalMode.DENSE else {"bm25": self.bm25_store}
         if mode == RetrievalMode.HYBRID:
             stores = {"dense": self.store, "bm25": self.bm25_store}
+
         results = {}
         for branch, store in stores.items():
             if store is None:
                 raise RagAdapterError(f"{branch} 검색 저장소 설정이 없습니다.")
+            
             results[branch] = await store.check_collection()
+
         return results
 
     async def status(self) -> dict:
         s = self.settings
-        configured = {"embedding": bool(s and s.embedding_api_key), "llm": bool(s and s.llm_api_key),
-                      "decision": bool(s and s.decision_api_key), "reranker": bool(s and s.reranker_api_key)}
+        configured = {
+            "embedding": bool(s and s.embedding_api_key),
+            "llm": bool(s and s.llm_api_key),
+            "decision": bool(s and s.decision_api_key),
+            "reranker": bool(s and s.reranker_api_key)
+        }
         async def inspect(mode: RetrievalMode) -> tuple[dict, dict | None]:
             try:
                 if error := self._configuration_error(mode):
                     return {"ready": False, "error": error}, None
+                
                 async with asyncio.timeout(5):
                     result = await self._check_collections(mode)
+
                 return {"ready": True, "error": None}, result[mode.value]
+            
             except (RagAdapterError, RagConfigurationError, TimeoutError):
                 description = "Dense 모델·차원" if mode == RetrievalMode.DENSE else "BM25 색인·토큰화 계약"
-                return {"ready": False, "error": f"Qdrant 연결·collection·{description}을 확인하세요."}, None
+                return {
+                    "ready": False,
+                    "error": f"Qdrant 연결·collection·{description}을 확인하세요."
+                }, None
 
         # 한 검색 방식의 준비 실패가 다른 방식을 막지 않습니다. Hybrid는 둘 다 필요합니다.
         dense, bm25 = await asyncio.gather(inspect(RetrievalMode.DENSE), inspect(RetrievalMode.BM25))
         modes = {"dense": dense[0], "bm25": bm25[0]}
-        modes["hybrid"] = {"ready": dense[0]["ready"] and bm25[0]["ready"],
-                           "error": dense[0]["error"] or bm25[0]["error"]}
+        modes["hybrid"] = {
+            "ready": dense[0]["ready"] and bm25[0]["ready"],
+            "error": dense[0]["error"] or bm25[0]["error"]
+        }
+        if s:
+            for mode in RetrievalMode:
+                modes[mode.value]["final_k_limit"] = self._candidate_limit(s, mode)
+
         default = modes[s.retrieval_mode.value if s else "dense"]
-        return {**default, "modes": modes, "configured": configured,
-                "settings": self.public_settings(), "collection": dense[1],
-                "limits": asdict(self.limits)}
+        return {
+            **default,
+            "modes": modes,
+            "configured": configured,
+            "settings": self.public_settings(),
+            "collection": dense[1],
+            "limits": asdict(self.limits)
+        }
 
     async def documents(self, artwork_id: str) -> dict:
         if artwork_id not in BY_ID:
             raise LabError(404, "시나리오에 없는 작품입니다.")
+        
         if self.store is None:
             raise LabError(503, "RAG 실험실 설정이 없습니다.")
+        
         scope = StaticArtworkResolver({artwork_id: (artwork_id,)}).resolve(artwork_id)
         try:
             async with asyncio.timeout(15):
                 # Payload 조회에는 임베딩 키나 특정 검색 색인 계약이 필요하지 않습니다.
                 # 존재하지 않는 collection의 scroll 오류는 아래에서 명시적으로 보고합니다.
                 return await self.store.list_documents(scope)
+            
         except (RagAdapterError, TimeoutError) as error:
             raise LabError(503, "연결 자료를 읽지 못했습니다. Qdrant 연결과 collection을 확인하세요.") from error
 
-    def start_run(self, sid: str, *, run_id: str, kind: str, question: str, preset: str,
-                  retrieval_mode: str = "dense", search_scope: str | None = None, rerank_enabled: bool = False,
-                  prompt_mode: str = "zero_shot") -> LabRun:
+    def start_run(
+            self,
+            sid: str,
+            *,
+            run_id: str,
+            kind: str,
+            question: str,
+            preset: str,
+            retrieval_mode: str = "dense",
+            search_scope: str | None = None,
+            rerank_enabled: bool = False,
+            prompt_mode: str = "zero_shot",
+            final_k: int | None = None
+        ) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
             raise LabError(503, "실험실이 종료 중입니다.")
+        
         if session.active is not None:
             raise LabError(409, "이 대화에서 실행 중인 요청을 먼저 종료하세요.")
+        
         if sum(s.active is not None for s in self.sessions.values()) >= self.limits.max_active_runs:
             raise LabError(429, "동시 실행 한도에 도달했습니다. 잠시 후 다시 시도하세요.")
+        
         if kind not in ("intro", "question") or preset not in ("baseline", "conditional"):
             raise LabError(422, "실행 종류 또는 프리셋이 올바르지 않습니다.")
+        
         if prompt_mode not in ANSWER_PROMPTS:
             raise LabError(422, "답변 프롬프트는 zero_shot 또는 few_shot이어야 합니다.")
         try:
@@ -340,44 +388,80 @@ class LabRuntime:
             scope = SearchScope(search_scope) if search_scope is not None else None
         except (ValueError, TypeError) as error:
             raise LabError(422, "검색 범위는 room, corpus 중 하나여야 합니다.") from error
+        
         # 사전 해설 미적중 시 실시간 검색에 사용할 질문에는 작품 제목을 넣습니다.
         question = (INTRO_QUESTION_TEMPLATE.format(title=BY_ID[session.artwork_id]["title"])
                     if kind == "intro" else question.strip())
         if not question or len(question) > self.limits.max_question_chars:
             raise LabError(422, "질문은 1~2000자여야 합니다.")
+        
         s = self.settings
         if error := self._configuration_error(mode):
             raise LabError(503, error)
+        
         conditional = kind == "question" and preset == "conditional"
         if conditional and not s.decision_api_key:
             raise LabError(503, "조건부 실행에는 Jev API 키 설정이 필요합니다.")
+        
         if rerank_enabled and not s.reranker_api_key:
             raise LabError(503, "Cohere 재정렬에는 RAG_RERANKER_API_KEY 설정이 필요합니다.")
-        final_k = self._final_k(s, mode)
+        
+        limit = self._candidate_limit(s, mode)
         if rerank_enabled:
-            final_k = min(final_k, s.rerank_candidates)
-        settings = replace(s, retrieval_policy="conditional" if conditional else "always",
-                           rewrite_mode="conditional" if conditional else "off", retrieval_mode=mode,
-                           search_scope=s.search_scope if scope is None else scope,
-                           rerank_enabled=rerank_enabled, reranker_model=s.reranker_model or cohere.DEFAULT_MODEL,
-                           final_k=final_k)
+            limit = min(limit, s.rerank_candidates)
+        if final_k is None:
+            final_k = min(s.final_k, limit)
+        elif type(final_k) is not int or not 1 <= final_k <= limit:
+            raise LabError(422, f"최종 근거 수는 1~{limit} 사이의 정수여야 합니다.")
+        
+        settings = replace(
+            s,
+            retrieval_policy="conditional" if conditional else "always",
+            rewrite_mode="conditional" if conditional else "off",
+            retrieval_mode=mode,
+            search_scope=s.search_scope if scope is None else scope,
+            rerank_enabled=rerank_enabled,
+            reranker_model=s.reranker_model or cohere.DEFAULT_MODEL,
+            final_k=final_k
+        )
         run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size))
         session.active = run
         run.task = asyncio.create_task(self._produce(session, run, settings, kind, question, prompt_mode))
         return run
 
-    def _make_service(self, settings: RagSettings, observer: TraceObserver, prompt_mode: str) -> RagService:
+    def _make_service(
+            self,
+            settings: RagSettings,
+            observer: TraceObserver,
+            prompt_mode: str
+        ) -> RagService:
         assert self.client is not None
-        service = build_rag_service(settings, client=self.client,
-                                    artwork_to_record_ids={key: (key,) for key in BY_ID}, observer=observer,
-                                    lexical_processor=self.lexical_processor)
+        service = build_rag_service(
+            settings,
+            client=self.client,
+            artwork_to_record_ids={key: (key,) for key in BY_ID},
+            observer=observer,
+            lexical_processor=self.lexical_processor
+        )
         if prompt_mode == "few_shot":
-            model = LabAnswerModel(settings, self.client, ANSWER_PROMPTS[prompt_mode], observer)
+            model = LabAnswerModel(
+                settings,
+                self.client,
+                ANSWER_PROMPTS[prompt_mode],
+                observer
+            )
             service.generator = PromptAnswerGenerator(model)
         return service
 
-    async def _produce(self, session: LabSession, run: LabRun, settings: RagSettings, kind: str, question: str,
-                       prompt_mode: str) -> None:
+    async def _produce(
+            self,
+            session: LabSession,
+            run: LabRun,
+            settings: RagSettings,
+            kind: str,
+            question: str,
+            prompt_mode: str
+        ) -> None:
         first_text_ms = None
         answer: list[str] = []
         length = 0
@@ -400,6 +484,7 @@ class LabRuntime:
                                       "rewrite": hashlib.sha256(REWRITE_INSTRUCTIONS.encode()).hexdigest()}})
                 if kind == "question":
                     session.history.add_user(question)
+
                 collection = await self._check_collections(settings.retrieval_mode)
                 observer("collection", {"collection": settings.qdrant_collection, "info": collection})
                 service = self.service_factory(settings, observer, prompt_mode)
@@ -411,6 +496,7 @@ class LabRuntime:
                             length += len(event.text)
                             if length > self.limits.max_answer_chars:
                                 raise RagAdapterError("답변 길이 제한을 초과했습니다.")
+                            
                             if first_text_ms is None:
                                 first_text_ms = round((time.monotonic() - run.started) * 1000, 1)
                             answer.append(event.text)
@@ -420,10 +506,13 @@ class LabRuntime:
                 text = "".join(answer).strip()
                 if not text:
                     raise RagAdapterError("생성된 답변이 비어 있습니다.")
+                
                 terminal_kind, terminal_data = "run_finished", {
-                    "status": "completed", "answer": text,
+                    "status": "completed",
+                    "answer": text,
                     "history": (history_data(session.history) + [{"role": "assistant", "text": text}])[-8:],
-                    "first_text_ms": first_text_ms}
+                    "first_text_ms": first_text_ms
+                }
         except asyncio.CancelledError:
             terminal_kind, terminal_data = "run_cancelled", {"status": "cancelled"}
         except TimeoutError:
@@ -467,6 +556,7 @@ class LabRuntime:
                                         session.history.add_assistant(terminal["data"]["answer"])
                             run.delivered = True
                     return
+                
                 pending = asyncio.create_task(run.queue.get())
                 try:
                     await asyncio.wait((pending, run.task), return_when=asyncio.FIRST_COMPLETED)
@@ -483,6 +573,7 @@ class LabRuntime:
         if self._sweeper is not None:
             self._sweeper.cancel()
             await asyncio.gather(self._sweeper, return_exceptions=True)
+            
         await asyncio.gather(*(self.delete_session(sid) for sid in list(self.sessions)))
         if self.client is not None:
             await self.client.aclose()

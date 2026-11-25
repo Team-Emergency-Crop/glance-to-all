@@ -624,7 +624,7 @@ test("BM25 readiness is independent of a missing Dense embedding key and optiona
 
 test("retrieval and answer prompt modes are sent independently from the execution preset and retained in JSONL", async () => {
   const original = globalThis.fetch, controller = new AbortController();
-  const input = { run_id: "run-1", kind: "question", question: "질문", preset: "conditional", retrieval_mode: "bm25", prompt_mode: "few_shot" };
+  const input = { run_id: "run-1", kind: "question", question: "질문", preset: "conditional", retrieval_mode: "bm25", prompt_mode: "few_shot", final_k: 10 };
   globalThis.fetch = async (_url, options) => {
     assert.deepEqual(JSON.parse(options.body), input);
     return response([JSON.stringify(event(0, "run_finished"))]);
@@ -634,6 +634,7 @@ test("retrieval and answer prompt modes are sent independently from the executio
   const record = createRun({ ...run(), ...input });
   const saved = JSON.parse(exportRuns([record]));
   assert.equal(saved.prompt_mode, "few_shot");
+  assert.equal(saved.final_k, 10);
   assert.equal(runRetrievalMode(saved), "bm25");
   assert.equal(runRetrievalMode(run()), "dense");
   record.events.push(event(0, "run_started", { settings: { retrieval_mode: "hybrid" } }));

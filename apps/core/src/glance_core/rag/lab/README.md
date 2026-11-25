@@ -77,7 +77,9 @@ Hybrid는 두 검색 모두 준비되어야 하며, 실패한 검색을 조용�
    연결 자료 목록은 검색 범위와 관계없이 현재 작품에 연결된 자료만 보여줍니다.
    적용한 범위는 `run_started.settings.search_scope`와 Retrieval의 `scope.search_scope`, 전시실은 `scope.room`,
    근거의 위치는 `rooms`, 현재 작품 연결 여부는 생성 프롬프트의 `linked_to_current_artwork`에서 확인합니다.
-   검색 후보 수와 최종 근거 수는 서버 설정을 사용하며 기본값은 분기당 20개·최종 5개입니다.
+   **최종 근거 수**에 답변 생성기에 전달할 최대 청크 수를 입력합니다. 비워 두면 서버 기본값(통상 5개)을
+   선택한 검색 방식의 후보 한도 안에서 적용합니다. 입력란에는 현재 기본값과 허용 범위가 표시됩니다.
+   설정한 최대 개수는 실행 기록에서, 실제 전달한 개수는 **검색 근거** 탭에서 확인할 수 있습니다.
    **검색 후보 재정렬**은 기본값이 끔입니다. 서버에 `RAG_RERANKER_API_KEY`를 설정하고
    `Cohere 사용`을 선택하면 검색 후보를 `RAG_RERANK_CANDIDATES`개까지 재정렬한 뒤 최종 근거를 고릅니다.
    기본 모델은 `rerank-v5.0-fast`이며 `RAG_RERANKER_MODEL`로 바꿀 수 있습니다.
@@ -210,6 +212,8 @@ Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_ra
 `preset=baseline|conditional`과 독립적입니다. 선택적인 `search_scope`는 `room` 또는 `corpus`입니다.
 생략하거나 null이면 서버 설정을 상속하며, 빈 문자열·다른 값은 422로 거절합니다.
 실행별 `rerank_enabled`는 boolean이며 생략하면 false입니다.
+선택적인 `final_k`는 1 이상의 정수입니다. Dense·BM25는 해당 분기의 후보 수, Hybrid는 두 분기 후보 수 중 큰 값까지 허용합니다.
+재정렬을 켜면 재정렬 후보 수도 상한에 적용됩니다. 명시한 값이 범위를 벗어나면 422를 반환합니다.
 실행별 `prompt_mode`는 `zero_shot`(기본값) 또는 `few_shot`입니다. 선택값과 지침 해시는
 `run_started.settings.prompt_mode`와 `run_started.prompt_sha256.answer`에 기록됩니다.
 서버는 실행별 `RagSettings` 사본에 선택값을 적용하고 `public_settings`와 `run_started`에 실제 값을 남깁니다.
