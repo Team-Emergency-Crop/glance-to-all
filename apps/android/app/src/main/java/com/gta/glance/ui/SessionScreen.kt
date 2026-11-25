@@ -52,6 +52,7 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
   // 임시 확인용: 프레임이 들어오는지 1초에 한 번 로그로 확인
   val startMicWithLog = {
+    adapter.playAudio(testTone(), 24000)
     var n = 0
     adapter.startMic { frame ->
       n++
@@ -194,4 +195,16 @@ private fun MessageBubble(msg: ChatMessage) {
       Text(msg.time, color = Color(0xFF9E9E9E), fontSize = 12.sp)
     }
   }
+}
+
+/** 임시 확인용: 440Hz 신호음 PCM16 */
+private fun testTone(rate: Int = 24000, seconds: Double = 1.0): ByteArray {
+  val n = (rate * seconds).toInt()
+  val out = ByteArray(n * 2)
+  for (i in 0 until n) {
+    val s = (Math.sin(2 * Math.PI * 440.0 * i / rate) * 0.3 * Short.MAX_VALUE).toInt()
+    out[2 * i] = (s and 0xFF).toByte()
+    out[2 * i + 1] = ((s shr 8) and 0xFF).toByte()
+  }
+  return out
 }
