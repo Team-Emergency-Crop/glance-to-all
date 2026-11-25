@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, replace
 
 from glance.v1 import common_pb2
@@ -19,7 +19,7 @@ from .auto_commentary import PrecomputedIntro, PrecomputedIntroStore, load_preco
 from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode, SearchScope
 from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever, RoomScopeResolver
 from .llm import close_stream
-from .schemas import Decision, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalStatus, SourcesFound, TextDelta
+from .schemas import AdditionalEvidenceScope, Decision, Evidence, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalScope, RetrievalStatus, SourcesFound, TextDelta
 from .trace import TraceObserver, evidence_data, observe, observe_stage
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,9 @@ class RetrievalWorkflow:
         self.rewriter = rewriter
         self.observer = observer
         self.room_resolver = room_resolver
+        self.load_pinned_descriptions: Callable[
+            [RetrievalScope], Awaitable[tuple[RetrievalScope, tuple[Evidence, ...]]]
+        ] | None = None
         if settings.requires_decision and decision_model is None:
             raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
         if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
@@ -123,6 +126,21 @@ class RetrievalWorkflow:
                        reason="low_confidence" if fallback else None,
                        retrieval_reason=retrieval_reason, rewrite_reason=rewrite_reason)
 
+    async def _prepare_scope(self, scope: RetrievalScope) -> tuple[RetrievalScope, tuple[Evidence, ...]]:
+        pinned = ()
+        if self.load_pinned_descriptions is not None:
+            resolved, pinned = await self.load_pinned_descriptions(scope)
+        elif scope.search_scope == SearchScope.ROOM and self.room_resolver is not None:
+            resolved = await self.room_resolver.resolve(scope)
+        else:
+            return scope, pinned
+
+        if (not isinstance(resolved, type(scope)) or resolved.artwork_id != scope.artwork_id
+                or resolved.record_ids != scope.record_ids or resolved.search_scope != scope.search_scope
+                or (scope.search_scope == SearchScope.ROOM and resolved.room is None)):
+            raise RagAdapterError("전시실 조회가 현재 작품의 연결을 변경했거나 위치를 확정하지 못했습니다")
+        return resolved, pinned
+
     async def _retrieve(self, request: RagRequest, rewrite: bool, *, rerank_enabled: bool) -> RetrievalResult:
         """
         검색 가능 여부와 결과를 생성 입력으로 정리합니다. 사용자용 문구는 만들지 않습니다.
@@ -163,20 +181,22 @@ class RetrievalWorkflow:
 
         with observe_stage(self.observer, "retrieval"):
             async with asyncio.timeout(self.settings.timeout_seconds):
-                if scope.search_scope == SearchScope.ROOM and self.room_resolver is not None:
-                    resolved = await self.room_resolver.resolve(scope)
-                    if (not isinstance(resolved, type(scope)) or resolved.room is None
-                            or resolved.artwork_id != scope.artwork_id or resolved.record_ids != scope.record_ids
-                            or resolved.search_scope != scope.search_scope):
-                        raise RagAdapterError("전시실 조회가 현재 작품의 연결을 변경했거나 위치를 확정하지 못했습니다")
-                    scope = resolved
-                evidence = tuple(await self.retriever.retrieve(query, scope, rerank_enabled=rerank_enabled))
-            result = RetrievalResult(RetrievalStatus.FOUND if evidence else RetrievalStatus.EMPTY, evidence, scope=scope)
+                scope, pinned = await self._prepare_scope(scope)
+                search_scope = scope
+                if pinned:
+                    search_scope = AdditionalEvidenceScope(
+                        scope.artwork_id, scope.record_ids, scope.room, scope.search_scope,
+                        excluded_chunk_ids=tuple(item.chunk_id for item in pinned),
+                    )
+                evidence = tuple(await self.retriever.retrieve(query, search_scope, rerank_enabled=rerank_enabled))
+            result = RetrievalResult(RetrievalStatus.FOUND if pinned or evidence else RetrievalStatus.EMPTY,
+                                     evidence, scope=scope, pinned_evidence=pinned)
             # 사용자 정의 Retriever에도 설정한 검색 범위의 검증을 동일하게 적용합니다.
-            if any(not scope.accepts(item) for item in result.evidence):
+            if any(not search_scope.accepts(item) for item in evidence) or any(not scope.accepts(item) for item in pinned):
                 raise RagAdapterError("검색 범위 밖의 근거가 반환되었습니다")
         observe(self.observer, "retrieval", status=result.status.value, reason=result.reason,
-                query=query, scope=asdict(scope), evidence=evidence_data(result.evidence))
+                query=query, scope=asdict(scope), evidence=evidence_data(result.evidence),
+                **({"pinned_evidence": evidence_data(pinned)} if self.load_pinned_descriptions is not None else {}))
         return result
 
     async def retrieve(self, request: RagRequest, *, rerank_enabled: bool = False) -> RetrievalResult:
@@ -334,7 +354,7 @@ class RagService(RetrievalWorkflow):
 
         # 검색 생략·근거 없음·검색 불가에서는 새로운 출처를 주장하지 않습니다.
         if retrieval.status == RetrievalStatus.FOUND:
-            yield SourcesFound([item.source_label() for item in retrieval.evidence])
+            yield SourcesFound([item.source_label() for item in retrieval.generation_evidence])
             
         stream = self._generate(request, retrieval)
 

@@ -111,7 +111,8 @@ export class RunClock {
     }
     if (["embedding", "dense_search", "bm25_tokenization", "bm25_search", "fusion", "reranking"].includes(stage)) {
       if (stage === "reranking" && (!run.rerank_enabled || run.events.some(
-        event => event.type === "retrieval" && event.data.status === "empty",
+        event => event.type === "retrieval" && (event.data.status === "empty"
+          || (Array.isArray(event.data.pinned_evidence) && Array.isArray(event.data.evidence) && !event.data.evidence.length)),
       ))) return { status: "skipped" };
       const mode = runRetrievalMode(run);
       if ((mode === "bm25" && (stage === "embedding" || stage === "dense_search"))

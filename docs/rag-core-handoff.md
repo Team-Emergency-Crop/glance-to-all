@@ -57,7 +57,7 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 | `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 항상 재작성 / `conditional` Jev가 필요하다고 판단할 때 재작성 |
 | `RAG_RETRIEVAL_MODE` | `dense` | `dense` / `bm25` / `hybrid`. BM25에는 1.20 full-text 색인과 Kiwi 계약이 필요합니다. |
 | `RAG_DENSE_CANDIDATES` | `20` | Dense 검색 후보 수입니다. |
-| `RAG_FINAL_K` | `5` | 생성기에 전달할 최종 근거 수입니다. |
+| `RAG_FINAL_K` | `5` | Core가 고정 작품 설명과 함께 생성기에 전달할 추가 검색 근거의 최대 개수입니다. |
 | `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | 조건부 작업의 생략을 허용할 최소 confidence입니다. 검색·재작성에 각각 적용하며 정답 확률은 아닙니다. |
 | `RAG_RERANK_ENABLED` | `false` | 검색기 설정. Core의 `open_rag()`에서는 함수 인자 `rerank_enabled`로 결정합니다. |
 
@@ -89,7 +89,11 @@ Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략�
 생략하고 원래 질문·문맥·이력으로 답변합니다. 항상 검색·항상 재작성 조합은 Jev 없이
 `RAG_REWRITE_MODEL`을 호출하며, 재작성은 `RAG_LLM_API_KEY`를 공유합니다. Core 호출부 변경은 필요 없습니다.
 이 설정은 자동 해설과 후속 질의응답에 공통 적용되며, 재작성된 질문은 검색에만 사용하고
-생성기는 원래 질문·이력을 받습니다. 같은 설정·질문·작품 문맥에서 RAG 실행 경로는 실험실과 같습니다.
+생성기는 원래 질문·이력을 받습니다. 일반 관람에서 검색하는 턴마다 Core RAG는 현재 턴의 작품에 매핑된
+`exhibit:{record_id}:description` 청크를 고정 근거로 제공합니다. Dense·BM25·Hybrid는 이 청크를 제외하고
+소장품 설명·배경 지식 등을 추가로 검색합니다. 답변의 출처에는 고정 설명과 추가 검색 근거가 함께 들어갑니다.
+검색 생략 또는 사전 해설 적중 시에는 고정 설명도 조회하지 않습니다.
+실험실에서 일반 관람과 같은 근거 구성을 비교하려면 **현재 작품 설명 고정**을 켭니다.
 실험실의 자동 해설은 `is_auto_commentary=True`로 사전 문안을 먼저 사용하며, 미적중 시 작품명을 넣은
 질문과 `always/off` 프리셋으로 돌아갑니다. Core 자동 해설의 입력 문구·정책까지 자동으로 같아지는 것은
 아닙니다. 세션·턴·자동 해설 시작과 이력 저장은 Core가 소유합니다.

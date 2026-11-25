@@ -317,6 +317,11 @@ test("Cohere reranking reports measured duration only for a stage that ran", () 
   empty.send("retrieval", 111, { status: "empty" });
   assert.deepEqual(empty.clock.stage(empty.current(), "reranking"), { status: "skipped" });
 
+  const pinnedOnly = timedRun();
+  pinnedOnly.current().rerank_enabled = true;
+  pinnedOnly.send("retrieval", 111, { status: "found", pinned_evidence: [{ chunk_id: "desc" }], evidence: [] });
+  assert.deepEqual(pinnedOnly.clock.stage(pinnedOnly.current(), "reranking"), { status: "skipped" });
+
   const cancelled = timedRun();
   cancelled.current().rerank_enabled = true;
   cancelled.send("run_cancelled", 90, { timings: { reranking: { status: "cancelled", duration_ms: 17 } } });
@@ -624,7 +629,7 @@ test("BM25 readiness is independent of a missing Dense embedding key and optiona
 
 test("retrieval and answer prompt modes are sent independently from the execution preset and retained in JSONL", async () => {
   const original = globalThis.fetch, controller = new AbortController();
-  const input = { run_id: "run-1", kind: "question", question: "질문", preset: "conditional", retrieval_mode: "bm25", prompt_mode: "few_shot", final_k: 10 };
+  const input = { run_id: "run-1", kind: "question", question: "질문", preset: "conditional", retrieval_mode: "bm25", prompt_mode: "few_shot", final_k: 10, pin_artwork_description: true };
   globalThis.fetch = async (_url, options) => {
     assert.deepEqual(JSON.parse(options.body), input);
     return response([JSON.stringify(event(0, "run_finished"))]);
@@ -635,6 +640,7 @@ test("retrieval and answer prompt modes are sent independently from the executio
   const saved = JSON.parse(exportRuns([record]));
   assert.equal(saved.prompt_mode, "few_shot");
   assert.equal(saved.final_k, 10);
+  assert.equal(saved.pin_artwork_description, true);
   assert.equal(runRetrievalMode(saved), "bm25");
   assert.equal(runRetrievalMode(run()), "dense");
   record.events.push(event(0, "run_started", { settings: { retrieval_mode: "hybrid" } }));
@@ -649,7 +655,7 @@ test("hybrid comparisons preserve each branch rank, raw score and the separate R
     event(1, "retrieval_branch", { branch: "bm25", candidates: [candidate("b", 12), candidate("c", 7)] }),
     event(2, "retrieval_fusion", { rank_base: 0, rrf_k: 2, candidates: [candidate("b", 5 / 6), candidate("a", .5), candidate("c", 1 / 3)] }),
     event(3, "retrieval_candidates", { candidates: [candidate("b", 5 / 6), candidate("a", .5), candidate("c", 1 / 3)] }),
-    event(4, "retrieval", { evidence: [candidate("b", 5 / 6)] }),
+    event(4, "retrieval", { evidence: [candidate("b", 5 / 6)], pinned_evidence: [{ chunk_id: "desc" }] }),
   ];
   const rows = compareCandidates(record);
   assert.deepEqual(rows.map(row => row.chunkId), ["b", "a", "c"]);

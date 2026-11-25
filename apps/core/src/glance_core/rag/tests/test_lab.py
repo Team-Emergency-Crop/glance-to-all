@@ -56,6 +56,63 @@ class Answerer:
 
 
 class LabTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pin_description_before_search_and_keep_additional_budget(self):
+        artwork_id = "760_27001"
+        description = f"exhibit:{artwork_id}:description"
+        pinned = [dict(payload(f"desc-{i}", i, artwork_id), parent_doc_id=description) for i in (1, 0)]
+        collection = dict(payload("collection", 0, artwork_id), parent_doc_id=f"exhibit:{artwork_id}:collection_description")
+        queries = []
+        prompts = []
+
+        def handle(request):
+            path = request.url.path
+            if request.method == "GET":
+                return httpx.Response(200, json=collection_info())
+            body = json.loads(request.content)
+            if path.endswith("/scroll"):
+                items = pinned if any(f["key"] == "parent_doc_id" for f in body["filter"]["must"]) else pinned + [collection]
+                return httpx.Response(200, json={"result": {
+                    "points": [{"payload": item} for item in items], "next_page_offset": None,
+                }})
+            if path == "/v1/embeddings":
+                return httpx.Response(200, json={"model": "text-embedding-3-small", "data": [{"index": 0, "embedding": [1, 0]}]})
+            if path.endswith("/query"):
+                filters = body["filter"]
+                queries.append(filters)
+                rows = [{"payload": collection, "score": 0.9}] if "must" in filters else []
+                return httpx.Response(200, json={"result": {"points": rows}})
+            self.assertEqual(path, "/v1/responses")
+            prompts.append(json.loads(body["input"]))
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "답변"}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
+            ]))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        lab = LabRuntime(RagSettings(embedding_dimensions=2, embedding_api_key="test", llm_api_key="test"), client=client)
+        self.addAsyncCleanup(lab.aclose)
+        for scope, enabled in (("room", True), ("corpus", True), ("room", False)):
+            with self.subTest(scope=scope, enabled=enabled):
+                sid = lab.create_session(artwork_id)["session_id"]
+                run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="어떤 뿔잔인가요?",
+                                    preset="baseline", retrieval_mode="dense", search_scope=scope,
+                                    final_k=1, pin_artwork_description=enabled)
+                events = [event async for event in lab.events(run)]
+                self.assertEqual(events[-1]["type"], "run_finished")
+                self.assertEqual(events[0]["data"]["settings"]["pin_artwork_description"], enabled)
+                retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
+                sources = next(e["data"]["sources"] for e in events if e["type"] == "sources")
+                fixed_ids = ["desc-0", "desc-1"] if enabled else []
+                other_ids = ["collection"] if scope == "room" else []
+                self.assertEqual([e["chunk_id"] for e in retrieval.get("pinned_evidence", [])], fixed_ids)
+                self.assertEqual([e["chunk_id"] for e in retrieval["evidence"]], other_ids)
+                self.assertEqual([e["chunk_id"] for e in prompts[-1]["evidence"]], fixed_ids + other_ids)
+                self.assertEqual(len(sources), len(fixed_ids + other_ids))
+                self.assertEqual(prompts[-1]["retrieval"]["status"], "found")
+                self.assertEqual("must" in queries[-1], scope == "room")
+                self.assertEqual(queries[-1].get("must_not", []),
+                                 [{"key": "chunk_id", "match": {"any": fixed_ids}}] if enabled else [])
+
     async def test_common_factory_preserves_lab_presets_trace_and_history(self):
         requests = []
 
@@ -95,7 +152,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         try:
             sid = lab.create_session("760_27001")["session_id"]
             intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline",
-                                      rerank_enabled=True)
+                                      rerank_enabled=True, pin_artwork_description=True)
             intro_events = [event async for event in lab.events(intro_run)]
             intro = load_precomputed_intros().get("760_27001", "ko-KR")
             self.assertEqual(intro_events[-1]["type"], "run_finished")

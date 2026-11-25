@@ -1,4 +1,5 @@
-"""Core 수명에 묶인 비동기 RAG 공급자 어댑터.
+"""
+Core 수명에 묶인 비동기 RAG 공급자 어댑터.
 
 호출자는 httpx.AsyncClient를 생성·종료합니다. 어댑터는 요청/스트림만 정리하며,
 키·요청 헤더·공급자 오류 원문을 예외에 포함하지 않습니다. 자동 재시도는 하지 않습니다.
@@ -19,7 +20,7 @@ from . import cohere
 from .config import RagConfigurationError, RagSettings, SearchScope
 from .lexical import BM25_CONTRACT_KEY, BM25_CORPUS_KEY, KiwiTextProcessor, bm25_index_matches, get_bm25_contract
 from .llm import request_data
-from .schemas import Decision, Evidence, ExhibitionRoom, RagAdapterError, RagRequest, RetrievalScope
+from .schemas import AdditionalEvidenceScope, Decision, Evidence, ExhibitionRoom, RagAdapterError, RagRequest, RetrievalScope
 from .trace import TraceObserver, observe, observe_stage
 
 OPENAI_URL = "https://api.openai.com/v1"
@@ -204,16 +205,35 @@ class _QdrantStore:
     @staticmethod
     def _filter(scope: RetrievalScope) -> dict | None:
         """
-        room은 동일 배열 원소의 전시관·전시실을 제한하고, corpus는 필터를 생략합니다.
+        room은 전시관·전시실을 제한합니다. 고정 청크 제외는 room·corpus 양쪽에 적용합니다.
         """
-        if scope.search_scope == SearchScope.CORPUS:
-            return None
-        if scope.room is None:
-            raise RagAdapterError("검색할 전시실이 확정되지 않았습니다")
-        return {"must": [{"nested": {"key": "metadata.rooms", "filter": {"must": [
-            {"key": "gallery", "match": {"value": scope.room.gallery}},
-            {"key": "room", "match": {"value": scope.room.room}},
-        ]}}}]}
+        filtering = {}
+        if scope.search_scope == SearchScope.ROOM:
+            if scope.room is None:
+                raise RagAdapterError("검색할 전시실이 확정되지 않았습니다")
+            filtering["must"] = [{
+                "nested": {
+                    "key": "metadata.rooms", 
+                    "filter": {
+                        "must": [{
+                            "key": "gallery",
+                            "match": {
+                                "value": scope.room.gallery
+                            }
+                        },
+                        {
+                            "key": "room",
+                            "match": {
+                                "value": scope.room.room
+                            }
+                        }]
+                    }
+                }
+            }]
+        if isinstance(scope, AdditionalEvidenceScope):
+            filtering["must_not"] = [{"key": "chunk_id", "match": {"any": list(scope.excluded_chunk_ids)}}]
+
+        return filtering or None
 
 
 class QdrantRoomScopeResolver(_QdrantStore):
@@ -221,18 +241,55 @@ class QdrantRoomScopeResolver(_QdrantStore):
     현재 작품의 전시품 설명만 조회하여 검색할 전시실 한 곳을 확정합니다.
     """
 
-    async def resolve(self, scope: RetrievalScope) -> RetrievalScope:
+    async def resolve(
+            self,
+            scope: RetrievalScope
+        ) -> RetrievalScope:
+        resolved, _ = await self._read_exhibit_chunks(scope, pin_description=False)
+        return resolved
+
+    async def resolve_with_descriptions(
+            self,
+            scope: RetrievalScope
+        ) -> tuple[RetrievalScope, tuple[Evidence, ...]]:
+        """
+        실험실에서는 같은 scroll에서 상설전시 설명 본문까지 읽습니다.
+        """
+        return await self._read_exhibit_chunks(scope, pin_description=True)
+
+    async def _read_exhibit_chunks(
+        self,
+        scope: RetrievalScope,
+        *,
+        pin_description: bool,
+    ) -> tuple[RetrievalScope, tuple[Evidence, ...]]:
         current_records = set(scope.record_ids)
+        descriptions = {f"exhibit:{record}:description": record for record in current_records}
+        pinned: dict[str, tuple[int, Evidence]] = {}
+        require_room = not pin_description or scope.search_scope == SearchScope.ROOM
         found_records: set[str] = set()
         rooms: set[ExhibitionRoom] = set()
         offsets: set[str] = set()
         offset = None
         count = 0
+
+        filtering = self._record_filter(scope)
+        filtering["must"].append({"key": "doc_type", "match": {"value": "exhibit"}})
+        fields = ["doc_type", "metadata.record_ids", "metadata.rooms"]
+        
+        if pin_description:
+            fields.extend(["parent_doc_id", "chunk_id", "chunk_index", "text", "title",
+                           "metadata.source", "metadata.source_url"])
+            if not require_room:
+                filtering["must"].append({"key": "parent_doc_id", "match": {"any": sorted(descriptions)}})
+
         while True:
-            filtering = self._record_filter(scope)
-            filtering["must"].append({"key": "doc_type", "match": {"value": "exhibit"}})
-            body = {"filter": filtering, "limit": 64, "with_vector": False,
-                    "with_payload": ["doc_type", "metadata.record_ids", "metadata.rooms"]}
+            body = {
+                "filter": filtering,
+                "limit": 64,
+                "with_vector": False,
+                "with_payload": fields
+            }
             if offset is not None:
                 body["offset"] = offset
 
@@ -243,6 +300,7 @@ class QdrantRoomScopeResolver(_QdrantStore):
                 points, next_offset = result["points"], result["next_page_offset"]
                 if not isinstance(points, list):
                     raise TypeError
+                
                 if next_offset is not None and (type(next_offset) not in (int, str) or not str(next_offset)):
                     raise TypeError
                 
@@ -261,6 +319,17 @@ class QdrantRoomScopeResolver(_QdrantStore):
                     matched = current_records.intersection(records)
                     if payload["doc_type"] != "exhibit" or not matched:
                         raise RagAdapterError("전시실 확인 자료가 현재 작품 범위를 벗어났습니다")
+                    
+                    if pin_description and payload["parent_doc_id"] in descriptions:
+                        item = Evidence.from_payload(payload)
+                        index = payload["chunk_index"]
+                        if (type(index) is not int or index < 0 or item.chunk_id in pinned
+                                or descriptions[item.parent_doc_id] not in matched):
+                            raise RagAdapterError("현재 작품의 고정 설명 청크가 올바르지 않습니다")
+                        
+                        pinned[item.chunk_id] = (index, item)
+                    if not require_room:
+                        continue
                     
                     locations = ExhibitionRoom.parse_many(metadata.get("rooms", []))
                     if len(set(locations)) != 1:
@@ -283,10 +352,13 @@ class QdrantRoomScopeResolver(_QdrantStore):
             
             offsets.add(marker)
             offset = next_offset
-        if found_records != current_records or len(rooms) != 1:
-            raise RagAdapterError("현재 작품의 전시품 설명과 전시실 정보를 확인할 수 없습니다")
-        
-        return replace(scope, room=next(iter(rooms)))
+        if require_room:
+            if found_records != current_records or len(rooms) != 1:
+                raise RagAdapterError("현재 작품의 전시품 설명과 전시실 정보를 확인할 수 없습니다")
+            
+            scope = replace(scope, room=next(iter(rooms)))
+        ordered = sorted(pinned.values(), key=lambda row: (row[1].parent_doc_id, row[0], row[1].chunk_id))
+        return scope, tuple(item for _, item in ordered)
 
 
 class QdrantDenseStore(_QdrantStore):
@@ -328,15 +400,27 @@ class QdrantDenseStore(_QdrantStore):
         if result.get("status") not in ("green", "yellow", "grey"):
             raise RagAdapterError("Qdrant: collection이 검색 가능한 상태가 아닙니다")
         
-        return {"collection": self.settings.qdrant_collection, "points_count": points,
-                "status": result["status"], "embedding_model": contract["embedding_model"],
-                "embedding_model_version": contract.get("embedding_model_version"),
-                "dimensions": contract["dimensions"], "distance": "Cosine"}
+        return {
+            "collection": self.settings.qdrant_collection,
+            "points_count": points,
+            "status": result["status"],
+            "embedding_model": contract["embedding_model"],
+            "embedding_model_version": contract.get("embedding_model_version"),
+            "dimensions": contract["dimensions"],
+            "distance": "Cosine"
+        }
 
-    async def search(self, vector: Sequence[float], scope: RetrievalScope, limit: int) -> Sequence[Evidence]:
+    async def search(
+            self,
+            vector: Sequence[float],
+            scope: RetrievalScope,
+            limit: int
+        ) -> Sequence[Evidence]:
         body = {
-            "query": list(vector), "limit": limit,
-            "with_payload": True, "with_vector": False,
+            "query": list(vector),
+            "limit": limit,
+            "with_payload": True,
+            "with_vector": False,
         }
         filtering = self._filter(scope)
         if filtering is not None:
@@ -346,23 +430,38 @@ class QdrantDenseStore(_QdrantStore):
             points = response["result"]["points"]
             if not isinstance(points, list):
                 raise TypeError
+            
             return [Evidence.from_payload(point["payload"], point["score"]) for point in points]
+        
         except (KeyError, TypeError):
             raise RagAdapterError("Qdrant: 검색 point/payload 형식 오류") from None
 
-    async def list_documents(self, scope: RetrievalScope, *, max_chunks: int = 500) -> dict:
-        """작품 연결 자료를 모두 읽고 부모 문서별로 묶습니다. 상한 초과는 명시적으로 거절합니다."""
+    async def list_documents(
+            self,
+            scope: RetrievalScope,
+            *,
+            max_chunks: int = 500
+        ) -> dict:
+        """
+        작품 연결 자료를 모두 읽고 부모 문서별로 묶습니다. 상한 초과는 명시적으로 거절합니다.
+        """
         if type(max_chunks) is not int or max_chunks < 1:
             raise ValueError("max_chunks는 양의 정수여야 합니다")
+        
         groups: dict[str, dict] = {}
         seen_chunks: set[str] = set()
         offsets: set[str] = set()
         offset = None
         while True:
-            body = {"filter": self._record_filter(scope), "limit": min(64, max_chunks - len(seen_chunks) + 1),
-                    "with_payload": True, "with_vector": False}
+            body = {
+                "filter": self._record_filter(scope),
+                "limit": min(64, max_chunks - len(seen_chunks) + 1),
+                "with_payload": True,
+                "with_vector": False
+            }
             if offset is not None:
                 body["offset"] = offset
+
             response = await self._request("/points/scroll", body)
             try:
                 result = response["result"]
@@ -370,40 +469,60 @@ class QdrantDenseStore(_QdrantStore):
                 next_offset = result["next_page_offset"]
                 if not isinstance(points, list):
                     raise TypeError
+                
                 if next_offset is not None and (type(next_offset) not in (int, str) or not str(next_offset)):
                     raise TypeError
+                
                 for point in points:
                     payload = point["payload"]
                     item = Evidence.from_payload(payload)
                     index = payload["chunk_index"]
                     if type(index) is not int or index < 0:
                         raise TypeError
+                    
                     if not set(item.record_ids).intersection(scope.record_ids):
                         raise RagAdapterError("Qdrant: 연결 자료가 요청한 작품 범위를 벗어났습니다")
+                    
                     if item.chunk_id in seen_chunks:
                         raise RagAdapterError("Qdrant: 연결 자료 조회에서 청크 ID가 중복됐습니다")
+                    
                     seen_chunks.add(item.chunk_id)
                     if len(seen_chunks) > max_chunks:
                         raise RagAdapterError("Qdrant: 연결 자료 개수가 조회 상한을 초과했습니다")
-                    info = {"parent_doc_id": item.parent_doc_id, "title": item.title,
-                            "doc_type": item.doc_type, "source": item.source, "source_url": item.source_url}
+                    
+                    info = {
+                        "parent_doc_id": item.parent_doc_id,
+                        "title": item.title,
+                        "doc_type": item.doc_type,
+                        "source": item.source,
+                        "source_url": item.source_url
+                    }
                     group = groups.setdefault(item.parent_doc_id, {**info, "chunks": []})
                     if any(group[key] != value for key, value in info.items()):
                         raise RagAdapterError("Qdrant: 같은 부모 문서의 메타데이터가 서로 다릅니다")
+                    
                     group["chunks"].append(payload)
             except (KeyError, TypeError, AttributeError):
                 raise RagAdapterError("Qdrant: 연결 자료 payload 또는 페이지 형식 오류") from None
+            
             if next_offset is None:
                 break
+
             marker = str(next_offset)
             if not points or marker in offsets:
                 raise RagAdapterError("Qdrant: 연결 자료 페이지가 반복되거나 진행하지 않습니다")
+            
             offsets.add(marker)
             offset = next_offset
         documents = sorted(groups.values(), key=lambda d: (d["doc_type"] != "exhibit", d["title"], d["parent_doc_id"]))
         for document in documents:
             document["chunks"].sort(key=lambda c: (c["chunk_index"], c["chunk_id"]))
-        return {"artwork_id": scope.artwork_id, "documents": documents, "total_chunks": len(seen_chunks)}
+
+        return {
+            "artwork_id": scope.artwork_id,
+            "documents": documents,
+            "total_chunks": len(seen_chunks)
+        }
 
 
 class QdrantBM25Store(_QdrantStore):
@@ -411,8 +530,14 @@ class QdrantBM25Store(_QdrantStore):
     Kiwi 질의를 Qdrant 1.20의 영속 full-text BM25 인덱스에서 검색합니다.
     """
 
-    def __init__(self, settings: RagSettings, client: httpx.AsyncClient, *,
-                 lexical_processor=None, observer: TraceObserver | None = None) -> None:
+    def __init__(
+            self,
+            settings: RagSettings,
+            client: httpx.AsyncClient,
+            *,
+            lexical_processor=None,
+            observer: TraceObserver | None = None
+        ) -> None:
         super().__init__(settings, client)
         self.lexical_processor = lexical_processor if lexical_processor is not None else KiwiTextProcessor()
         self.observer = observer
@@ -434,6 +559,7 @@ class QdrantBM25Store(_QdrantStore):
             points = result["points_count"]
             if not isinstance(contract, dict) or type(points) is not int or points < 0:
                 raise ValueError
+            
         except (KeyError, TypeError, AttributeError, ValueError):
             raise RagAdapterError("BM25: collection의 검색 텍스트 계약 또는 full-text 인덱스가 없습니다.") from None
         
@@ -456,13 +582,24 @@ class QdrantBM25Store(_QdrantStore):
         if result.get("status") not in ("green", "yellow", "grey"):
             raise RagAdapterError("Qdrant: collection이 검색 가능한 상태가 아닙니다")
         
-        return {"collection": self.settings.qdrant_collection, "points_count": points,
-                "status": result["status"], "field": self.settings.bm25_field,
-                "bm25_contract": contract, "bm25_corpus": corpus}
+        return {
+            "collection": self.settings.qdrant_collection,
+            "points_count": points,
+            "status": result["status"],
+            "field": self.settings.bm25_field,
+            "bm25_contract": contract,
+            "bm25_corpus": corpus
+        }
 
-    async def search(self, query: str, scope: RetrievalScope, limit: int) -> Sequence[Evidence]:
+    async def search(
+            self,
+            query: str,
+            scope: RetrievalScope,
+            limit: int
+        ) -> Sequence[Evidence]:
         if not isinstance(query, str):
             raise RagAdapterError("BM25: 검색 질의는 문자열이어야 합니다.")
+        
         filtering = self._filter(scope)
         with observe_stage(self.observer, "bm25_tokenization"):
             try:
@@ -472,20 +609,37 @@ class QdrantBM25Store(_QdrantStore):
             
             if not isinstance(lexical_query, str):
                 raise RagAdapterError("BM25: 토큰화 결과는 문자열이어야 합니다.")
+            
             lexical_query = lexical_query.strip()
-        observe(self.observer, "bm25_query", original_query=query, query=lexical_query,
-                field=self.settings.bm25_field, status="ready" if lexical_query else "empty")
+        observe(
+            self.observer,
+            "bm25_query",
+            original_query=query,
+            query=lexical_query,
+            field=self.settings.bm25_field,
+            status="ready" if lexical_query else "empty"
+        )
         
         if not lexical_query:
             return []
 
         with observe_stage(self.observer, "bm25_search"):
             body = {
-                "query": {"text": {"query": lexical_query,
-                    "scoring": {"bm25": {"k": self.settings.bm25_k1, "b": self.settings.bm25_b}}}},
+                "query": {
+                    "text": {
+                        "query": lexical_query,
+                        "scoring": {
+                            "bm25": {
+                                "k": self.settings.bm25_k1,
+                                "b": self.settings.bm25_b
+                            }
+                        }
+                    }
+                },
                 "using": self.settings.bm25_field,
                 "limit": limit,
-                "with_payload": True, "with_vector": False,
+                "with_payload": True,
+                "with_vector": False,
             }
             if filtering is not None:
                 body["filter"] = filtering
@@ -494,6 +648,7 @@ class QdrantBM25Store(_QdrantStore):
                 points = response["result"]["points"]
                 if not isinstance(points, list):
                     raise TypeError
+                
                 return [Evidence.from_payload(point["payload"], point["score"]) for point in points]
             except (KeyError, TypeError):
                 raise RagAdapterError("BM25: 검색 point/payload 형식 오류") from None
@@ -507,19 +662,27 @@ def _parse_decision(response: dict) -> Decision:
             probabilities, confidence = answer["probabilities"], answer["confidence"]
             if answer["type"] != "choice" or answer["choice"] not in ("yes", "no"):
                 raise ValueError
+            
             if not isinstance(probabilities, dict) or set(probabilities) != {"yes", "no"}:
                 raise ValueError
+            
             if any(not _finite_number(v) or not 0 <= v <= 1
                    for v in [*probabilities.values(), confidence]):
                 raise ValueError
+            
             if not math.isclose(sum(probabilities.values()), 1, abs_tol=0.001):
                 raise ValueError
+            
             choices[name] = answer["choice"] == "yes"
             confidences[name] = confidence
     except (KeyError, TypeError, ValueError):
         raise RagAdapterError("Jev: 두 Choice 판단·확률·confidence 응답 형식 오류") from None
-    return Decision(**choices, retrieval_confidence=confidences["needs_retrieval"],
-                    rewrite_confidence=confidences["needs_rewrite"])
+    
+    return Decision(
+        **choices,
+        retrieval_confidence=confidences["needs_retrieval"],
+        rewrite_confidence=confidences["needs_rewrite"]
+    )
 
 
 class JevDecisionModel:
@@ -527,7 +690,11 @@ class JevDecisionModel:
     한 요청에서 검색 필요성과 검색한다면 재작성할 필요성을 판단합니다.
     """
 
-    def __init__(self, settings: RagSettings, client: httpx.AsyncClient) -> None:
+    def __init__(
+            self,
+            settings: RagSettings,
+            client: httpx.AsyncClient
+        ) -> None:
         self.settings, self.client = settings, client
 
     async def decide(self, request: RagRequest) -> Decision:
@@ -594,7 +761,12 @@ class OpenAITextModel:
     Responses SSE를 delta로 변환합니다. 정상 완료와 오류·중단을 구분합니다.
     """
 
-    def __init__(self, settings: RagSettings, client: httpx.AsyncClient, model: str | None = None) -> None:
+    def __init__(
+            self,
+            settings: RagSettings,
+            client: httpx.AsyncClient,
+            model: str | None = None
+        ) -> None:
         self.settings, self.client = settings, client
         self.model = model or settings.llm_model
 
@@ -640,6 +812,7 @@ class OpenAITextModel:
                         completed = event.get("response")
                         if not isinstance(completed, dict) or completed.get("status") != "completed" or not has_text:
                             raise RagAdapterError("OpenAI: 정상 완료 상태 또는 답변 본문이 없습니다")
+                        
                         return
                     elif kind in {"error", "response.failed", "response.incomplete", "response.refusal.delta", "response.refusal.done"}:
                         raise RagAdapterError(f"OpenAI: 정상 완료 대신 {kind} 이벤트를 받았습니다")

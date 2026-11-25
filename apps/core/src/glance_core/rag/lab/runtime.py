@@ -17,7 +17,7 @@ from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
 from .. import cohere
-from ..adapters import OpenAITextModel, QdrantBM25Store, QdrantDenseStore
+from ..adapters import OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
 from ..llm import PromptAnswerGenerator
@@ -77,6 +77,7 @@ class LabRun:
     terminal: dict | None = None
     delivered: bool = False
     timings: dict[str, dict] = field(default_factory=dict)
+    pin_artwork_description: bool = False
 
     def event(self, kind: str, data: dict) -> dict:
         elapsed_ms = round((time.monotonic() - self.started) * 1000, 1)
@@ -363,7 +364,8 @@ class LabRuntime:
             search_scope: str | None = None,
             rerank_enabled: bool = False,
             prompt_mode: str = "zero_shot",
-            final_k: int | None = None
+            final_k: int | None = None,
+            pin_artwork_description: bool = False,
         ) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
@@ -424,7 +426,8 @@ class LabRuntime:
             reranker_model=s.reranker_model or cohere.DEFAULT_MODEL,
             final_k=final_k
         )
-        run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size))
+        run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size),
+                     pin_artwork_description=pin_artwork_description)
         session.active = run
         run.task = asyncio.create_task(self._produce(session, run, settings, kind, question, prompt_mode))
         return run
@@ -478,7 +481,8 @@ class LabRuntime:
                     1, session.history)
                 observer("run_started", {"session_id": session.session_id, "kind": kind,
                     "question": question, "artwork": {"id": session.artwork_id, "title": BY_ID[session.artwork_id]["title"]},
-                    "history": history_data(session.history), "settings": {**self.public_settings(settings), "prompt_mode": prompt_mode},
+                    "history": history_data(session.history), "settings": {**self.public_settings(settings),
+                        "prompt_mode": prompt_mode, "pin_artwork_description": run.pin_artwork_description},
                     "started_at": datetime.now(timezone.utc).isoformat(),
                     "prompt_sha256": {"answer": hashlib.sha256(ANSWER_PROMPTS[prompt_mode].encode()).hexdigest(),
                                       "rewrite": hashlib.sha256(REWRITE_INSTRUCTIONS.encode()).hexdigest()}})
@@ -488,6 +492,9 @@ class LabRuntime:
                 collection = await self._check_collections(settings.retrieval_mode)
                 observer("collection", {"collection": settings.qdrant_collection, "info": collection})
                 service = self.service_factory(settings, observer, prompt_mode)
+                if run.pin_artwork_description:
+                    resolver = QdrantRoomScopeResolver(settings, self.client)
+                    service.load_pinned_descriptions = resolver.resolve_with_descriptions
                 async with aclosing(service.stream_answer(
                     context, question, is_auto_commentary=(kind == "intro"), rerank_enabled=settings.rerank_enabled,
                 )) as stream:

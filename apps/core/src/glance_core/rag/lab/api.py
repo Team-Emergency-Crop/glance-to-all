@@ -50,6 +50,7 @@ class RunInput(BaseModel):
     retrieval_mode: Literal["dense", "bm25", "hybrid"] = "dense"
     search_scope: Literal["room", "corpus"] | None = None
     rerank_enabled: bool = Field(default=False, strict=True)
+    pin_artwork_description: bool = Field(default=False, strict=True)
     prompt_mode: Literal["zero_shot", "few_shot"] = "zero_shot"
     final_k: int | None = Field(default=None, ge=1, strict=True)
 
@@ -117,7 +118,8 @@ async def run(session_id: UUID, body: RunInput, request: Request):
         current = lab.start_run(str(session_id), run_id=str(body.run_id), kind=body.kind,
                                 question=body.question, preset=body.preset, retrieval_mode=body.retrieval_mode,
                                 search_scope=body.search_scope, rerank_enabled=body.rerank_enabled,
-                                prompt_mode=body.prompt_mode, final_k=body.final_k)
+                                prompt_mode=body.prompt_mode, final_k=body.final_k,
+                                pin_artwork_description=body.pin_artwork_description)
     except LabError as error:
         raise http_error(error) from error
 
