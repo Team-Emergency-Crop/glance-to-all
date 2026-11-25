@@ -13,7 +13,9 @@ java {
 }
 
 dependencies {
-    implementation("com.microsoft.onnxruntime:onnxruntime:1.22.0")
+    // Desktop natives must not reach an Android app; the app adds onnxruntime-android of the same version.
+    compileOnly("com.microsoft.onnxruntime:onnxruntime:1.22.0")
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.22.0")
     testImplementation(kotlin("test-junit"))
 }
 

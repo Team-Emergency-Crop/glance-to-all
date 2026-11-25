@@ -63,7 +63,7 @@ for (frame in framer.push(data, offset, length)) {
 
 추론·초기화 오류는 예외를 그대로 전달하고 진행 음성을 버린다. 이후 같은 processor는 입력을 거절한다. 호출부는 열린 서버 입력을 정리하고 처리기를 폐기해야 한다. 상한 시 reset이 실패하면 `Discarded` 이벤트 대신 예외가 전달되므로 오류 경로에서도 정리가 필요하다. 자동 재시작·장치 해제·VAD 자원 해제는 구현하지 않았다. 잘못된 프레임 크기는 추론 전에 거절하여 기존 후보를 훼손하지 않는다.
 
-클래스는 thread-safe하지 않다. SDK 콜백, VAD 처리, 종료를 한 직렬 처리 흐름으로 연결해야 한다. 콜백 배열을 비동기 큐에 넘기려면 그 시점에 유효 구간을 복사한다. 큐에는 상한이 필요하다. `AudioInputSession`을 사용하면 시도 식별자 검사는 모듈 안에서 수행한다. 어댑터는 콜백을 등록할 때 발급받은 식별자를 캡처하고, 늦은 콜백에 현재 식별자를 다시 붙이지 않아야 한다.
+`AudioInputProcessor`와 `AudioInputSession`은 thread-safe하지 않다. SDK 콜백과 직렬 추론 사이에는 아래 `AudioInputQueue`를 사용한다. 큐가 유효 PCM 구간 복사·적체 상한·중지 요청을 처리한다. `AudioInputSession`을 사용하면 시도 식별자 검사는 모듈 안에서 수행한다. 어댑터는 콜백을 등록할 때 발급받은 식별자와 큐를 캡처하고, 늦은 콜백에 현재 식별자나 새 큐를 다시 붙이지 않아야 한다.
 
 ## 입력 시작·중지·재시작
 
@@ -86,9 +86,51 @@ STARTING / AWAITING_PCM / RUNNING → stop 또는 fail → STOPPING
 - 어댑터가 캡처 정지, 진행 중 준비 작업 완료/취소와 늦게 얻은 자원 해제, VAD 해제를 모두 확인한 뒤 `stopped`를 호출한다. 준비 중 취소된 시도의 `prepared`는 false이며, 이때 전달한 VAD/캡처 자원도 어댑터가 해제해야 한다. `stopped`를 먼저 호출해 새 시도와 이전 자원의 수명이 겹치게 하면 안 된다.
 - 정리가 실패하면 `BLOCKED`가 된다. 새 관리자를 만들어 이를 우회하지 말고 통합부에서 전체 세션 종료와 실제 자원 회수를 처리한다. 정리가 성공한 입력 오류는 명시적으로 `start`해 복구하며 새 framer·processor와 새 VAD를 사용한다. 자동 재시작은 하지 않는다.
 
-SDK 준비/첫 PCM의 시간 제한, 준비 조건 상실·장치 해제 감지, 실제 캡처 정지·모델 해제, 비동기 큐의 상한은 어댑터 연결 시 구현한다. 이 관리자가 마이크를 직접 켜고 끄는 것은 아니다.
+SDK 준비/첫 PCM의 시간 제한, 준비 조건 상실·장치 해제 감지, 실제 캡처 정지·모델 해제는 어댑터 연결 시 구현한다. 비동기 입력 큐의 상한은 아래 `AudioInputQueue`가 담당한다. 이 관리자가 마이크를 직접 켜고 끄는 것은 아니다.
 
 Web과 맞춘 범위는 입력 오류 후 정리→명시적 복구, 이전 시도 차단, 발화 상한 시 캡처 유지다. 통합부는 stop/fail 때 열어 둔 미완성 서버 입력만 `speech_misfire` 또는 `candidate_cancel`로 닫고, 이미 제출한 질문·Core 연결·응답 재생을 유지해야 한다. **이 서버 연결은 아직 구현하지 않았다.** Web의 최초 관람 시작 실패·Core 끊김 때 전체 관람을 종료하는 정책, 정리 실패 시 전체 종료 역시 통합부의 책임이다. 따라서 Web 전체와 동일한 동작을 완성한 단계는 아니다.
+
+## 입력 큐: SDK 콜백과 추론 분리
+
+`AudioInputQueue(session, attempt)`는 **prepared가 성공한 입력 시도마다 새로 생성**한다. SDK 콜백은 `offer(data, offset, length)`만 호출하고, 별도 Audio 작업 스레드 하나가 `run(onEvent)`를 실행한다. `run`은 입력이 없으면 대기하고 stop/fail 때 끝나는 **블로킹 함수**다. UI·SDK 콜백 스레드에서 실행하거나 PCM마다 실행 작업을 추가하지 않는다. 큐는 스레드·Executor를 직접 생성하지 않으므로 실제 앱의 작업 스레드 소유권은 어댑터에 남는다.
+
+```text
+SDK 콜백 → queue.offer → 복사·1024바이트 프레임 조립·최대 8프레임
+Audio 작업 스레드 → queue.run → session.accept → VAD → 발화 이벤트
+UI 중지 / SDK 오류 → queue.stop / queue.fail → 대기 해제·추론 종료 대기
+  → run 반환 또는 예외 → 실제 캡처·모델 정리 → session.stopped(attempt)
+```
+
+- 처리 중인 프레임을 포함해 **8프레임(256ms)**까지 허용한다. SDK의 홀수 바이트 청크를 위해 불완전한 마지막 프레임 최대 1,023바이트는 별도로 보관한다. 이는 메모리/적체 상한이지 벽시계 시간 제한은 아니다.
+- `offer`는 유효 구간을 반환 전에 복사한다. 배열을 SDK가 재사용해도 영향을 받지 않는다. 상한 검사는 복사 전에 하며, 큰 청크를 일부만 받지 않는다. 새 청크로 완성되는 프레임이 8개 한도를 넘으면 `false`, `failure=OverflowException`이 된다. 이미 받은 대기 프레임·부분 프레임도 폐기하며 해당 입력 시도를 종료한다. 8개 자체는 허용한다.
+- 잘못된 offset/length 역시 `false`와 오류 상태로 처리한다. `false`면 캡처 중단·정리 절차를 시작해야 한다. 이미 닫힌 큐의 늦은 PCM은 구간 검증 전에 무시한다. `failure == null`인 `false`는 정상 stop 이후의 거절일 수 있다.
+- `stop`, `fail`, `offer`와 큐 상태 조회는 다른 스레드에서 호출할 수 있다. `run`은 한 번만 호출한다. 한 큐를 재시작하지 말고 새 Attempt·VAD·큐를 만든다.
+- stop/fail은 다음 프레임 처리를 차단한다. 실행 중인 추론은 강제 종료하지 않으며 반환된 이벤트를 큐의 유효 상태로 검사한다. 이미 전달을 시작한 콜백은 끝날 수 있으므로 **run이 끝나기 전 VAD를 close하거나 session.stopped를 호출하지 않는다.** 이벤트를 다른 비동기 큐에 넘기면 그 소비 지점에서도 Attempt를 검증한다.
+- `run`이 끝날 때 session을 STOPPING으로 바꾸고, 오류가 있으면 session에 기록한 뒤 작업 스레드에서 같은 예외를 던진다. 어댑터는 예외를 처리하고 실제 자원을 정리한다. `run` 중에는 `session.accept/stop/fail/stopped`를 다른 스레드에서 직접 호출하지 않는다. 중지·장치 오류는 큐에 전달한다. `session.stop(attempt)`는 이전 시도의 종료가 새 입력을 끊지 않도록 식별자를 검사한다.
+
+연결 예시의 SDK 등록·작업 스레드 실행·실제 자원 정리는 앱 스켈레톤에서 채울 부분이다.
+
+```kotlin
+// session.start → 새 VAD 준비 → session.prepared 성공 후:
+val queue = AudioInputQueue(session, attempt)
+// SDK PCM 콜백: queue.offer(data, offset, length)
+// SDK 오류 콜백: queue.fail(error)
+// UI 중지 요청: queue.stop()  (run과 같은 작업 스레드에 요청을 쌓지 않는다)
+
+// 별도 Audio 작업 스레드에서 한 번 실행:
+try {
+    queue.run { event ->
+        // 기존 AudioInputEvent를 순서대로 전달. 콜백에서 종료를 원하면 queue.stop().
+    }
+} catch (error: Exception) {
+    // 입력 오류 표시, 열어 둔 미완성 서버 입력 정리.
+} finally {
+    // 캡처와 진행 중 준비 작업을 완전히 정리하고 VAD를 해제한다.
+    // 완료 후 session.stopped(attempt, cleanupError)를 호출한다.
+}
+```
+
+입력 오류는 기존 계약대로 미완성 발화만 취소하며 이미 제출한 질문·Core 연결·재생을 닫지 않는다. 큐 자체는 Core 이벤트를 전송하지 않는다. **15초 발화 상한은 감지를 계속하지만, 입력 큐 초과는 입력 시도를 끝낸다.** SDK 한 번의 콜백이 256ms보다 큰 음성을 묶어 주는지도 실기기에서 확인해야 한다. 이 경우 추론 속도와 별개로 초과할 수 있으므로 실제 청크 크기·간격과 `outstandingFrames`를 측정한 뒤 상한을 조정한다.
 
 ## 검증 범위
 
@@ -110,7 +152,7 @@ Silero는 모델, 추론은 모델에 음성을 넣어 확률을 계산하는 �
 
 `SileroVad(modelBytes)`는 512샘플 앞에 이전 프레임의 64샘플 문맥을 붙이고, `[2,1,128]` 순환 상태를 다음 추론에 전달한다. `speechProbability`는 마지막 추론 확률이다. 일반 발화 종료에서는 경계 카운터만 비우고 모델 기억은 유지한다. 상한/reset에서는 모델 기억·64샘플 문맥·경계 카운터를 모두 비운다. 재시작마다 새 VAD를 준비하고, 수음·추론 종료 후 소유자가 `close()`한다. 입력 텐서와 추론 결과는 매번 해제하며, 프로세스 공용 OrtEnvironment는 이 객체가 닫지 않는다. 추론 실패 후 같은 VAD 재사용은 차단한다.
 
-의존성은 Web과 버전을 맞춘 `com.microsoft.onnxruntime:onnxruntime:1.22.0`이며 Gradle lockfile에 고정한다. 이는 **데스크톱 CPU용** 의존성이다. Android 통합 시 스켈레톤에서 `onnxruntime-android` 의존성으로 교체하고 ABI·패키징·기기 실행을 확인해야 하며 데스크톱 native 라이브러리를 그대로 APK에 넣지 않는다. [ORT Java 문서](https://onnxruntime.ai/docs/get-started/with-java.html) · [ORT Android 설치](https://onnxruntime.ai/docs/install/#install-on-android)
+의존성은 Web과 버전을 맞춘 `com.microsoft.onnxruntime:onnxruntime:1.22.0`이며 Gradle lockfile에 고정한다. 이는 **데스크톱 CPU용** 의존성이라 컴파일(`compileOnly`)과 테스트(`testImplementation`)에만 쓰며, 이 모듈에 의존하는 앱에는 전달되지 않는다. Android 앱은 같은 버전의 `com.microsoft.onnxruntime:onnxruntime-android`를 직접 추가하고 ABI·패키징·기기 실행을 확인한다. 추가하지 않으면 `SileroVad` 생성 시 클래스를 찾지 못한다. [ORT Java 문서](https://onnxruntime.ai/docs/get-started/with-java.html) · [ORT Android 설치](https://onnxruntime.ai/docs/install/#install-on-android)
 
 모델은 기존 Web 의존성의 `dist/silero_vad_v5.onnx`를 사용한다. 확인한 SHA-256은 `2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f`다. V6나 최신 upstream 파일로 임의 교체하지 않는다. 가중치와 원본 음성은 Git에 넣지 않는다.
 
@@ -127,7 +169,7 @@ node scripts/export-web-vad-reference.mjs $web $wav build/web-vad-reference
 
 내보내기 도구는 실제 Web FrameProcessor로 확률 시퀀스의 경계를 계산하고, 실제 Web Silero/ORT로 녹음의 프레임별 확률과 경계를 계산한다. 출력 PCM·CSV는 무시되는 `build/` 아래에 둔다. Kotlin 검사는 모델 해시 일치, 확률 오차 0.0001 미만, 프레임별 경계 일치, reset 후 새 모델과 일치, close 후 호출 거절, 실제 모델→입력 세션→완료 PCM 흐름을 검사한다. 비교 보고서는 `build/reports/tests/sileroTest/index.html`이다. 경로나 파일이 없으면 실패하며 모델 검증을 조용히 건너뛰지 않는다.
 
-2026-11-25 JDK 17에서 기본 39개와 실제 추론 비교 4개가 통과했다. 합성 확률 396프레임의 경계와 로컬 녹음 1개(197프레임)의 경계가 Web과 일치했고, 음성 확률의 최대 절대 오차는 약 `3.58e-7`이었다. 이는 제한된 회귀 비교이며 다양한 실제 한국어 질문의 정확도를 평가한 결과는 아니다.
+2026-11-25 JDK 17에서 기본 50개와 실제 추론 비교 4개가 통과했다. 기본 테스트에는 입력 큐 11개가 포함된다. SDK 배열 복사·홀수 청크 순서, 처리 중 프레임을 포함한 초과, 추론 도중 중지·늦은 이벤트 폐기, 캡처/추론/이벤트 오류, 대기 중 종료·작업 스레드 인터럽트, 재시작 시 이전 입력 차단을 검증했다. 합성 확률 396프레임의 경계와 로컬 녹음 1개(197프레임)의 경계가 Web과 일치했고, 음성 확률의 최대 절대 오차는 약 `3.58e-7`이었다. 이는 제한된 회귀 비교이며 다양한 실제 한국어 질문의 정확도를 평가한 결과는 아니다.
 
 이 비교는 Web 모델/경계 판정과의 비교다. Web 전체 입력·Core·재생의 동등성, 발화 의도/화자 구분, TTS 에코 제거, Android 속도·발열은 검증하지 않는다. 현재처럼 앞 여유가 부족한 초기 구간에서 실제 저장 길이를 세는 Kotlin과 고정 앞 여유를 예약하는 Web의 상한 도달 차이도 남아 있다.
 
@@ -151,7 +193,7 @@ Web의 발화 처리 정책을 먼저 구현하되, Web에서 동작한 결과�
 | TTS 재생 시 수음 중단 또는 출력 경로 변경 | 같은 세션에서 수음만 → 고정 TTS 동시 재생 → 재생 종료. 실제 출력 장치, 콜백 간격·바이트 수 기록 | 라우팅·오디오 포커스·SDK 제약 확인. AEC로 수음 중단을 해결하려 하지 않음 |
 | 우리 TTS가 질문으로 재유입 | 사람이 말하지 않고 동일 TTS를 낮음/보통/높음 볼륨으로 반복. VAD 확정 횟수와 TTS 문구 전사 여부 기록 | 입력 경로별 AEC 검토. 임계값 조정만으로 에코를 해결했다고 판정하지 않음 |
 | 에코 억제와 함께 사용자 말도 사라짐 | 같은 질문을 TTS 없이/재생 중 각각 발화. 첫음절·전사·끼어들기 지연 비교 | 에코만 있는 경우와 동시 발화 모두 개선되는 설정 선택 |
-| 추론 적체·끊김 | 프레임 처리 시간, 입력 간격, 큐 길이, 끊김 뒤 복구 기록 | Android 연결부에서 직렬 처리와 제한된 큐 적용. 상한 도달 시 입력 오류로 정리; 무한 적재 금지 |
+| 추론 적체·끊김 | 프레임 처리 시간, 입력 간격, 큐 길이, 끊김 뒤 복구 기록 | 구현한 AudioInputQueue를 Android 작업 스레드·SDK 콜백에 연결. 8프레임 초과 시 입력 오류로 정리; 실제 콜백 크기와 처리 속도로 한도 검증 |
 
 초기 시험은 각 조건을 같은 문장으로 10회 반복하는 것으로 제안한다. 최소 목표는 무발화 TTS 조건에서 잘못된 질문 제출 0회이며, 실제 사용자 질문 성공률과 끼어들기 지연도 함께 보고 판단한다. 10회 통과만으로 현장 신뢰성을 보장하지 않는다. 모델·SDK·Hi Rokid·펌웨어·폰·출력 볼륨·적용한 전처리 설정을 결과와 같이 남긴다. 원본 음성은 동의한 시험 데이터만 로컬에 보관하며 Git에 넣지 않는다.
 

@@ -73,6 +73,20 @@ class SileroIntegrationTest {
         assertFailsWith<IllegalStateException> { vad.reset() }
     }
 
+    @Test fun resetDuringSpeechStartsANewCandidate() {
+        val pcm = File(directory, "input.pcm").readBytes()
+        val rows = File(directory, "inference.csv").readLines().drop(1)
+        val start = rows.indexOfFirst { it.split(',')[2] == "1" }
+        assertTrue(start >= 0, "Use a recording that contains speech")
+        fun samples(index: Int) = Pcm16.toFloatSamples(pcm.copyOfRange(index * 1024, (index + 1) * 1024))
+        SileroVad(model()).use { vad ->
+            for (index in 0..start) vad.process(samples(index))
+            vad.reset() // The 15-second cap resets in the middle of speech.
+            assertTrue((start + 1 until minOf(start + 43, rows.size)).any { vad.process(samples(it)).startsSpeech },
+                "Speech that continues after a reset must be reported as a new candidate")
+        }
+    }
+
     @Test fun realModelRunsThroughInputSessionAndProducesPcm() {
         val session = AudioInputSession()
         val attempt = assertNotNull(session.start(true))

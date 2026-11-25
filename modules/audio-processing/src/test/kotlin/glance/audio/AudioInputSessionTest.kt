@@ -76,6 +76,69 @@ class AudioInputSessionTest {
         assertNull(session.failure)
     }
 
+    @Test fun staleVadCannotBeAdoptedWhileTheNextAttemptIsStarting() {
+        val session = AudioInputSession()
+        val old = assertNotNull(session.start(true))
+        session.stop()
+        session.stopped(old)
+        val fresh = assertNotNull(session.start(true))
+        val oldVad = FakeVad()
+        assertFalse(session.prepared(old, oldVad)) // Model loading that outlived its attempt.
+        assertEquals(AudioInputSession.State.STARTING, session.state)
+        val freshVad = FakeVad()
+        assertTrue(session.prepared(fresh, freshVad))
+        session.accept(fresh, frame()) {}
+        assertEquals(0, oldVad.calls)
+        assertEquals(1, freshVad.calls)
+    }
+
+    @Test fun staleCleanupCannotReleaseAnAttemptThatIsStillStopping() {
+        val session = AudioInputSession()
+        val old = assertNotNull(session.start(true))
+        session.stop()
+        session.stopped(old)
+        val fresh = assertNotNull(session.start(true))
+        session.stop()
+        assertFalse(session.stopped(old))
+        assertEquals(AudioInputSession.State.STOPPING, session.state)
+        assertNull(session.start(true))
+        assertTrue(session.stopped(fresh))
+        assertEquals(AudioInputSession.State.IDLE, session.state)
+    }
+
+    @Test fun cleanupAcknowledgementWithoutStopDoesNotEndRunningInput() {
+        val session = AudioInputSession()
+        val attempt = assertNotNull(session.start(true))
+        assertFalse(session.stopped(attempt))
+        assertEquals(AudioInputSession.State.STARTING, session.state)
+        val vad = FakeVad()
+        session.prepared(attempt, vad)
+        session.accept(attempt, frame()) {}
+        assertFalse(session.stopped(attempt))
+        assertEquals(AudioInputSession.State.RUNNING, session.state)
+        assertNull(session.start(true))
+        session.accept(attempt, frame()) {}
+        assertEquals(2, vad.calls)
+    }
+
+    @Test fun lateFailureDoesNotTurnNormalStopIntoErrorOrReplaceTheFirstCause() {
+        val session = AudioInputSession()
+        val normal = assertNotNull(session.start(true))
+        session.stop()
+        assertFalse(session.fail(normal, IllegalStateException("late capture error")))
+        assertNull(session.failure)
+        session.stopped(normal)
+        assertEquals(AudioInputSession.State.IDLE, session.state)
+
+        val failed = assertNotNull(session.start(true))
+        val first = IllegalStateException("first cause")
+        assertTrue(session.fail(failed, first))
+        assertFalse(session.fail(failed, IllegalStateException("second cause")))
+        assertSame(first, session.failure)
+        session.stopped(failed)
+        assertEquals(AudioInputSession.State.ERROR, session.state)
+    }
+
     @Test fun stopDiscardsConfirmedSpeechInsteadOfSubmittingItOnRestart() {
         val session = AudioInputSession()
         val old = assertNotNull(session.start(true))
