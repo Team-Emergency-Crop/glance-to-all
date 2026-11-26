@@ -15,7 +15,7 @@ class SmartphoneAdapter : DeviceAdapter {
   private val tag = "SmartphoneAdapter"
 
   // 폰은 항상 준비된 상태라서, 리스너가 붙으면 바로 onReady를 보낸다.
-  override var listener: DeviceListener? = null
+  @Volatile override var listener: DeviceListener? = null
     set(value) {
       field = value
       value?.onReady()
@@ -24,57 +24,38 @@ class SmartphoneAdapter : DeviceAdapter {
   // ---- 마이크 ----
   private val sampleRate = 16000
   private val frameBytes = 1024 // 32ms 분량 (512샘플 * 2byte), VAD 프레임과 동일
-  private var recorder: AudioRecord? = null
-  private var recordThread: Thread? = null
-  @Volatile private var recording = false
+  private val microphone = MicrophoneCapture(
+    createRecorder = ::createRecorder,
+    onCallbackError = { Log.e(tag, "마이크 이벤트 콜백 실패", it) },
+  )
 
-  @SuppressLint("MissingPermission") // 권한 요청은 화면(MainActivity)에서 처리
-  override fun startMic(onFrame: (ByteArray) -> Unit) {
-    if (recording) return
+  override fun startMic(attemptId: Long, onFrame: (ByteArray) -> Unit): Boolean =
+    microphone.start(attemptId, listener, onFrame)
+
+  override fun stopMic(attemptId: Long) = microphone.stop(attemptId)
+
+  @SuppressLint("MissingPermission") // 세션 화면에서 요청하며, 철회·시작 실패도 onMicError/onMicStopped로 전달한다.
+  private fun createRecorder(): PcmRecorder {
     val minBuf = AudioRecord.getMinBufferSize(
       sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
     )
+    check(minBuf > 0) { "16kHz mono PCM16 마이크 버퍼 조회 실패: $minBuf" }
     val rec = AudioRecord(
       MediaRecorder.AudioSource.MIC, sampleRate,
       AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
       maxOf(minBuf, frameBytes * 4)
     )
-    if (rec.state != AudioRecord.STATE_INITIALIZED) {
-      Log.e(tag, "AudioRecord 초기화 실패 (권한 확인)")
-      listener?.onError("AudioRecord 초기화 실패 (권한 확인)")
-      rec.release()
-      return
-    }
-    recorder = rec
-    recording = true
-    rec.startRecording()
-    recordThread = Thread {
-      val buf = ByteArray(frameBytes)
-      while (recording) {
-        val n = rec.read(buf, 0, buf.size)
-        if (n < 0) {
-          listener?.onError("마이크 read 오류: $n")
-          break
-        }
-        if (n > 0) onFrame(buf.copyOf(n))
+    return object : PcmRecorder {
+      override fun start() {
+        check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord 초기화 실패 (권한 확인)" }
+        rec.startRecording()
+        check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord 녹음 시작 실패" }
       }
-    }.also { it.start() }
-    listener?.onMicStarted(PcmFormat(sampleRate, 1, 16))
-    Log.d(tag, "startMic: 16kHz mono PCM16, ${frameBytes}B/frame")
-  }
-
-  override fun stopMic() {
-    if (!recording) return
-    recording = false
-    recordThread?.join(500)
-    recordThread = null
-    recorder?.let {
-      runCatching { it.stop() }
-      it.release()
+      override fun read(buffer: ByteArray): Int =
+        rec.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
+      override fun stop() = rec.stop()
+      override fun release() = rec.release()
     }
-    recorder = null
-    listener?.onMicStopped()
-    Log.d(tag, "stopMic")
   }
 
   // ---- 스피커 ----
@@ -152,7 +133,7 @@ class SmartphoneAdapter : DeviceAdapter {
   }
 
   override fun release() {
-    stopMic()
+    microphone.release()
     stopPlayback()
     track?.release()
     track = null

@@ -14,9 +14,11 @@ interface DeviceListener {
   /** 준비가 깨짐 (글라스 연결 끊김 등) */
   fun onNotReady(reason: String) {}
   /** 마이크 시작이 실제로 완료됨. 실제 PCM 형식을 함께 알려 준다. */
-  fun onMicStarted(format: PcmFormat) {}
-  /** 마이크 종료가 실제로 완료됨 */
-  fun onMicStopped() {}
+  fun onMicStarted(attemptId: Long, format: PcmFormat) {}
+  /** 해당 시도의 자원 정리가 끝남. cleanupError가 있으면 같은 어댑터로 재시작하지 않는다. */
+  fun onMicStopped(attemptId: Long, cleanupError: Exception?) {}
+  /** 마이크 오류. 이 이벤트 이후에도 onMicStopped를 기다려야 한다. */
+  fun onMicError(attemptId: Long, error: Exception) {}
   /** 오류 또는 끊김 */
   fun onError(message: String) {}
   /** 출력 장치(스피커, 이어폰, 글라스)가 바뀜 */
@@ -32,16 +34,22 @@ interface DeviceAdapter {
 
   /**
    * 마이크 시작. onFrame은 어댑터 내부 스레드에서 호출되며,
-   * 넘겨주는 배열은 호출마다 새로 복사한 것이라 재사용되지 않는다.
+   * 넘겨주는 배열은 호출마다 새로 복사한 것이라 재사용되지 않는다. 길이는 가변이다.
    * 형식은 16kHz mono PCM16LE (onMicStarted로 실제 값 확인).
+   * 호출자가 재사용하지 않는 attemptId를 먼저 저장한 뒤 호출한다. 콜백은 반환 전에도 올 수 있다.
+   * true이면 시작 실패를 포함해 onMicStopped를 한 번 보낸다.
+   * false이면 다른 시도가 정리 중이거나 release/정리 실패한 상태이며 콜백을 보내지 않는다.
+   * onFrame에서는 큐에 넣기만 하고, 추론이나 다른 오래 걸리는 작업을 하지 않는다.
    */
-  fun startMic(onFrame: (ByteArray) -> Unit)
-  fun stopMic()
+  fun startMic(attemptId: Long, onFrame: (ByteArray) -> Unit): Boolean
+  /** 중지 요청만 한다. 늦은 이전 시도의 요청은 무시한다. */
+  fun stopMic(attemptId: Long)
 
   fun playAudio(pcm: ByteArray, sampleRate: Int)
   fun stopPlayback()
 
   fun showText(title: String, body: String)
 
+  /** 새 입력을 영구 차단하고 중지를 요청한다. 진행 중 입력의 onMicStopped는 비동기로 온다. */
   fun release()
 }
