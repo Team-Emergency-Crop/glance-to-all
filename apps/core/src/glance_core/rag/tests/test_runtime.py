@@ -12,6 +12,7 @@ import httpx
 from glance.v1 import common_pb2
 
 from glance_core.rag import RagConfigurationError, SourcesFound, TextDelta, open_rag
+from glance_core.rag.adapters import QdrantRoomScopeResolver
 from glance_core.rag.prompt import REWRITE_INSTRUCTIONS
 from glance_core.rag.runtime import build_rag_service
 from glance_core.rag.schemas import RagAdapterError
@@ -25,6 +26,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.settings = settings(decision_api_key="")
         self.mapping = {"art-1": ["record-1"]}
+        self.exhibit_chunks = [payload()]
         self.requests = []
         self.empty = False
         self.fail_path = None
@@ -62,7 +64,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             points = [] if self.empty else [{"payload": payload(), "score": 0.8}]
             return httpx.Response(200, json={"result": {"points": points}})
         if path.endswith("/points/scroll"):
-            return httpx.Response(200, json={"result": {"points": [{"payload": payload()}], "next_page_offset": None}})
+            filters = json.loads(request.content)["filter"]["must"]
+            records = next(f["match"]["any"] for f in filters if f.get("key") == "metadata.record_ids")
+            points = [{"payload": chunk} for chunk in self.exhibit_chunks
+                      if set(records).intersection(chunk["metadata"]["record_ids"])]
+            return httpx.Response(200, json={"result": {"points": points, "next_page_offset": None}})
         if path == "/v1/systemone":
             return httpx.Response(200, json=self.decision_body)
         if path == "/v2/rerank":
@@ -117,6 +123,30 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(service.decision_model)
                 self.assertIsNotNone(service.rewriter)
         self.assertTrue(self.client.is_closed)
+
+    async def test_public_runtime_pins_current_artwork_across_turns(self):
+        self.mapping["art-2"] = ["record-2"]
+        self.exhibit_chunks = [
+            dict(payload(f"desc-{record}", record_id=record), parent_doc_id=f"exhibit:{record}:description")
+            for record in ("record-1", "record-2")
+        ]
+        async with self.open(final_k=1) as service:
+            for version, artwork in enumerate(("art-1", "art-2", "art-1"), 1):
+                with self.subTest(turn=version, artwork=artwork):
+                    context = make_context(artwork, turn_id=f"turn-{version}")
+                    context.ref.artwork_context_version = version
+                    events = [event async for event in service.stream_answer(context, "어떤 작품인가요?")]
+                    pinned_id = f"desc-{self.mapping[artwork][0]}"
+                    prompt = json.loads(json.loads(self.requests[-1].content)["input"])
+                    self.assertEqual([(item["chunk_id"], item["origin"]) for item in prompt["evidence"]],
+                                     [(pinned_id, "pinned_description"), ("chunk-a", "retrieval")])
+                    self.assertIsInstance(events[0], SourcesFound)
+                    self.assertEqual(len(events[0].sources), 2)
+                    self.assertIn(pinned_id, events[0].sources[0])
+                    self.assertIn("chunk-a", events[0].sources[1])
+                    search = next(r for r in reversed(self.requests) if r.url.path.endswith("/points/query"))
+                    self.assertEqual(json.loads(search.content)["filter"]["must_not"],
+                                     [{"key": "chunk_id", "match": {"any": [pinned_id]}}])
 
     async def test_public_runtime_serves_packaged_intro_without_turn_http_calls(self):
         # 기동 시 collection 검사는 유지하고, 적중한 턴에서만 외부 호출을 생략합니다.
@@ -294,7 +324,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.client.is_closed)
         self.assertTrue(self.client.is_closed)
 
-    async def test_public_and_direct_factory_have_equivalent_workflow_for_same_input(self):
+    async def test_public_and_direct_factory_have_equivalent_workflow_with_description_pinning(self):
         config = replace(self.settings, retrieval_policy="conditional", rewrite_mode="conditional",
                          retrieval_mode="hybrid", decision_api_key="decision-key")
         context = make_context()
@@ -312,6 +342,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         async with open_rag(self.mapping, settings=config) as public:
             direct = build_rag_service(config, client=self.client, artwork_to_record_ids=self.mapping,
                                        lexical_processor=self.lexical_processor)
+            direct.load_pinned_descriptions = QdrantRoomScopeResolver(config, self.client).resolve_with_descriptions
             for search, rewrite, retrieval_confidence, rewrite_confidence, expected_search, expected_rewrite in (
                 (False, True, 0.9, 0.16, False, False),
                 (False, False, 0.16, 0.9, True, False),

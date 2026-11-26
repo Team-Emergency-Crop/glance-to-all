@@ -77,12 +77,23 @@ Hybrid는 두 검색 모두 준비되어야 하며, 실패한 검색을 조용�
    연결 자료 목록은 검색 범위와 관계없이 현재 작품에 연결된 자료만 보여줍니다.
    적용한 범위는 `run_started.settings.search_scope`와 Retrieval의 `scope.search_scope`, 전시실은 `scope.room`,
    근거의 위치는 `rooms`, 현재 작품 연결 여부는 생성 프롬프트의 `linked_to_current_artwork`에서 확인합니다.
-   검색 후보 수와 최종 근거 수는 서버 설정을 사용하며 기본값은 분기당 20개·최종 5개입니다.
+   **최종 근거 수**에 답변 생성기에 전달할 최대 청크 수를 입력합니다. 비워 두면 서버 기본값(통상 5개)을
+   선택한 검색 방식의 후보 한도 안에서 적용합니다. 입력란에는 현재 기본값과 허용 범위가 표시됩니다.
+   설정한 최대 개수는 실행 기록에서, 실제 전달한 개수는 **검색 근거** 탭에서 확인할 수 있습니다.
+   **현재 작품 설명 고정**(기본 끔)을 켜면 검색할 때 현재 작품의 상설전시 설명을 청크 순서대로 먼저 확보합니다.
+   **추가 검색 근거 수**는 이 설명을 제외하고 Dense·BM25·Hybrid에서 선택할 최대 개수입니다.
+   소장품 설명과 배경 지식은 추가 검색에 포함됩니다. **검색 근거** 탭에서 고정 설명과 추가 검색 결과를 각각 확인할 수 있습니다.
+   같은 작품으로 새 대화를 두 번 시작해 같은 질문·프리셋에서 옵션만 바꾸면 비교할 수 있습니다.
+   사전 해설 적중 또는 조건부 검색 생략 시에는 고정 설명도 조회하지 않습니다.
    **검색 후보 재정렬**은 기본값이 끔입니다. 서버에 `RAG_RERANKER_API_KEY`를 설정하고
    `Cohere 사용`을 선택하면 검색 후보를 `RAG_RERANK_CANDIDATES`개까지 재정렬한 뒤 최종 근거를 고릅니다.
    기본 모델은 `rerank-v5.0-fast`이며 `RAG_RERANKER_MODEL`로 바꿀 수 있습니다.
    사전 해설 적중, 검색 생략, 빈 결과에서는 Cohere 호출을 건너뜁니다.
    실행 화면의 **Retrieval · 전체 → Cohere 재정렬**에 요청과 응답 검증에 걸린 시간이 ms로 표시됩니다.
+   **답변 생성 프롬프트**에서 기본 지침(Zero-shot) 또는 같은 지침에 답변 예시를 더한 Few-shot을 선택합니다.
+   같은 작품과 질문으로 비교할 때는 각 실행 전에 새 대화를 시작하고 검색 설정을 동일하게 맞춥니다.
+   Augmented Prompt의 답변 생성 요청에서 두 실행의 근거와 순서, 대화 이력이 일치하는지 확인할 수 있습니다.
+   사전 해설 적중 시에는 답변 생성 프롬프트가 사용되지 않습니다.
 4. 대화의 턴을 선택해 실제 Routing 판단·fallback·검색 질의·후보·최종 근거를 봅니다.
    Routing의 `raw_decision`에는 `retrieval_confidence`와 `rewrite_confidence`가 각각 남습니다.
    최종 `needs_retrieval`/`needs_rewrite`와 `retrieval_reason`/`rewrite_reason`을 함께 확인합니다.
@@ -206,6 +217,10 @@ Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_ra
 `preset=baseline|conditional`과 독립적입니다. 선택적인 `search_scope`는 `room` 또는 `corpus`입니다.
 생략하거나 null이면 서버 설정을 상속하며, 빈 문자열·다른 값은 422로 거절합니다.
 실행별 `rerank_enabled`는 boolean이며 생략하면 false입니다.
+선택적인 `final_k`는 1 이상의 정수입니다. Dense·BM25는 해당 분기의 후보 수, Hybrid는 두 분기 후보 수 중 큰 값까지 허용합니다.
+재정렬을 켜면 재정렬 후보 수도 상한에 적용됩니다. 명시한 값이 범위를 벗어나면 422를 반환합니다.
+실행별 `prompt_mode`는 `zero_shot`(기본값) 또는 `few_shot`입니다. 선택값과 지침 해시는
+`run_started.settings.prompt_mode`와 `run_started.prompt_sha256.answer`에 기록됩니다.
 서버는 실행별 `RagSettings` 사본에 선택값을 적용하고 `public_settings`와 `run_started`에 실제 값을 남깁니다.
 실행 POST는 `run_started`, 단계별 관찰 이벤트, `text_delta`, 종료 이벤트를 한 스트림으로
 보냅니다. 모든 이벤트에는 `run_id`, 실행 내 순번 `seq`, `type`, `data`와 서버의 실행 시작부터

@@ -24,28 +24,41 @@ from .service import RagService, RetrievalWorkflow
 from .trace import TraceObserver
 
 
-def build_retriever(settings: RagSettings, *, client: httpx.AsyncClient,
-                    observer: TraceObserver | None = None, lexical_processor=None,
-                    reranker: Reranker | None = None) -> ConfigurableRetriever:
+def build_retriever(
+        settings: RagSettings,
+        *,
+        client: httpx.AsyncClient,
+        observer: TraceObserver | None = None,
+        lexical_processor=None,
+        reranker: Reranker | None = None
+    ) -> ConfigurableRetriever:
     """운영·평가가 공유하는 검색기. 검색 전용 실행은 생성·판단 키를 요구하지 않습니다."""
     if client.is_closed:
         raise RagConfigurationError("검색 조립에는 열린 HTTP 클라이언트가 필요합니다")
+    
     dense = settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID)
     bm25 = settings.retrieval_mode in (RetrievalMode.BM25, RetrievalMode.HYBRID)
     if dense and not settings.embedding_api_key.strip():
         raise RagConfigurationError("필수 RAG 설정 누락: RAG_EMBEDDING_API_KEY")
+    
     return ConfigurableRetriever(
-        settings, embedder=OpenAIQueryEmbedder(settings, client, observer=observer) if dense else None,
+        settings,
+        embedder=OpenAIQueryEmbedder(settings, client, observer=observer) if dense else None,
         dense_store=QdrantDenseStore(settings, client) if dense else None,
         bm25_store=QdrantBM25Store(settings, client, lexical_processor=lexical_processor, observer=observer) if bm25 else None,
-        reranker=reranker, observer=observer,
+        reranker=reranker,
+        observer=observer,
     )
 
 
 def _retrieval_components(
-    settings: RagSettings, *, client: httpx.AsyncClient,
+    settings: RagSettings,
+    *,
+    client: httpx.AsyncClient,
     artwork_to_record_ids: Mapping[str, Sequence[str]],
-    observer: TraceObserver | None = None, lexical_processor=None, reranker: Reranker | None = None,
+    observer: TraceObserver | None = None,
+    lexical_processor=None,
+    reranker: Reranker | None = None,
 ) -> dict:
     """
     검색에 필요한 의존성만 검증·조립합니다. 네트워크 호출이나 종료는 하지 않습니다.
@@ -71,35 +84,55 @@ def _retrieval_components(
     
     return dict(
         settings=settings, resolver=resolver,
-        retriever=build_retriever(settings, client=client, observer=observer,
-                                  lexical_processor=lexical_processor, reranker=reranker),
+        retriever=build_retriever(
+            settings,
+            client=client,
+            observer=observer,
+            lexical_processor=lexical_processor,
+            reranker=reranker
+        ),
         room_resolver=QdrantRoomScopeResolver(settings, client),
         decision_model=JevDecisionModel(settings, client) if settings.requires_decision else None,
         rewriter=PromptQueryRewriter(
-            OpenAITextModel(settings, client, model=settings.rewrite_model), observer=observer,
+            OpenAITextModel(
+                settings,
+                client,
+                model=settings.rewrite_model
+            ),
+            observer=observer,
         ) if settings.rewrite_mode != RewriteMode.OFF else None,
         observer=observer,
     )
 
 
 def build_retrieval_workflow(
-    settings: RagSettings, *, client: httpx.AsyncClient,
+    settings: RagSettings,
+    *,
+    client: httpx.AsyncClient,
     artwork_to_record_ids: Mapping[str, Sequence[str]],
-    observer: TraceObserver | None = None, lexical_processor=None,
+    observer: TraceObserver | None = None,
+    lexical_processor=None,
 ) -> RetrievalWorkflow:
     """
     Generator 없이 공통 판단·재작성·검색만 조립합니다.
     """
     return RetrievalWorkflow(**_retrieval_components(
-        settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
-        observer=observer, lexical_processor=lexical_processor,
+        settings,
+        client=client,
+        artwork_to_record_ids=artwork_to_record_ids,
+        observer=observer,
+        lexical_processor=lexical_processor,
     ))
 
 
 def build_rag_service(
-    settings: RagSettings, *, client: httpx.AsyncClient,
+    settings: RagSettings,
+    *,
+    client: httpx.AsyncClient,
     artwork_to_record_ids: Mapping[str, Sequence[str]],
-    observer: TraceObserver | None = None, lexical_processor=None, reranker: Reranker | None = None,
+    observer: TraceObserver | None = None,
+    lexical_processor=None,
+    reranker: Reranker | None = None,
 ) -> RagService:
     """
     공통 검색 workflow에 답변 생성기를 연결합니다.
@@ -113,8 +146,14 @@ def build_rag_service(
         reranker = CohereReranker(settings, client)
     
     return RagService(
-        **_retrieval_components(settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
-                               observer=observer, lexical_processor=lexical_processor, reranker=reranker),
+        **_retrieval_components(
+            settings,
+            client=client,
+            artwork_to_record_ids=artwork_to_record_ids,
+            observer=observer,
+            lexical_processor=lexical_processor,
+            reranker=reranker
+        ),
         generator=PromptAnswerGenerator(OpenAITextModel(settings, client), observer=observer),
     )
 
@@ -131,6 +170,7 @@ async def open_rag(
     - 설정을 생략하면 RAG_* 환경변수를 읽습니다.
     - Dense·BM25·Hybrid 검색 방식, always/conditional 검색 정책과 off/always/conditional 재작성을 조합합니다.
     - 조건부 정책이 하나라도 있으면 Jev 판단과 RAG_DECISION_API_KEY가 필요합니다.
+    - 작품을 검색하는 턴에는 현재 작품의 상설전시 설명을 고정하고 final_k개의 추가 근거를 검색합니다.
     - 시작 시 기존 collection만 조회하며, 모델 호출·색인 생성은 하지 않습니다. 초기화 실패와 취소도 그대로 전파합니다.
     - 반환 스트림과 진행 중인 Core 턴은 이 블록을 나가기 전에 정리해야 합니다.
     """
@@ -144,8 +184,14 @@ async def open_rag(
         processor = None
         if settings.retrieval_mode != RetrievalMode.DENSE:
             processor = await create_warmed_kiwi_processor()
-        service = build_rag_service(settings, client=client, artwork_to_record_ids=artwork_to_record_ids,
-                                    lexical_processor=processor)
+            
+        service = build_rag_service(
+            settings,
+            client=client,
+            artwork_to_record_ids=artwork_to_record_ids,
+            lexical_processor=processor
+        )
+        service.load_pinned_descriptions = QdrantRoomScopeResolver(settings, client).resolve_with_descriptions
         
         async with asyncio.timeout(settings.timeout_seconds):
             if settings.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID):

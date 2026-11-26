@@ -1,6 +1,7 @@
 """실험실의 HTTP·history·메모리 제한·취소를 대역으로 확인합니다. 외부 API는 호출하지 않습니다."""
 
 import asyncio
+import hashlib
 import json
 import time
 import unittest
@@ -16,6 +17,7 @@ from glance_core.rag.config import RagSettings
 from glance_core.rag.lab.api import LabStreamResponse, router
 from glance_core.rag.lab.runtime import LabError, LabLimits, LabRun, LabRuntime, history_data
 from glance_core.rag.lab.scenarios import SCENARIOS
+from glance_core.rag.prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT
 from glance_core.rag.schemas import RagAdapterError, TextDelta
 from glance_core.rag.trace import observe_stage
 from glance_core.rag.tests.test_adapters import ByteStream, collection_info, decision_response, event_bytes, payload
@@ -54,6 +56,63 @@ class Answerer:
 
 
 class LabTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pin_description_before_search_and_keep_additional_budget(self):
+        artwork_id = "760_27001"
+        description = f"exhibit:{artwork_id}:description"
+        pinned = [dict(payload(f"desc-{i}", i, artwork_id), parent_doc_id=description) for i in (1, 0)]
+        collection = dict(payload("collection", 0, artwork_id), parent_doc_id=f"exhibit:{artwork_id}:collection_description")
+        queries = []
+        prompts = []
+
+        def handle(request):
+            path = request.url.path
+            if request.method == "GET":
+                return httpx.Response(200, json=collection_info())
+            body = json.loads(request.content)
+            if path.endswith("/scroll"):
+                items = pinned if any(f["key"] == "parent_doc_id" for f in body["filter"]["must"]) else pinned + [collection]
+                return httpx.Response(200, json={"result": {
+                    "points": [{"payload": item} for item in items], "next_page_offset": None,
+                }})
+            if path == "/v1/embeddings":
+                return httpx.Response(200, json={"model": "text-embedding-3-small", "data": [{"index": 0, "embedding": [1, 0]}]})
+            if path.endswith("/query"):
+                filters = body["filter"]
+                queries.append(filters)
+                rows = [{"payload": collection, "score": 0.9}] if "must" in filters else []
+                return httpx.Response(200, json={"result": {"points": rows}})
+            self.assertEqual(path, "/v1/responses")
+            prompts.append(json.loads(body["input"]))
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "답변"}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
+            ]))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        lab = LabRuntime(RagSettings(embedding_dimensions=2, embedding_api_key="test", llm_api_key="test"), client=client)
+        self.addAsyncCleanup(lab.aclose)
+        for scope, enabled in (("room", True), ("corpus", True), ("room", False)):
+            with self.subTest(scope=scope, enabled=enabled):
+                sid = lab.create_session(artwork_id)["session_id"]
+                run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="어떤 뿔잔인가요?",
+                                    preset="baseline", retrieval_mode="dense", search_scope=scope,
+                                    final_k=1, pin_artwork_description=enabled)
+                events = [event async for event in lab.events(run)]
+                self.assertEqual(events[-1]["type"], "run_finished")
+                self.assertEqual(events[0]["data"]["settings"]["pin_artwork_description"], enabled)
+                retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
+                sources = next(e["data"]["sources"] for e in events if e["type"] == "sources")
+                fixed_ids = ["desc-0", "desc-1"] if enabled else []
+                other_ids = ["collection"] if scope == "room" else []
+                self.assertEqual([e["chunk_id"] for e in retrieval.get("pinned_evidence", [])], fixed_ids)
+                self.assertEqual([e["chunk_id"] for e in retrieval["evidence"]], other_ids)
+                self.assertEqual([e["chunk_id"] for e in prompts[-1]["evidence"]], fixed_ids + other_ids)
+                self.assertEqual(len(sources), len(fixed_ids + other_ids))
+                self.assertEqual(prompts[-1]["retrieval"]["status"], "found")
+                self.assertEqual("must" in queries[-1], scope == "room")
+                self.assertEqual(queries[-1].get("must_not", []),
+                                 [{"key": "chunk_id", "match": {"any": fixed_ids}}] if enabled else [])
+
     async def test_common_factory_preserves_lab_presets_trace_and_history(self):
         requests = []
 
@@ -93,7 +152,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         try:
             sid = lab.create_session("760_27001")["session_id"]
             intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline",
-                                      rerank_enabled=True)
+                                      rerank_enabled=True, pin_artwork_description=True)
             intro_events = [event async for event in lab.events(intro_run)]
             intro = load_precomputed_intros().get("760_27001", "ko-KR")
             self.assertEqual(intro_events[-1]["type"], "run_finished")
@@ -107,19 +166,27 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             # Lab은 실행 전 collection 확인을 유지하되, 적중한 해설의 검색·모델 POST는 없습니다.
             self.assertEqual([request.method for request in requests], ["GET"])
             for index, preset in enumerate(("baseline", "conditional")):
+                mode = "few_shot" if index == 0 else "zero_shot"
+                instructions = ANSWER_INSTRUCTIONS_FEW_SHOT if index == 0 else ANSWER_INSTRUCTIONS
                 run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?",
-                                    preset=preset, rerank_enabled=index == 0)
+                                    preset=preset, rerank_enabled=index == 0, prompt_mode=mode,
+                                    final_k=1 if index == 0 else None)
                 events = [event async for event in lab.events(run)]
                 self.assertEqual(events[-1]["type"], "run_finished")
                 decision = next(e["data"] for e in events if e["type"] == "decision")
                 self.assertEqual(decision["status"], "skipped" if index == 0 else "applied")
                 prompts = [e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer"]
                 self.assertEqual(len(prompts), 1)
+                self.assertEqual(prompts[0]["instructions"], instructions)
+                self.assertEqual(json.loads(requests[-1].content)["instructions"], instructions)
+                self.assertEqual(events[0]["data"]["settings"]["prompt_mode"], mode)
+                self.assertEqual(events[0]["data"]["prompt_sha256"]["answer"], hashlib.sha256(instructions.encode()).hexdigest())
                 actual = json.loads(prompts[0]["input_text"])
                 self.assertEqual(len(actual["recent_dialogue"]), 1 + index * 2)
                 self.assertEqual(actual["recent_dialogue"][0], {"role": "assistant", "text": intro.text})
                 self.assertFalse(any(event["type"] == "auto_commentary" for event in events))
-                self.assertTrue(actual["evidence"])
+                self.assertEqual(len(actual["evidence"]), 1 if index == 0 else 2)
+                self.assertEqual(events[0]["data"]["settings"]["final_k"], 1 if index == 0 else 5)
                 self.assertEqual(actual["evidence"][0]["chunk_id"], "chunk-b" if index == 0 else "chunk-a")
                 retrieval = next(e["data"] for e in events if e["type"] == "retrieval")
                 self.assertEqual(retrieval["evidence"][0]["record_ids"], ("760_27001",))
@@ -149,7 +216,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.answerer = Answerer()
         self.settings_seen = []
 
-        def factory(settings, observer):
+        def factory(settings, observer, prompt_mode):
             self.settings_seen.append(settings)
             return self.answerer
 
@@ -181,6 +248,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["type"], "run_finished")
         self.assertEqual([e["seq"] for e in events], list(range(len(events))))
         self.assertEqual(events[0]["data"]["history"], [])
+        self.assertEqual(events[0]["data"]["settings"]["prompt_mode"], "zero_shot")
         self.assertEqual(len(history_data(self.lab.get_session(self.sid).history)), 2)
         self.assertFalse(self.answerer.auto_flags[-1])
         self.assertIsNone(self.lab.get_session(self.sid).active)
@@ -306,6 +374,22 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             "run_id": str(uuid4()), "kind": "intro", "retrieval_mode": "invalid"})
         self.assertEqual(response.status_code, 422)
 
+    async def test_api_final_k_override_and_bounds(self):
+        self.lab.settings = replace(self.lab.settings, bm25_candidates=3, rerank_candidates=6, reranker_api_key="test")
+        self.lab.bm25_store = Store()
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        body = {"kind": "question", "question": "질문", "preset": "baseline"}
+        for mode, rerank, limit in (("dense", False, 20), ("bm25", False, 3), ("hybrid", True, 6)):
+            options = {**body, "retrieval_mode": mode, "rerank_enabled": rerank}
+            for invalid in (0, -1, 1.5, True, "2", limit + 1):
+                with self.subTest(mode=mode, invalid=invalid):
+                    response = await self.client.post(path, json={**options, "run_id": str(uuid4()), "final_k": invalid})
+                    self.assertEqual(response.status_code, 422)
+            response = await self.client.post(path, json={**options, "run_id": str(uuid4()), "final_k": limit})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.settings_seen[-1].final_k, limit)
+        self.assertEqual(self.lab.settings.final_k, 5)
+
     async def test_startup_prepares_kiwi_for_selectable_modes_with_dense_default(self):
         with patch.dict("os.environ", {"RAG_LLM_API_KEY": "test", "RAG_RETRIEVAL_MODE": "dense"}, clear=True), \
                 patch("glance_core.rag.lexical.KiwiTextProcessor") as factory:
@@ -324,8 +408,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         lab = LabRuntime(self.lab.settings, client=client, lexical_processor=processor)
         try:
             with patch("glance_core.rag.lab.runtime.build_rag_service", return_value=self.answerer) as factory:
-                lab._make_service(replace(lab.settings, retrieval_mode="bm25"), lambda *_: None)
-                lab._make_service(replace(lab.settings, retrieval_mode="hybrid"), lambda *_: None)
+                lab._make_service(replace(lab.settings, retrieval_mode="bm25"), lambda *_: None, "zero_shot")
+                lab._make_service(replace(lab.settings, retrieval_mode="hybrid"), lambda *_: None, "zero_shot")
             self.assertEqual(factory.call_count, 2)
             self.assertTrue(all(call.kwargs["lexical_processor"] is processor for call in factory.call_args_list))
         finally:
@@ -471,7 +555,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                     started.set()
                     await asyncio.Event().wait()
 
-        self.lab.service_factory = lambda settings, observer: TimedAnswerer(observer)
+        self.lab.service_factory = lambda settings, observer, prompt_mode: TimedAnswerer(observer)
         run = self.start_run()
         await asyncio.wait_for(started.wait(), 1)
         await self.lab.cancel(self.sid, run.run_id)

@@ -3,7 +3,7 @@ import "./rag-lab.css";
 import {
   LAB_API, RETRIEVAL_LABELS, SEARCH_SCOPE_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
   requestJson, runRetrievalMode, runSearchScope, streamRun,
-  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type RetrievalMode, type SearchScope,
+  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type PromptMode, type RetrievalMode, type SearchScope,
 } from "./rag-lab/client";
 import { RunClock, formatStageTiming } from "./rag-lab/timing";
 
@@ -17,6 +17,9 @@ const artworkInput = element<HTMLSelectElement>("artwork");
 const presetInput = element<HTMLSelectElement>("preset");
 const modeInput = element<HTMLSelectElement>("retrieval-mode");
 const rerankInput = element<HTMLSelectElement>("reranking");
+const pinInput = element<HTMLSelectElement>("pin-description");
+const finalKInput = element<HTMLInputElement>("final-k");
+const promptInput = element<HTMLSelectElement>("prompt-mode");
 const scopeInput = element<HTMLSelectElement>("search-scope");
 const questionInput = element<HTMLTextAreaElement>("question");
 const introButton = element<HTMLButtonElement>("generate-intro");
@@ -67,7 +70,12 @@ function runConfigurationLabel(run: LabRun): string {
   const label = scope ? `설정 범위: ${SEARCH_SCOPE_LABELS[scope]}` : "검색 범위 미기록";
   const skipped = latest(run, "retrieval")?.data.status === "not_requested" ? " · 검색 생략" : "";
   const rerank = run.rerank_enabled ? " · Cohere 재정렬 켬" : "";
-  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped}`;
+  const prompt = run.prompt_mode === "few_shot" ? "Few-shot" : "Zero-shot";
+  const settings = object(latest(run, "run_started")?.data.settings);
+  const finalK = settings.final_k ?? run.final_k;
+  const pinned = settings.pin_artwork_description ?? run.pin_artwork_description;
+  const limit = typeof finalK === "number" ? ` · ${pinned ? "추가 " : ""}근거 최대 ${finalK}개` : "";
+  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped} · ${prompt}${pinned ? " · 작품 설명 고정" : ""}${limit}`;
 }
 function renderModeStatus(): void {
   const ready = modeReadiness(status, selectedMode()), label = RETRIEVAL_LABELS[selectedMode()];
@@ -95,10 +103,22 @@ function updateControls(): void {
   modeInput.disabled = active !== null || closingRuns > 0;
   scopeInput.disabled = !status || preparing || active !== null || closingRuns > 0;
   rerankInput.disabled = scopeInput.disabled;
+  pinInput.disabled = scopeInput.disabled;
+  element("final-k-label").textContent = pinInput.value === "on" ? "추가 검색 근거 수" : "최종 근거 수";
+  promptInput.disabled = scopeInput.disabled;
   const cohereOption = rerankInput.options[1];
   cohereOption.disabled = !status?.configured.reranker;
   cohereOption.textContent = status && cohereOption.disabled ? "Cohere · 키 미설정" : "Cohere 사용";
   if (cohereOption.disabled) rerankInput.value = "off";
+  const modeLimit = status?.modes?.[selectedMode()]?.final_k_limit;
+  const rerankLimit = status?.settings.rerank_candidates;
+  const defaultK = status?.settings.final_k;
+  finalKInput.disabled = scopeInput.disabled || modeLimit === undefined;
+  if (modeLimit !== undefined && typeof defaultK === "number") {
+    const limit = rerankInput.value === "on" && typeof rerankLimit === "number" ? Math.min(modeLimit, rerankLimit) : modeLimit;
+    finalKInput.max = String(limit);
+    finalKInput.placeholder = `기본 ${Math.min(defaultK, limit)} (1~${limit})`;
+  }
   newSessionButton.disabled = !currentExhibit() || preparing;
   element("question-length").textContent = `${questionInput.value.length.toLocaleString()} / 2,000`;
   element<HTMLButtonElement>("download-selected").disabled = !log.find(selectedRunId);
@@ -232,11 +252,29 @@ function renderEvidence(target: HTMLElement, run: LabRun): void {
   const retrieval = latest(run, "retrieval");
   const candidates = compareCandidates(run), mode = runRetrievalMode(run);
   if (retrieval) target.append(node("p", `검색 상태: ${text(retrieval.data.status)}${retrieval.data.reason ? ` · ${text(retrieval.data.reason)}` : ""}`, "note"));
+  const sent = run.events.some(event => event.type === "prompt" && event.data.purpose === "answer");
+  const pinned = list(retrieval?.data.pinned_evidence);
+  if (sent && Array.isArray(retrieval?.data.evidence)) {
+    const count = retrieval.data.evidence.length;
+    const summary = Array.isArray(retrieval.data.pinned_evidence)
+      ? `답변 생성 근거 · 고정 작품 설명 ${pinned.length}개 + 추가 검색 ${count}개`
+      : `답변 생성에 실제 전달한 근거 ${count}개`;
+    target.append(node("p", summary, "note"));
+  }
+  for (const row of pinned) {
+    const section = card(`고정 작품 설명 · ${text(row.title)}`);
+    section.append(node("p", text(row.text)), node("p", text(row.source), "note"),
+      node("p", text(row.chunk_id), "evidence-id"));
+    const link = safeLink(row.source_url);
+    if (link) section.append(link);
+    target.append(section);
+  }
   if (!candidates.length) {
+    if (pinned.length) return;
     addEmpty(target, retrieval ? "이 실행에는 검색 근거가 없습니다. 검색 생략·검색 불가·빈 결과는 실행 과정 탭에서 구분할 수 있습니다." : "검색 결과가 아직 없습니다.");
     return;
   }
-  target.append(node("p", `${runConfigurationLabel(run)} · 검색 후보 ${candidates.length}개 · 생성에 전달한 근거 ${candidates.filter(row => row.selected).length}개`, "note"));
+  target.append(node("p", `검색 후보 ${candidates.length}개`, "note"));
   const columns = mode === "hybrid" ? ["dense", "bm25", "rrf"] as const : [mode];
   const labels = { dense: "Dense 순위 / 코사인 점수", bm25: "BM25 순위 / 원점수", rrf: "결합 순위 / RRF 점수" };
   const rankText = (value: CandidateRank | undefined) => value ? `#${value.rank} / ${value.score === undefined ? "미측정" : value.score.toFixed(4)}` : "—";
@@ -462,6 +500,8 @@ async function replaceSession(): Promise<void> {
 }
 async function execute(kind: "intro" | "question"): Promise<void> {
   if (!session || !status || !modeReadiness(status, selectedMode()).ready || active || closingRuns || preparing || disposed) return;
+  if (!finalKInput.reportValidity()) return;
+  const final_k = finalKInput.disabled || finalKInput.value === "" ? undefined : finalKInput.valueAsNumber;
   const question = kind === "intro" ? "이 전시품을 짧게 소개해 주세요." : questionInput.value.trim();
   if (!question || question.length > 2000) return;
   const preset = kind === "intro" ? "baseline" : presetInput.value as "baseline" | "conditional";
@@ -473,7 +513,9 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const retrieval_mode = selectedMode();
   const search_scope = selectedScope();
   const rerank_enabled = rerankInput.value === "on";
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled });
+  const pin_artwork_description = pinInput.value === "on";
+  const prompt_mode = promptInput.value as PromptMode;
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, prompt_mode, final_k });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -482,7 +524,8 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   scheduleRender();
   updateControls();
   try {
-    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope,
+    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode, final_k,
+      ...(pin_artwork_description ? { pin_artwork_description } : {}),
       ...(rerank_enabled ? { rerank_enabled } : {}) }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);
@@ -542,6 +585,8 @@ function cleanup(): void {
 element<HTMLFormElement>("question-form").onsubmit = event => { event.preventDefault(); void execute("question"); };
 questionInput.oninput = updateControls;
 presetInput.onchange = updateControls;
+rerankInput.onchange = updateControls;
+pinInput.onchange = updateControls;
 modeInput.onchange = () => {
   renderModeStatus(); updateControls();
   const readiness = modeReadiness(status, selectedMode());

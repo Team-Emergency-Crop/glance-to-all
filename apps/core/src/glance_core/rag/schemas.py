@@ -52,7 +52,6 @@ class RagRequest:
     """
     Core가 넘긴 작업 시작 시점의 문맥. 현재 질문은 history와 별도입니다.
     """
-
     session_id: str
     request_id: str
     turn_id: str
@@ -82,11 +81,16 @@ class RagRequest:
         )
 
         return cls(
-            session_id=context.ref.metadata.session_id, request_id=context.ref.metadata.request_id,
-            turn_id=context.ref.turn_id, artwork_context_version=context.ref.artwork_context_version,
-            artwork_id=context.artwork.artwork_id.strip(), artwork_title=context.artwork.title,
-            artist_id=context.artwork.artist_id, language=context.language or "ko-KR",
-            question=question.strip(), recent_dialogue=history,
+            session_id=context.ref.metadata.session_id,
+            request_id=context.ref.metadata.request_id,
+            turn_id=context.ref.turn_id,
+            artwork_context_version=context.ref.artwork_context_version,
+            artwork_id=context.artwork.artwork_id.strip(),
+            artwork_title=context.artwork.title,
+            artist_id=context.artwork.artist_id,
+            language=context.language or "ko-KR",
+            question=question.strip(),
+            recent_dialogue=history,
         )
 
 
@@ -111,6 +115,7 @@ class Decision:
         """
         if not isinstance(self.needs_retrieval, bool):
             raise RagAdapterError("needs_retrieval은 boolean이어야 합니다")
+        
         if not isinstance(self.needs_rewrite, bool):
             raise RagAdapterError("needs_rewrite는 boolean이어야 합니다")
 
@@ -126,7 +131,6 @@ class ExhibitionRoom:
     """
     전시실 이름이 다른 전시관과 겹쳐도 구분할 수 있는 위치입니다.
     """
-
     gallery: str
     room: str
 
@@ -193,6 +197,17 @@ class RetrievalScope:
 
 
 @dataclass(frozen=True)
+class AdditionalEvidenceScope(RetrievalScope):
+    """
+    고정 설명을 제외한 추가 검색에만 사용합니다.
+    """
+    excluded_chunk_ids: tuple[str, ...] = ()
+
+    def accepts(self, evidence: Evidence) -> bool:
+        return evidence.chunk_id not in self.excluded_chunk_ids and super().accepts(evidence)
+
+
+@dataclass(frozen=True)
 class Evidence:
     """
     청크 본문과 원출처. score의 척도는 검색기마다 달라 공통 threshold로 쓰지 않습니다.
@@ -250,10 +265,15 @@ class Evidence:
                 raise TypeError("record_ids는 배열이어야 합니다")
 
             return cls(
-                chunk_id=payload["chunk_id"], parent_doc_id=payload["parent_doc_id"],
-                text=payload["text"], title=payload["title"], doc_type=payload["doc_type"],
-                source=meta["source"], source_url=meta.get("source_url"),
-                record_ids=tuple(records), score=score,
+                chunk_id=payload["chunk_id"],
+                parent_doc_id=payload["parent_doc_id"],
+                text=payload["text"],
+                title=payload["title"],
+                doc_type=payload["doc_type"],
+                source=meta["source"],
+                source_url=meta.get("source_url"),
+                record_ids=tuple(records),
+                score=score,
                 rooms=ExhibitionRoom.parse_many(meta.get("rooms", [])),
             )
 
@@ -282,22 +302,36 @@ class RetrievalResult:
     evidence: tuple[Evidence, ...] = ()
     reason: str | None = None
     scope: RetrievalScope | None = None
+    pinned_evidence: tuple[Evidence, ...] = ()
+
+    @property
+    def generation_evidence(self) -> tuple[Evidence, ...]:
+        return self.pinned_evidence + self.evidence
 
     def __post_init__(self) -> None:
-        """검색 상태와 근거의 모순을 생성 모델 호출 전에 거절합니다."""
+        """
+        검색 상태와 근거의 모순을 생성 모델 호출 전에 거절합니다.
+        """
         if self.scope is not None and not isinstance(self.scope, RetrievalScope):
             raise RagAdapterError("검색 결과의 scope 형식이 올바르지 않습니다")
         try:
             object.__setattr__(self, "status", RetrievalStatus(self.status))
         except (ValueError, TypeError) as error:
             raise RagAdapterError("지원하지 않는 검색 상태입니다") from error
+        
         if not isinstance(self.evidence, (tuple, list)) or any(not isinstance(item, Evidence) for item in self.evidence):
             raise RagAdapterError("검색 결과에는 Evidence 배열이 필요합니다")
+        
         object.__setattr__(self, "evidence", tuple(self.evidence))
-        if (self.status == RetrievalStatus.FOUND) != bool(self.evidence):
+        if not isinstance(self.pinned_evidence, tuple) or any(not isinstance(item, Evidence) for item in self.pinned_evidence):
+            raise RagAdapterError("고정 설명에는 Evidence 튜플이 필요합니다")
+        
+        if (self.status == RetrievalStatus.FOUND) != bool(self.generation_evidence):
             raise RagAdapterError("FOUND 상태에만 비어 있지 않은 검색 근거가 있어야 합니다")
+        
         if self.status == RetrievalStatus.UNAVAILABLE:
             if not isinstance(self.reason, str) or not self.reason.strip():
                 raise RagAdapterError("검색 불가 상태에는 사유가 필요합니다")
+        
         elif self.reason is not None:
             raise RagAdapterError("검색 불가 사유는 UNAVAILABLE 상태에서만 사용합니다")
