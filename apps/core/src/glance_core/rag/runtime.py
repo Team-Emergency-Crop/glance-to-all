@@ -19,6 +19,7 @@ from .config import RagConfigurationError, RagSettings, RetrievalMode, RewriteMo
 from .interfaces import Reranker
 from .llm import PromptAnswerGenerator, PromptQueryRewriter
 from .lexical import create_warmed_kiwi_processor
+from .prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT
 from .retriever import ConfigurableRetriever, StaticArtworkResolver
 from .service import RagService, RetrievalWorkflow
 from .trace import TraceObserver
@@ -133,6 +134,7 @@ def build_rag_service(
     observer: TraceObserver | None = None,
     lexical_processor=None,
     reranker: Reranker | None = None,
+    answer_instructions: str = ANSWER_INSTRUCTIONS,
 ) -> RagService:
     """
     공통 검색 workflow에 답변 생성기를 연결합니다.
@@ -154,7 +156,11 @@ def build_rag_service(
             lexical_processor=lexical_processor,
             reranker=reranker
         ),
-        generator=PromptAnswerGenerator(OpenAITextModel(settings, client), observer=observer),
+        generator=PromptAnswerGenerator(
+            OpenAITextModel(settings, client),
+            answer_instructions=answer_instructions,
+            observer=observer
+        ),
     )
 
 
@@ -189,7 +195,8 @@ async def open_rag(
             settings,
             client=client,
             artwork_to_record_ids=artwork_to_record_ids,
-            lexical_processor=processor
+            lexical_processor=processor,
+            answer_instructions=ANSWER_INSTRUCTIONS_FEW_SHOT, # Few-shot prompting
         )
         service.load_pinned_descriptions = QdrantRoomScopeResolver(settings, client).resolve_with_descriptions
         

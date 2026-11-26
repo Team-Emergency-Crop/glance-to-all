@@ -55,12 +55,14 @@ class PromptAnswerGenerator:
             self,
             model: TextModel,
             *,
+            answer_instructions: str = ANSWER_INSTRUCTIONS,
             observer: TraceObserver | None = None
         ) -> None:
         """
         공유 클라이언트의 수명은 호출자에게 남겨 둡니다.
         """
         self.model = model
+        self.answer_instructions = answer_instructions
         self.observer = observer
 
     async def stream(
@@ -102,10 +104,13 @@ class PromptAnswerGenerator:
         observe(
             self.observer,
             "prompt", purpose="answer",
-            instructions=ANSWER_INSTRUCTIONS,
+            instructions=self.answer_instructions,
             input_text=input_text
         )
-        stream = self.model.stream(instructions=ANSWER_INSTRUCTIONS, input_text=input_text)
+        stream = self.model.stream(
+            instructions=self.answer_instructions,
+            input_text=input_text
+        )
 
         try:
             async for delta in stream:
