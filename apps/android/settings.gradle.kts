@@ -24,3 +24,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "GlanceToAll"
 include(":app")
+
+includeBuild("../../modules/audio-processing") {
+    dependencySubstitution {
+        substitute(module("glance:audio-processing")).using(project(":"))
+    }
+}
