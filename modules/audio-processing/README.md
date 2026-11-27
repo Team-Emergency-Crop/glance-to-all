@@ -152,13 +152,80 @@ JSON 파서 함수는 문자열을 `CoreAudioFrame.Header`로 바꿔 반환한�
 - `fmt `는 PCM 형식 1·mono·16비트여야 한다. Web 검사에 더해 byte rate와 block align도 대조하고, `fmt `/`data` 중복은 모호한 해석을 막기 위해 거절한다. 정상 Core 출력 형식은 바뀌지 않는다.
 - 성공 결과는 `header`와 독립된 `pcm` 배열이다. 호출 중에는 원본 메시지를 변경하지 않는다. `Decoded`는 PCM 전체를 출력하는 자동 `toString`을 만들지 않는다. 길이·형식 오류는 `IllegalArgumentException`, 앱 파서 오류는 해당 예외로 호출부에 전달된다.
 
-현재 모듈은 턴 유효성·순서·중복·총 수신 용량·재생 완료를 판정하지 않는다. 다음 수신·재생 상태 모듈이 검증된 결과를 받아 처리하며, 소켓 조립·JSON 파서·AudioTrack 연결은 스켈레톤에서 구현한다. 디코딩 실패를 실제 재생 완료로 처리하지 않는다.
+`CoreAudioFrame`은 프레임 형식만 검사한다. 아래 `AudioReceiver`가 검증된 결과의 턴·순서·중복·보관 용량과 재생 완료를 처리한다. 소켓 조립·JSON 파서·AudioTrack 연결은 앱에서 구현하며 디코딩 실패를 실제 재생 완료로 처리하지 않는다.
+
+## 수신·재생 상태
+
+`AudioReceiver`는 Core가 발급한 세션·턴의 **로컬 출력 상태**와 PCM 큐를 관리한다.
+Android·WebSocket 의존성이 없고 실제 소리를 내거나 Core 이벤트를 전송하지 않는다.
+Core의 턴 발급·취소·작품별 제공 기록을 새로 구현하는 것이 아니다.
+앱 담당자는 기존 입력 연결과 별도로 아래 메서드에 수신·재생 이벤트를 연결한다.
+
+| 앱에서 확인한 이벤트 | 모듈 호출 |
+| --- | --- |
+| `session.created` | `connect(sessionId)` |
+| 현재 연결의 유효한 `turn_start` | `activate(Turn(sessionId, turnId))` |
+| 완성 binary | `CoreAudioFrame.decode` 후 `receive(decoded)` |
+| 출력 드라이버가 다음 청크를 받을 준비 완료 | `takeNext()` |
+| `turn_end` | `finish(turn, totalChunks)` |
+| 청크가 실제로 정상 재생 완료됨 | 전달받았던 동일 객체로 `playbackEnded(chunk)` |
+| 전달한 청크의 재생 실패 | `playbackFailed(chunk)` |
+| 디코딩·출력 오류(청크 객체 없음) | `fail(turn)` |
+| 보류·재개 | `pause(turn)` / `resume(turn)`와 실제 출력 드라이버의 보류·재개 |
+| 취소·작품 전환·사용자 중단 | `cancel(turn)`과 실제 출력 드라이버 중지·폐기 |
+| 연결 종료 | `disconnect()`와 실제 출력 드라이버 중지·폐기 |
+
+모든 메서드와 snapshot 조회는 **하나의 직렬 실행 흐름**에서 호출한다. 소켓·재생 콜백 스레드가
+다르면 이 흐름으로 넘긴다. 현재 세션 판정, 제어 이벤트 `seq`, 발화 ID, 작품 문맥과 어떤 턴을
+수용할지는 앱/Core 연결부가 맡는다. `activate`는 수신 PCM이 아니라 신뢰할 수 있는 최신
+`turn_start`로만 호출한다. 새 연결은 Core가 새로 발급한 세션 ID를 쓴다.
+
+- 청크 번호는 0부터 연속이다. 중복은 재생·카운터 변경 없이 무시한다. 이전 세션·턴의 음성과
+  닫힌 턴의 음성도 무시한다. 번호 누락·잘못된 PCM/메타데이터·용량 초과는 해당 출력 턴을 ERROR로
+  닫고 큐를 폐기한다. 앱은 이 결과에서 현재·미래 예약 출력을 즉시 중지한다.
+- 최대 **256개·PCM 32MiB**는 대기와 재생기에 넘긴 청크의 합계다. `takeNext`만으로 사용량이
+  줄지 않으며 실제 정상 재생 완료 또는 폐기 때 줄어든다. Web은 보관 WAV Blob 크기를 세지만
+  Native는 WAV를 버리고 보관하는 PCM 크기를 센다. 드라이버의 별도 복사·디코더·수신 중 메시지
+  메모리까지 포함한 프로세스 전체 상한은 아니다.
+- `receive`는 수락한 PCM을 복사한다. `takeNext`의 객체는 재생 콜백 식별자이기도 하므로
+  같은 객체를 콜백에 돌려주고 PCM을 수정하지 않는다. 기본 출력은 24kHz이며 헤더의 레이트를
+  유지한다. 입력용 16kHz로 바꾸지 않는다.
+- `takeNext`는 여러 청크를 연속해서 넘길 수 있다. 실제 드라이버가 미리 쓰기·예약하더라도
+  해당 청크가 **실제로 정상 재생된 뒤**, 순서대로 `playbackEnded`를 호출한다.
+  `AudioTrack.write` 반환이나 재생 예약을 완료 통지로 사용하지 않는다. 역순 완료는 ERROR다.
+  중복 완료·이전 턴의 완료/오류 객체는 무시한다.
+- `finish`는 총 청크 수와 실제 수신 개수를 대조한다. 일치하면 DRAINING으로 기다리고,
+  모든 청크의 정상 재생 종료·빈 대기/재생 큐·보류 해제를 확인해야 COMPLETED다.
+  재생이 서버 EOF보다 먼저 끝나도, 잠깐 큐가 비어도 완료가 아니다. 정상 0개 출력도 지원한다.
+- 보류 중에도 수신과 EOF는 받는다. `pause`는 새 청크 전달과 완료 판정을 막고 PCM을 보존한다.
+  앱은 이미 넘긴 음성도 실제로 멈춰야 하며, `resume`은 기존 재생 위치를 이어야 한다.
+  현재 `DeviceAdapter`에는 보류·재개와 청크별 실제 재생 완료 통지가 없어 후속 재생 연결이 필요하다.
+  `pause` 대신 `stop/flush`로 음성을 버리거나 전체 청크를 처음부터 재생하면 안 된다.
+
+`finish`·`playbackEnded`·`resume`·`cancel`·`playbackFailed`·`fail`은 종료 전환 시에만
+`Outcome(turn, state, failure)`을 반환한다. 진행 중·무효·중복 호출은 null이며 결과는 호출 즉시
+처리한다. `receive`는 `ReceiveResult`를 반환하며 OUT_OF_ORDER·INVALID_AUDIO·CAPACITY가
+오면 snapshot의 현재 턴·failure로 오류를 처리한다. 보류한 결과를 나중의 현재 턴에 붙이지 않는다.
+COMPLETED만 `playback_end` 대상이다. ERROR는 `playback_abort(error)` 대상이며, CANCELLED는
+원인에 따라 기존 Core 취소인지 명시적 중단인지 앱이 구분한다. 취소마다 무조건
+`playback_abort(stopped)`를 보내지 않는다. 실제 송신·중복 송신 차단은 후속 연결부가 맡는다.
+
+세션/턴을 교체할 때 앱은 이전 드라이버 출력도 정리한다. 모듈의 `activate`·`connect`는 이전
+토큰을 무효화하고 PCM 참조를 비우지만 실제 장치 소리를 멈추지는 않는다. 입력 장애만 발생한
+경우 이 수신부·기존 응답 재생은 유지하는 [입력 오류 정책](../../docs/audio-core-handoff.md)을 따른다.
+
+`AudioReceiverTest`는 가짜 출력 완료 통지와 합성 PCM으로 순서·용량·보류·취소·완료 경계를 검사한다.
+별도 검사에서는 JDK WAV writer가 만든 Core 형식의 24kHz/250ms 프레임을 실제 decoder에서
+수신 큐까지 전달한다. JSON 파서는 주입하며 Android·실제 Core 연결이나 실제 재생을 검증한 것은 아니다.
+2026-11-26 JDK 17의 `gradlew test`로 수신 테스트 23개와 기존 65개, 총 88개를 통과했다.
 
 ## 검증 범위
 
 기본 테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 연결 테스트는 가짜 VAD로 이벤트 순서, 상한 프레임의 확정·종료 억제와 reset, 이후 후보 복구, 추론/reset 오류 후 입력 차단을 확인한다. 기본 테스트는 모델 추론 없이 실행하며, 실제 추론 검증은 아래 별도 sileroTest 결과와 구분한다.
 
-이번 단계에는 스마트폰 AudioRecord, CXR-L 1.0.4 연결·인증, CustomView, Android에서의 모델 로딩·실행 연결, 재생 큐, Core WebSocket, 후보 선행 STT, AEC가 없다. 입력 기반 처리를 먼저 검증한 다음 실제 스켈레톤에 붙인다.
+이 모듈은 PCM 입력·추론과 로컬 수신/출력 상태를 제공한다. 스마트폰 AudioRecord/AudioTrack,
+CXR-L 1.0.4 연결·인증, CustomView, Android 모델 로딩, Core WebSocket, 후보 선행 STT와 AEC는
+이 모듈에 없다. 앱/기기 검증은 별개다.
 
 입력 수명 테스트는 준비 전 시작 거절, 첫 PCM 대기, 준비 중 취소, 정리 완료 전 재시작 금지, 이전 PCM/준비/오류/정리 콜백 차단, 재시작 후 앞 여유·미완성 프레임·진행 발화 혼입 방지, 이벤트 전달 도중 중지, 오류 후 복구와 정리 실패 차단을 확인한다. 가짜 준비/정리 통지로 수행하며 실제 SDK의 자원 해제 성공을 검증한 것은 아니다.
 
