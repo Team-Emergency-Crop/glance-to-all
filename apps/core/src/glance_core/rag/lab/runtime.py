@@ -17,33 +17,22 @@ from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
 from .. import cohere
-from ..adapters import OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
+from ..adapters import QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
-from ..llm import PromptAnswerGenerator
 from ..prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS
 from ..retriever import StaticArtworkResolver
 from ..runtime import build_rag_service
 from ..schemas import RagAdapterError, SourcesFound, TextDelta
 from ..service import RagService
-from ..trace import TraceObserver, observe
+from ..trace import TraceObserver
 from .scenarios import BY_ID, INTRO_QUESTION_TEMPLATE
 
 
-ANSWER_PROMPTS = {"zero_shot": ANSWER_INSTRUCTIONS, "few_shot": ANSWER_INSTRUCTIONS_FEW_SHOT}
-
-
-class LabAnswerModel(OpenAITextModel):
-    """공통 생성기가 조립한 입력에 실험 지침을 적용하고 실제 전송값을 기록합니다."""
-
-    def __init__(self, settings, client, answer_instructions: str, observer: TraceObserver):
-        super().__init__(settings, client)
-        self.answer_instructions = answer_instructions
-        self.observer = observer
-
-    def stream(self, *, instructions: str, input_text: str) -> AsyncIterator[str]:
-        observe(self.observer, "prompt", purpose="answer", instructions=self.answer_instructions, input_text=input_text)
-        return super().stream(instructions=self.answer_instructions, input_text=input_text)
+ANSWER_PROMPTS = {
+    "zero_shot": ANSWER_INSTRUCTIONS,
+    "few_shot": ANSWER_INSTRUCTIONS_FEW_SHOT
+}
 
 
 class LabError(Exception):
@@ -126,9 +115,18 @@ class LabRuntime:
     Core lifespan이 소유하는 실험 상태. RAG 서비스나 공유 HTTP 클라이언트에 이력을 두지 않습니다.
     """
 
-    def __init__(self, settings: RagSettings | None, *, client: httpx.AsyncClient | None = None,
-                 error: str | None = None, limits: LabLimits | None = None,
-                 service_factory: Callable | None = None, store=None, bm25_store=None, lexical_processor=None):
+    def __init__(
+            self,
+            settings: RagSettings | None,
+            *,
+            client: httpx.AsyncClient | None = None,
+            error: str | None = None,
+            limits: LabLimits | None = None,
+            service_factory: Callable | None = None,
+            store=None,
+            bm25_store=None,
+            lexical_processor=None
+        ):
         self.settings, self.client, self.error = settings, client, error
         self.limits = limits or LabLimits()
         self.sessions: dict[str, LabSession] = {}
@@ -138,7 +136,11 @@ class LabRuntime:
         # 모든 실험 세션이 기동 시 준비한 프로세서를 공유합니다.
         self.lexical_processor = lexical_processor if lexical_processor is not None else KiwiTextProcessor()
         self.bm25_store = bm25_store if bm25_store is not None else (
-            QdrantBM25Store(settings, client, lexical_processor=self.lexical_processor)
+            QdrantBM25Store(
+                settings,
+                client,
+                lexical_processor=self.lexical_processor
+            )
             if settings is not None and client is not None else None
         )
         self.service_factory = service_factory or self._make_service
@@ -220,7 +222,9 @@ class LabRuntime:
                 run.queue.get_nowait()
 
     async def finish(self, run: LabRun) -> None:
-        """HTTP 응답 종료 시 호출합니다. 생성 완료만으로 세션·동시 실행 슬롯을 풀지 않습니다."""
+        """
+        HTTP 응답 종료 시 호출합니다. 생성 완료만으로 세션·동시 실행 슬롯을 풀지 않습니다.
+        """
         await self._cancel(run)
         for session in self.sessions.values():
             if session.active is run:
@@ -240,17 +244,29 @@ class LabRuntime:
         s = settings or self.settings
         if s is None:
             return {}
-        return {"embedding_model": s.embedding_model, "embedding_dimensions": s.embedding_dimensions,
-                "llm_model": s.llm_model, "rewrite_model": s.rewrite_model,
-                "decision_model": s.decision_model, "collection": s.qdrant_collection,
-                "retrieval_policy": s.retrieval_policy.value, "rewrite_mode": s.rewrite_mode.value,
-                "retrieval_mode": s.retrieval_mode.value, "rerank_enabled": bool(settings and s.rerank_enabled),
-                "reranker_model": s.reranker_model or cohere.DEFAULT_MODEL, "rerank_candidates": s.rerank_candidates,
-                "search_scope": s.search_scope.value,
-                "dense_candidates": s.dense_candidates, "bm25_candidates": s.bm25_candidates,
-                "final_k": s.final_k, "rrf_k": s.rrf_k,
-                "bm25_field": s.bm25_field, "bm25_k1": s.bm25_k1, "bm25_b": s.bm25_b,
-                "min_decision_confidence": s.min_decision_confidence}
+        return {
+            "embedding_model": s.embedding_model,
+            "embedding_dimensions": s.embedding_dimensions,
+            "llm_model": s.llm_model,
+            "rewrite_model": s.rewrite_model,
+            "decision_model": s.decision_model,
+            "collection": s.qdrant_collection,
+            "retrieval_policy": s.retrieval_policy.value,
+            "rewrite_mode": s.rewrite_mode.value,
+            "retrieval_mode": s.retrieval_mode.value,
+            "rerank_enabled": bool(settings and s.rerank_enabled),
+            "reranker_model": s.reranker_model or cohere.DEFAULT_MODEL,
+            "rerank_candidates": s.rerank_candidates,
+            "search_scope": s.search_scope.value,
+            "dense_candidates": s.dense_candidates,
+            "bm25_candidates": s.bm25_candidates,
+            "final_k": s.final_k,
+            "rrf_k": s.rrf_k,
+            "bm25_field": s.bm25_field,
+            "bm25_k1": s.bm25_k1,
+            "bm25_b": s.bm25_b,
+            "min_decision_confidence": s.min_decision_confidence
+        }
 
     @staticmethod
     def _candidate_limit(settings: RagSettings, mode: RetrievalMode) -> int:
@@ -439,22 +455,14 @@ class LabRuntime:
             prompt_mode: str
         ) -> RagService:
         assert self.client is not None
-        service = build_rag_service(
+        return build_rag_service(
             settings,
             client=self.client,
             artwork_to_record_ids={key: (key,) for key in BY_ID},
             observer=observer,
-            lexical_processor=self.lexical_processor
+            lexical_processor=self.lexical_processor,
+            answer_instructions=ANSWER_PROMPTS[prompt_mode],
         )
-        if prompt_mode == "few_shot":
-            model = LabAnswerModel(
-                settings,
-                self.client,
-                ANSWER_PROMPTS[prompt_mode],
-                observer
-            )
-            service.generator = PromptAnswerGenerator(model)
-        return service
 
     async def _produce(
             self,
@@ -479,22 +487,43 @@ class LabRuntime:
                 context = build_turn_context(session.session_id, run.run_id,
                     common_pb2.ArtworkRef(artwork_id=session.artwork_id, title=BY_ID[session.artwork_id]["title"]),
                     1, session.history)
-                observer("run_started", {"session_id": session.session_id, "kind": kind,
-                    "question": question, "artwork": {"id": session.artwork_id, "title": BY_ID[session.artwork_id]["title"]},
-                    "history": history_data(session.history), "settings": {**self.public_settings(settings),
-                        "prompt_mode": prompt_mode, "pin_artwork_description": run.pin_artwork_description},
-                    "started_at": datetime.now(timezone.utc).isoformat(),
-                    "prompt_sha256": {"answer": hashlib.sha256(ANSWER_PROMPTS[prompt_mode].encode()).hexdigest(),
-                                      "rewrite": hashlib.sha256(REWRITE_INSTRUCTIONS.encode()).hexdigest()}})
+                observer(
+                    "run_started", {
+                        "session_id": session.session_id,
+                        "kind": kind,
+                        "question": question,
+                        "artwork": {
+                            "id": session.artwork_id,
+                            "title": BY_ID[session.artwork_id]["title"]
+                        },
+                        "history": history_data(session.history),
+                        "settings": {
+                            **self.public_settings(settings),
+                            "prompt_mode": prompt_mode,
+                            "pin_artwork_description": run.pin_artwork_description
+                        },
+                        "started_at": datetime.now(timezone.utc).isoformat(),
+                        "prompt_sha256": {
+                            "answer": hashlib.sha256(ANSWER_PROMPTS[prompt_mode].encode()).hexdigest(),
+                            "rewrite": hashlib.sha256(REWRITE_INSTRUCTIONS.encode()).hexdigest()
+                        }
+                    }
+                )
                 if kind == "question":
                     session.history.add_user(question)
 
                 collection = await self._check_collections(settings.retrieval_mode)
-                observer("collection", {"collection": settings.qdrant_collection, "info": collection})
+                observer(
+                    "collection", {
+                        "collection": settings.qdrant_collection,
+                        "info": collection
+                    }
+                )
                 service = self.service_factory(settings, observer, prompt_mode)
                 if run.pin_artwork_description:
                     resolver = QdrantRoomScopeResolver(settings, self.client)
                     service.load_pinned_descriptions = resolver.resolve_with_descriptions
+                
                 async with aclosing(service.stream_answer(
                     context, question, is_auto_commentary=(kind == "intro"), rerank_enabled=settings.rerank_enabled,
                 )) as stream:
@@ -506,10 +535,12 @@ class LabRuntime:
                             
                             if first_text_ms is None:
                                 first_text_ms = round((time.monotonic() - run.started) * 1000, 1)
+                            
                             answer.append(event.text)
                             await run.queue.put(run.event("text_delta", {"text": event.text}))
                         elif isinstance(event, SourcesFound):
                             await run.queue.put(run.event("sources", {"sources": event.sources}))
+                
                 text = "".join(answer).strip()
                 if not text:
                     raise RagAdapterError("생성된 답변이 비어 있습니다.")

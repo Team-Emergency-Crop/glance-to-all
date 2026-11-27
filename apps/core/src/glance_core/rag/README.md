@@ -120,7 +120,7 @@ flowchart TD
 보완 설명이 필요 없는 단순 질문·작품 재확인도 더 짧게 답하며, 질문에 먼저 답하는 구어체 문단을 사용합니다.
 목록·마크다운·JSON·출처 ID/URL과 불필요한 서론·마무리는 발화 본문에서 제외합니다.
 이는 프롬프트상의 목표이며 코드가 강제하는 길이 제한은 아닙니다. 실제 모델의 길이 준수와
-TTS 재생 시간은 후속 API 연결 후 평가합니다. 비교용 `ANSWER_INSTRUCTIONS_FEW_SHOT`에는
+TTS 재생 시간은 후속 API 연결 후 평가합니다. 일반 관람용 Core가 사용하는 `ANSWER_INSTRUCTIONS_FEW_SHOT`에는
 같은 질문에서 근거의 범위가 달라지는 경우, 형태를 짚어 설명하는 경우, 제작자 미상이 명시된 경우의 답변 예시가 있습니다.
 
 ## RAG 내부 판단·생성 계약
@@ -145,7 +145,8 @@ Jev 어댑터의 `DecisionModel.decide(request)`는
 
 `AnswerGenerator.stream(request, retrieval)`은 `RetrievalResult`를 받습니다.
 `llm.py`는 원질문·작품·언어·전체 `recent_dialogue`에 아래의 `retrieval` 상태와 `evidence`를
-추가한 JSON을 `ANSWER_INSTRUCTIONS`와 함께 전달합니다. 이전 assistant 답변을 따로 추출하지 않습니다.
+추가한 JSON을 답변 생성 지침과 함께 전달합니다. 일반 관람에서는 few-shot을 사용하고,
+실험실에서는 실행별로 zero-shot(기본)과 few-shot을 선택합니다.
 
 | `retrieval.status` | `evidence` | 생성 동작 |
 | --- | --- | --- |
