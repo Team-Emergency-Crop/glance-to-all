@@ -11,7 +11,7 @@ class AudioInputQueueTest {
     private fun frame(value: Int = 0) = ByteArray(Pcm16.FRAME_BYTES) { value.toByte() }
     private val speech = VadDecision(startsSpeech = true, confirmsSpeech = true, endsSpeech = true)
 
-    private class Input(infer: (FloatArray) -> VadDecision = { VadDecision() }) {
+    private class Input(maxOutstandingFrames: Int = 8, infer: (FloatArray) -> VadDecision = { VadDecision() }) {
         val session = AudioInputSession()
         val attempt = session.start(true)!!
         init {
@@ -20,7 +20,7 @@ class AudioInputQueueTest {
                 override fun reset() = Unit
             })
         }
-        val queue = AudioInputQueue(session, attempt)
+        val queue = AudioInputQueue(session, attempt, maxOutstandingFrames)
     }
 
     private fun withWorker(
@@ -239,5 +239,30 @@ class AudioInputQueueTest {
         }
         assertContentEquals(frame(2), pcm)
         assertNull(input.session.failure)
+    }
+
+    @Test fun configuredLimitAllowsExactCapacityAndStillCountsInference() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val input = Input(2) {
+            entered.countDown()
+            assertTrue(release.await(5, SECONDS))
+            speech
+        }
+        assertTrue(input.queue.offer(frame()))
+        withWorker(input.queue, { fail("Overflow must suppress events") }) { result ->
+            try {
+                assertTrue(entered.await(5, SECONDS))
+                assertTrue(input.queue.offer(frame() + ByteArray(1023)))
+                assertEquals(2, input.queue.outstandingFrames)
+                assertFalse(input.queue.offer(byteArrayOf(1)))
+                assertTrue(assertNotNull(input.queue.failure).message!!.contains("2 outstanding frames"))
+            } finally { release.countDown() }
+            assertIs<AudioInputQueue.OverflowException>(
+                assertFailsWith<ExecutionException> { result.get(5, SECONDS) }.cause)
+        }
+        assertEquals(AudioInputSession.State.STOPPING, input.session.state)
+        for (limit in listOf(0, -1)) assertFailsWith<IllegalArgumentException> { Input(limit) }
+        assertTrue(Input(10).queue.offer(ByteArray(10 * Pcm16.FRAME_BYTES)))
     }
 }
