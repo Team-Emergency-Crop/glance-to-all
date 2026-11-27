@@ -44,6 +44,10 @@ import com.gta.glance.device.SmartphoneAdapter
 import com.gta.glance.device.DeviceListener
 import com.gta.glance.device.PcmFormat
 import java.util.concurrent.atomic.AtomicLong
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+
 
 data class ChatMessage(val fromUser: Boolean, val text: String, val time: String)
 
@@ -53,6 +57,7 @@ private enum class MicState { IDLE, PERMISSION, STARTING, RUNNING, STOPPING, BLO
 fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
   var micState by remember { mutableStateOf(MicState.IDLE) }
   var micMessage by remember { mutableStateOf<String?>(null) }
+  var deviceMessage by remember { mutableStateOf<String?>(null) }
   var currentAttempt by remember { mutableStateOf<Long?>(null) }
   val nextAttempt = remember { AtomicLong() }
   val context = LocalContext.current
@@ -64,6 +69,7 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     currentAttempt = id
     micState = MicState.STARTING
     micMessage = null
+    deviceMessage = null
     var bytes = 0L
     var nextLog = 32000L
     val accepted = adapter.startMic(id) { frame ->
@@ -97,6 +103,11 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
   DisposableEffect(adapter) {
     var attached = true
     adapter.listener = object : DeviceListener {
+      override fun onError(message: String) {
+        context.mainExecutor.execute {
+          if (attached) deviceMessage = message
+        }
+      }
       override fun onMicStarted(attemptId: Long, format: PcmFormat) {
         context.mainExecutor.execute {
           if (attached && currentAttempt == attemptId && micState == MicState.STARTING) {
@@ -128,6 +139,22 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
       adapter.release()
     }
   }
+  // 앱이 백그라운드로 가면 마이크와 재생 정리
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, adapter) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP) {
+        currentAttempt?.let { id ->
+          micState = MicState.STOPPING
+          adapter.stopMic(id)
+        }
+        adapter.stopPlayback()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   val messages = remember {
     listOf(
       ChatMessage(false, "이 작품은 ...의 대표작입니다. 먼저 전체 구도를 보시면 좋아요.", "오후 11:29"),
@@ -191,6 +218,7 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     // 아래쪽: 시작/종료, 뒤로
+    deviceMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     micMessage?.let { message ->
       Text(
         message,
