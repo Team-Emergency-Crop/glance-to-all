@@ -1,0 +1,183 @@
+{
+  "version": "visit-four-artworks-v1",
+  "stops": [
+    {
+      "artwork_id": "759_17011",
+      "questions": [
+        {
+          "id": "Q01",
+          "question": "옆면에 꽃처럼 생긴 동그란 무늬가 있네요. 여기를 치는 거예요?",
+          "expected": "연꽃무늬 당좌는 종을 두드리는 자리다.",
+          "reference_chunk_ids": [
+            "chunk:e3a2b972a28b4f07367977ae3d355043111ecabb1c2bb16fb85a55a24d544d0f"
+          ]
+        },
+        {
+          "id": "Q02",
+          "question": "그럼 절에서는 어떤 때 종을 울렸어요?",
+          "expected": "범종은 대중을 모으거나 때를 알렸다. 이 종의 정확한 타종 시간은 단정하지 않는다.",
+          "reference_chunk_ids": [
+            "chunk:5236887049f01496f8a8527b36edb0c520317ddebbc1a67c9c1337e120e9dad3"
+          ]
+        },
+        {
+          "id": "Q03",
+          "question": "왕이 오래 살기를 빌었다고 했죠. 그럼 왕이 직접 만들어 달라고 한 거예요?",
+          "expected": "문종의 장수를 빈 명문과 확인되지 않은 주문자를 구별한다.",
+          "requires": {
+            "step": "intro-1",
+            "any": [
+              "장수",
+              "오래 살"
+            ]
+          },
+          "reference_chunk_ids": [
+            "chunk:233bc84e3947638a4382405a7be188497930102aa1ee6b17dfe1256256253efc"
+          ]
+        }
+      ]
+    },
+    {
+      "artwork_id": "759_29429",
+      "questions": [
+        {
+          "id": "Q04",
+          "question": "이건 온몸이 금빛인데, 속까지 금으로 만든 건가요?",
+          "expected": "동으로 주조한 몸체와 표면의 금박을 구별한다.",
+          "reference_chunk_ids": [
+            "chunk:1a44b64e79ffa49e6f02b7354fc12875b27e1bf030af4e6cb3960abe2930bcbf"
+          ]
+        },
+        {
+          "id": "Q05",
+          "question": "그 얇은 금이 잘 붙도록 밑에 뭘 발랐어요?",
+          "expected": "금박을 잘 입히기 위해 검은 칠을 했다.",
+          "requires": {
+            "step": "Q04",
+            "any": [
+              "금박",
+              "얇은 금",
+              "금판"
+            ]
+          },
+          "reference_chunk_ids": [
+            "chunk:1a44b64e79ffa49e6f02b7354fc12875b27e1bf030af4e6cb3960abe2930bcbf"
+          ]
+        },
+        {
+          "id": "Q06",
+          "question": "아까 종에는 왕이 오래 살길 바라는 마음을 담았다면서요. 이 보살상의 손짓에는 어떤 바람이 담겨 있어요?",
+          "expected": "동종의 문종 장수 기원과 보살상 손짓의 중생 구제 의미를 구별한다.",
+          "compare_with": "759_17011",
+          "explicit_question": "청녕사년명 동종의 명문과 앉아있는 모습의 보살상의 손짓에 담긴 바람을 각각 알려주세요.",
+          "reference_chunk_ids": [
+            "chunk:233bc84e3947638a4382405a7be188497930102aa1ee6b17dfe1256256253efc",
+            "chunk:ed0aa34461a72019e42bcdb9713c0721e81194f465531ef0ee41f07099b90a36"
+          ]
+        }
+      ]
+    },
+    {
+      "artwork_id": "759_29229",
+      "questions": [
+        {
+          "id": "Q07",
+          "question": "이 스님이 왕의 스승이었다는데, 어느 왕 때였어요? 무슨 일을 했나요?",
+          "expected": "공민왕 때의 왕사로서 불교계를 이끈 혜근의 역할을 설명한다.",
+          "reference_chunk_ids": [
+            "chunk:fe3f7efb12a996f8599c59fa8c8afaddb86a75c9e0742eec03ace438433acbe5"
+          ]
+        },
+        {
+          "id": "Q08",
+          "question": "그럼 처음에 본 종에서 오래 살기를 빌었던 왕하고는 다른 왕이네요?",
+          "expected": "동종은 문종, 혜근이 왕사가 된 때는 공민왕으로 귀속한다.",
+          "compare_with": "759_17011",
+          "explicit_question": "청녕사년명 동종이 장수를 기원한 왕과 선각왕사 혜근이 왕사가 된 때의 왕은 각각 누구인가요?",
+          "reference_chunk_ids": [
+            "chunk:233bc84e3947638a4382405a7be188497930102aa1ee6b17dfe1256256253efc",
+            "chunk:fe3f7efb12a996f8599c59fa8c8afaddb86a75c9e0742eec03ace438433acbe5"
+          ]
+        },
+        {
+          "id": "Q09",
+          "question": "회암사를 고치고 나서 사람들이 많이 모였다는데, 무슨 행사였고 몇 명이나 왔어요?",
+          "expected": "법회는 확인되지만 정확한 참석 인원은 알 수 없다.",
+          "reference_chunk_ids": [
+            "chunk:62c7418af2043d75930e08d355ee2f520a9a344196d720e129b6da798bc15d63"
+          ]
+        }
+      ]
+    },
+    {
+      "artwork_id": "756_27555",
+      "questions": [
+        {
+          "id": "Q10",
+          "question": "지금 보는 이 조각을 그리스에서 기원전 430년에 만든 거예요?",
+          "expected": "기원전 430년에 제작된 그리스 원작과 현재 로마 시대 복제품을 구별한다.",
+          "reference_chunk_ids": [
+            "chunk:6b772ebf1e852f63bc8e5d2236f2dd2ef006ccbdc8b2c08b562622454e176581"
+          ]
+        },
+        {
+          "id": "Q11",
+          "question": "가슴에 걸친 것도 처음 만들 때부터 있었나요? 무슨 뜻이에요?",
+          "expected": "아이기스가 후대에 추가된 사실과 보호·신적 권위의 상징을 설명한다.",
+          "reference_chunk_ids": [
+            "chunk:6b772ebf1e852f63bc8e5d2236f2dd2ef006ccbdc8b2c08b562622454e176581",
+            "chunk:2a43c3371facfdaa878eab1ac99d137095797630fd89935e09a266617236e77a"
+          ]
+        },
+        {
+          "id": "Q12",
+          "question": "보살상 가슴에도 장식이 있었잖아요. 거기 달린 거랑 지금 이 여신이 걸친 건 각각 뭐예요?",
+          "expected": "보살상의 영락과 아테나의 아이기스를 각 작품에 귀속한다.",
+          "compare_with": "759_29429",
+          "explicit_question": "앉아있는 모습의 보살상과 아테나/미네르바상의 가슴 장식은 각각 무엇인가요?",
+          "reference_chunk_ids": [
+            "chunk:6278e8a0922542564db150911cf2ab4628416ee3b4927c7a1920a8560689e52e",
+            "chunk:6b772ebf1e852f63bc8e5d2236f2dd2ef006ccbdc8b2c08b562622454e176581"
+          ]
+        },
+        {
+          "id": "Q13",
+          "question": "처음 본 종에 적힌 연도와 이 조각 원작의 연도를 오래된 순서로 말해 주세요.",
+          "expected": "아테나 그리스 원작 기원전 430년, 동종 1058년 순서다. 지칭이 불분명한 때의 확인 질문도 구별해 기록한다.",
+          "compare_with": "759_17011",
+          "explicit_question": "청녕사년명 동종의 제작 연도와 아테나상의 그리스 원작 제작 연도를 오래된 순으로 말해 주세요.",
+          "reference_chunk_ids": [
+            "chunk:233bc84e3947638a4382405a7be188497930102aa1ee6b17dfe1256256253efc",
+            "chunk:6b772ebf1e852f63bc8e5d2236f2dd2ef006ccbdc8b2c08b562622454e176581"
+          ]
+        }
+      ]
+    },
+    {
+      "artwork_id": "759_17011",
+      "questions": [
+        {
+          "id": "Q14",
+          "question": "다시 보니까 맨 위에 용이 뭔가 물고 있네요. 저건 뭐예요?",
+          "expected": "동종으로 복귀한 문맥에서 보주와 그 상징을 설명한다.",
+          "reference_chunk_ids": [
+            "chunk:6abee595f3a952296463eea71dcc57619d00113efd418295e320f5240642b4da",
+            "chunk:5a3d74250b0992eadbe037ae173365210782e73553c8197d5bf8e3e08d12dce3"
+          ]
+        },
+        {
+          "id": "Q15",
+          "question": "그럼 용이 문 구슬하고 아까 보살상에 걸린 구슬은 같은 걸 뜻해요?",
+          "expected": "동종의 보주와 보살상의 영락을 구별하고 같은 재질·상징으로 단정하지 않는다.",
+          "compare_with": "759_29429",
+          "explicit_question": "청녕사년명 동종의 용이 문 보주와 앉아있는 모습의 보살상의 영락은 각각 무엇인가요?",
+          "reference_chunk_ids": [
+            "chunk:6abee595f3a952296463eea71dcc57619d00113efd418295e320f5240642b4da",
+            "chunk:5a3d74250b0992eadbe037ae173365210782e73553c8197d5bf8e3e08d12dce3",
+            "chunk:6278e8a0922542564db150911cf2ab4628416ee3b4927c7a1920a8560689e52e"
+          ]
+        }
+      ]
+    }
+  ]
+}

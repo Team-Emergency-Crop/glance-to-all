@@ -22,6 +22,39 @@
 실행 결과: [2026-11-17 공통 검색어 기반 Dense·BM25·Hybrid 비교 보고서](docs/rag-evaluation-report-2026-11-17.md).
 전체 KB 실행 결과: [2026-11-18 corpus Dense·BM25·Hybrid 비교 보고서](docs/rag-evaluation-report-2026-11-18.md).
 
+## 한 Core 세션에서 네 작품 관람하기
+
+`visit`은 [15문항 시나리오](data/visit_scenario_4_artworks.json)의 동종 → 보살상 → 혜근 → 아테나 → 동종 재방문을 실행한다. 한 WebSocket 연결을 유지하고 Core의 프레임 HTTP 경로로 작품을 관측한다. 사용자 질문은 발화 시작, PCM, 발화 종료 순서로 제출한다. 클라이언트는 WAV의 턴 ID·순서·개수를 확인한 뒤 재생 완료를 통지한다. 작품 확정, 자동 해설 시작·재방문, 고정 해설 사용, 턴 생성, 최근 8메시지의 선택은 실제 Core 코드가 결정한다.
+
+저장소 루트에서 다음 명령으로 **외부 연결 없이** 회귀 테스트를 실행한다. Core 경로에 대역을 주입한 시나리오와, 실제 RAG 서비스를 조립하되 모델·DB의 HTTP 응답을 모의한 CLI 검사가 포함돼 있다.
+
+```bash
+uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -p test_visit_scenario.py -v
+```
+
+**실제 검색·생성**을 호스트에서 실행할 때는 Compose의 Qdrant가 떠 있어야 한다. 아래 예시는 기본 공개 포트 6333을 사용한다. `QDRANT_PORT`를 변경했다면 해당 포트로 바꾼다. 컨테이너용 `apps/core/.env`에 있는 `qdrant:6333`은 그대로 두고 평가 프로세스에만 호스트 주소를 지정한다. 두 실행의 출력은 각각 새 JSONL 경로로 지정한다.
+
+```bash
+docker compose up -d qdrant
+uv run --project apps/core --locked --env-file apps/core/.env \
+  env RAG_QDRANT_URL=http://127.0.0.1:6333 python -m glance_core.rag.evaluation visit \
+  --output data/artifacts/knowledge-index/visit-core.jsonl
+
+uv run --project apps/core --locked --env-file apps/core/.env \
+  env RAG_QDRANT_URL=http://127.0.0.1:6333 RAG_RETRIEVAL_POLICY=conditional RAG_REWRITE_MODE=conditional \
+  python -m glance_core.rag.evaluation visit \
+  --search-scope corpus --retrieval-mode hybrid --final-k 10 --rerank \
+  --output data/artifacts/knowledge-index/visit-corpus-rerank-conditional.jsonl
+```
+
+첫 실행은 Core 답변 서비스의 환경 설정과 호출 인자를 따른다. 두 번째 실행은 평가 어댑터에서 턴별 재정렬을 켜므로 `RAG_RERANKER_API_KEY`가 필요하다. `--final-k`는 고정 작품 설명 외의 추가 근거 상한이다. 운영 정책대로 사전 해설 적중·검색 생략·빈 후보에서는 재정렬을 호출하지 않는다. 두 실행 모두 Vision 관측, STT 전사, TTS 오디오와 기기 재생은 모의한다. 기록된 시간에는 실기기 인식·청취 지연이 포함되지 않는다.
+
+두 번째 명령은 Core 코드와 공유 환경 예시의 기본 정책인 조건부 검색·조건부 재작성을 명시한다. Jev가 현재 질문·작품·최근 대화를 받아 각 작업이 필요한지 판단하므로 `RAG_DECISION_API_KEY`가 필요하다. 실제 배포와 동일한 구성을 비교할 때는 배포에 적용된 설정을 사용한다. 결과 첫 행의 `settings.retrieval_policy`·`settings.rewrite_mode`, 질문별 `decision`(판단·사유), `rewrite`(적용 여부), `retrieval.query`(실제 검색어)를 함께 확인한다.
+
+각 턴에서 `context`는 Core가 RAG에 넘긴 실제 질문·작품·이력, `retrieval`은 검색 상태·검색어·고정/추가 근거, `sources`와 `answer`는 Core의 턴 기록이다. 사전 해설 적중 시에는 `auto_commentary`에 문안 버전이 남는다. `review`의 기대 사실·비교 작품 ID·KB v1 참고 청크는 검토 전용이며 모델 입력에서 제외한다. 다른 청크가 같은 사실을 입증할 수 있으므로 ID 일치만으로 답변의 정오를 판정하지 않는다.
+
+선행 답변이 필요한 문항은 실제 답변의 단서를 확인한다. 단서가 없으면 `precondition_unmet`을 기록하고 해당 질문을 보내지 않는다. 중간 실패 시 완료 행을 보존하고 종료하며, 정상 종료 시 `summary`에 자동 해설·질문 수와 건너뛴 문항 ID가 남는다. `--explicit-references`는 다섯 비교 질문에 작품명을 명시한 변형을 사용한다. 각 실행은 자기 답변으로 이력을 쌓으므로 설정별 검색 효과만 비교하려면 저장된 턴의 문맥과 검색어도 함께 대조한다.
+
 ## 검색을 고정한 Generation 비교
 
 저장소 루트에서 같은 검색 실행의 **원시 JSONL**을 두 실행에 지정한다. 아래는 11월 19일 v1 전시실 Hybrid의 312문항을 재사용하는 예다. 다른 결과를 사용할 때는 원본 실행과 같은 평가셋과 청크 파일을 `--cases`, `--chunks`로 지정한다. 필요한 외부 서비스는 `RAG_LLM_API_KEY`로 호출하는 답변 모델이며, 모델은 `RAG_LLM_MODEL`로 설정한다.

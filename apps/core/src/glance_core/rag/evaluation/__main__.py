@@ -121,6 +121,13 @@ def parser():
     prompt.add_argument("--prompt", choices=("zero_shot", "few_shot"), help="Defaults to few_shot")
     prompt.add_argument("--prompt-file", type=Path, help="Read the complete answer instructions from a UTF-8 file")
     gen.add_argument("--output", type=Path, required=True, help="New generation JSONL file")
+    visit = sub.add_parser("visit", help="Run the four-artwork visit through Core with live RAG")
+    visit.add_argument("--output", type=Path, required=True, help="New visit JSONL file")
+    visit.add_argument("--search-scope", choices=("room", "corpus"), help="Default: Core RAG environment")
+    visit.add_argument("--retrieval-mode", choices=("dense", "bm25", "hybrid"), help="Default: Core RAG environment")
+    visit.add_argument("--final-k", type=int, help="Additional chunks beyond the pinned artwork description")
+    visit.add_argument("--rerank", action="store_true", help="Experimental per-turn Cohere reranking")
+    visit.add_argument("--explicit-references", action="store_true", help="Name both artworks in comparison questions")
     return p
 
 
@@ -217,6 +224,10 @@ def main(argv=None):
     """
     args = parser().parse_args(argv)
     try:
+        if args.command == "visit":
+            from .visit_scenario import execute_visit
+
+            return asyncio.run(execute_visit(args))
         dataset = load_cases(args.cases)
         if args.command == "score":
             report = score_records(dataset, load_results(args.input))
