@@ -45,11 +45,13 @@ interface DeviceAdapter {
   /** 중지 요청만 한다. 늦은 이전 시도의 요청은 무시한다. */
   fun stopMic(attemptId: Long)
 
+  /** mono PCM16LE를 비동기로 쓴다. 반환은 청취 완료가 아니다. 폰 어댑터는 배열을 복사한다. */
   fun playAudio(pcm: ByteArray, sampleRate: Int)
+  /** 대기/진행 중 출력을 무효화하고 비동기로 정리한다. 일시정지·재개 용도가 아니다. */
   fun stopPlayback()
 
   fun showText(title: String, body: String)
 
-  /** 새 입력을 영구 차단하고 중지를 요청한다. 진행 중 입력의 onMicStopped는 비동기로 온다. */
+  /** 새 입출력을 영구 차단하고 정리를 요청한다. 진행 중 입력의 onMicStopped는 비동기로 온다. */
   fun release()
 }

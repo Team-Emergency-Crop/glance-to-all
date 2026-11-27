@@ -31,6 +31,29 @@ AudioInputQueue/VAD/Core 연결과 실제 대화·TTS 재생 흐름은 아직 �
 마이크 종료뿐 아니라 입력 큐 소비 작업과 VAD 해제까지 끝난 뒤 `session.stopped`를 호출한다.
 `onMicStopped`만 보고 VAD/큐 정리 전에 새 입력을 시작하지 않는다.
 
+## 폰 재생
+
+`SmartphoneAdapter`는 `AudioPlayback`의 단일 작업 스레드에서 AudioTrack 생성·재생·쓰기·정리를 실행한다.
+`playAudio`는 mono PCM16LE 배열을 복사해 예약하며 반환은 실제 청취 완료를 의미하지 않는다.
+8–96kHz와 짝수 바이트 길이를 검사하고, 같은 레이트의 연속 요청은 출력 장치를 재사용한다.
+레이트 변경은 이전 출력을 정리하고 새 장치를 만든다. 이전 장치에 남은 소리를 끝까지 기다리는 기능은 없다.
+
+- `stopPlayback`은 진행 중·대기 중 요청을 무효화하고 바로 반환한다. 작업 스레드가 쓰기를 벗어나
+  pause·flush·release를 순서대로 실행한 뒤, 중지 이후에 받은 요청은 새 장치에서 처리한다.
+- `release`는 새 요청을 영구 차단한다. 중복 release와 이후 play/stop 호출은 무시한다.
+- [AudioTrack.WRITE_NON_BLOCKING](https://developer.android.com/reference/android/media/AudioTrack)을 사용한다.
+  0 반환은 버퍼가 가득 찬 정상 상황일 수 있으므로 최대 10ms 기다린 뒤 재시도하고, 중지 요청은 대기를 깨운다.
+  장치 생성·play·정리 자체가 멈추면 종료 시간은 보장하지 않는다.
+- 생성·재생·쓰기 실패는 같은 세대의 대기 요청을 버리고 정리한 뒤 기존 `onError`로 알린다.
+  정리 중 한 호출이 실패해도 나머지 정리를 시도하며, 정리 실패 시 해당 어댑터의 새 재생은 영구 차단한다.
+  오류 콜백이 예외를 던져도 정리를 방해하지 않는다.
+- 실제 재생 종료 이벤트, AudioReceiver 연결, pause/resume, Core의 playback_end/abort 전송은 별도 연결이다.
+  현재 `onError`에는 turn ID가 없으므로 새 턴/이전 턴 오류를 구분하는 통합 계약으로 사용하면 안 된다.
+- 미해결: 스트리밍 AudioTrack은 써 넣은 양이 시작 기준(기본값은 버퍼 용량, 여기서는 약 0.5초)에 닿아야
+  소리를 내기 시작한다. Core의 첫 TTS 조각은 250ms이므로 다음 조각이 올 때까지 첫 소리가 늦어지고,
+  전체가 0.5초 미만인 음성은 재생되지 않을 수 있다. `setStartThresholdInFrames`(API 31)로 기준을 낮출지는
+  아래 계측 측정 결과를 보고 정한다. 기준을 너무 낮추면 조각 사이에 끊김이 생길 수 있다.
+
 ## 검증
 
 Android SDK와 프로젝트 지정 JDK/Gradle이 있는 환경에서:
@@ -43,6 +66,26 @@ cd apps/android
 `MicrophoneCaptureTest`는 가짜 녹음기와 실제 스레드를 사용한다. 시작/권한/읽기/소비자 예외,
 준비 중 취소, 종료 중 재시작 차단, 이전 ID의 중지, 해제 순서와 정리 실패를 검사한다.
 Android API 없이 실행할 수 있는 제어부 테스트이며 실제 AudioRecord/권한 UI 검증을 대신하지 않는다.
+
+`AudioPlaybackTest`는 가짜 출력 장치와 실제 작업 스레드로 부분 쓰기·0 반환·생성/재생/쓰기 실패,
+중지·해제 경쟁, 대기 요청 폐기, 정리 실패, 입력 배열 복사, 레이트 변경과 콜백 실패를 검사한다.
+실제 AudioTrack 호출과 APK 빌드·청취 완료를 검증하는 테스트는 아니다.
+
+### 재생 시작 계측 측정
+
+`PlaybackStartProbeTest`(androidTest)는 폰 어댑터와 같은 AudioTrack(24kHz)에 100·250·450ms 무음 조각
+하나만 쓰고, 1.5초 동안 재생 위치가 움직이는지 기본 시작 기준과 20ms 기준에서 각각 기록한다.
+버퍼를 가득 채운 기준 행이 시작되지 않을 때만 실패하며, 짧은 조각의 시작 여부는 판정하지 않고 logcat에 남긴다.
+USB 디버깅을 켠 폰이나 API 31 이상 에뮬레이터를 `adb devices`에서 확인한 뒤 실행한다.
+
+```powershell
+cd apps/android
+.\gradlew.bat :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=com.gta.glance.device.PlaybackStartProbeTest"
+adb logcat -d -s PlaybackStartProbe
+```
+
+`started_ms=none`이면 해당 조각만으로는 1.5초 안에 재생이 시작되지 않은 것이다.
+에뮬레이터의 오디오 경로는 실제 폰과 버퍼·지연이 다르므로 최종 판단은 폰 결과로 한다.
 
 실기기에서는 새 설치의 권한 허용·거절·설정 변경, 연속 시작/중지, 화면 이탈 시 정리,
 수음 중 권한 철회, 실제 PCM 레이트·채널·바이트 길이를 확인한다.
