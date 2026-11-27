@@ -7,7 +7,6 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.util.Log
-import java.util.concurrent.Executors
 
 /** 폰 마이크/스피커를 쓰는 어댑터. 마이크 녹음과 스피커 재생(AudioTrack) 구현됨. */
 class SmartphoneAdapter : DeviceAdapter {
@@ -59,74 +58,34 @@ class SmartphoneAdapter : DeviceAdapter {
   }
 
   // ---- 스피커 ----
-  // write()가 버퍼가 찰 때까지 멈추므로, 화면(메인) 스레드가 막히지 않게 별도 스레드에서 쓴다.
-  private val playExecutor = Executors.newSingleThreadExecutor()
-  @Volatile private var playGeneration = 0 // stopPlayback 때마다 올려서, 대기 중인 재생을 버린다
-  @Volatile private var track: AudioTrack? = null
-  private var trackRate = 0
+  // 생성·쓰기·정리는 같은 작업 스레드에서 실행한다.
+  private val playback = AudioPlayback(
+    createOutput = ::createOutput,
+    onError = { error ->
+      Log.e(tag, "Playback failed", error)
+      listener?.onError("음성 재생에 실패했습니다. 재생 장치와 연결 상태를 확인해 주세요.")
+    },
+    onCallbackError = { Log.e(tag, "Playback callback failed", it) },
+  )
 
-  /** 샘플레이트에 맞는 AudioTrack을 준비한다. 레이트가 바뀌면 새로 만든다. */
-  private fun ensureTrack(rate: Int): AudioTrack? {
-    track?.let {
-      if (trackRate == rate) return it
-      it.release()
-      track = null
-    }
-    val minBuf = AudioTrack.getMinBufferSize(
-      rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
-    )
-    val t = AudioTrack.Builder()
-      .setAudioAttributes(
-        AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_MEDIA)
-          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-          .build()
-      )
-      .setAudioFormat(
-        AudioFormat.Builder()
-          .setSampleRate(rate)
-          .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-          .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-          .build()
-      )
-      .setBufferSizeInBytes(maxOf(minBuf, rate)) // 약 0.5초 분량
-      .setTransferMode(AudioTrack.MODE_STREAM)
-      .build()
-    if (t.state != AudioTrack.STATE_INITIALIZED) {
-      Log.e(tag, "AudioTrack 초기화 실패")
-      listener?.onError("AudioTrack 초기화 실패")
-      t.release()
-      return null
-    }
-    track = t
-    trackRate = rate
-    return t
-  }
-
-  override fun playAudio(pcm: ByteArray, sampleRate: Int) {
-    val gen = playGeneration
-    Log.d(tag, "playAudio ${pcm.size} bytes @ $sampleRate Hz")
-    playExecutor.execute {
-      if (gen != playGeneration) return@execute // 그 사이 stopPlayback이 불렸음
-      val t = ensureTrack(sampleRate) ?: return@execute
-      t.play()
-      var off = 0
-      while (off < pcm.size && gen == playGeneration) {
-        val n = t.write(pcm, off, minOf(4096, pcm.size - off))
-        if (n < 0) {
-          listener?.onError("AudioTrack write 오류: $n")
-          break
-        }
-        off += n
+  private fun createOutput(rate: Int): PcmOutput {
+    val t = createPhoneAudioTrack(rate)
+    return object : PcmOutput {
+      override fun play() {
+        check(t.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack initialization failed" }
+        t.play()
       }
+      override fun write(pcm: ByteArray, offset: Int, size: Int): Int =
+        t.write(pcm, offset, size, AudioTrack.WRITE_NON_BLOCKING)
+      override fun pause() = t.pause()
+      override fun flush() = t.flush()
+      override fun release() = t.release()
     }
   }
 
-  override fun stopPlayback() {
-    playGeneration++ // 대기 중인 재생과 쓰는 중인 반복문을 모두 중단시킴
-    track?.let { runCatching { it.pause(); it.flush() } }
-    Log.d(tag, "stopPlayback")
-  }
+  override fun playAudio(pcm: ByteArray, sampleRate: Int) = playback.play(pcm, sampleRate)
+
+  override fun stopPlayback() = playback.stop()
 
   override fun showText(title: String, body: String) {
     // 폰은 앱 화면(SessionScreen)이 대신하므로 비워 둔다.
@@ -134,10 +93,32 @@ class SmartphoneAdapter : DeviceAdapter {
 
   override fun release() {
     microphone.release()
-    stopPlayback()
-    track?.release()
-    track = null
-    playExecutor.shutdown()
+    playback.release()
     Log.d(tag, "release")
   }
+}
+
+/** 폰 재생용 AudioTrack. 계측 측정(PlaybackStartProbeTest)도 같은 설정을 쓰도록 분리했다. */
+internal fun createPhoneAudioTrack(rate: Int): AudioTrack {
+  val minBuf = AudioTrack.getMinBufferSize(
+    rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+  )
+  check(minBuf > 0) { "AudioTrack buffer query failed: $minBuf" }
+  return AudioTrack.Builder()
+    .setAudioAttributes(
+      AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+    )
+    .setAudioFormat(
+      AudioFormat.Builder()
+        .setSampleRate(rate)
+        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+        .build()
+    )
+    .setBufferSizeInBytes(maxOf(minBuf, rate)) // 약 0.5초 분량
+    .setTransferMode(AudioTrack.MODE_STREAM)
+    .build()
 }

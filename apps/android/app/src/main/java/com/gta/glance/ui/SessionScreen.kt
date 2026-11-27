@@ -57,6 +57,7 @@ private enum class MicState { IDLE, PERMISSION, STARTING, RUNNING, STOPPING, BLO
 fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
   var micState by remember { mutableStateOf(MicState.IDLE) }
   var micMessage by remember { mutableStateOf<String?>(null) }
+  var deviceMessage by remember { mutableStateOf<String?>(null) }
   var currentAttempt by remember { mutableStateOf<Long?>(null) }
   val nextAttempt = remember { AtomicLong() }
   val context = LocalContext.current
@@ -68,6 +69,7 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     currentAttempt = id
     micState = MicState.STARTING
     micMessage = null
+    deviceMessage = null
     var bytes = 0L
     var nextLog = 32000L
     val accepted = adapter.startMic(id) { frame ->
@@ -101,6 +103,11 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
   DisposableEffect(adapter) {
     var attached = true
     adapter.listener = object : DeviceListener {
+      override fun onError(message: String) {
+        context.mainExecutor.execute {
+          if (attached) deviceMessage = message
+        }
+      }
       override fun onMicStarted(attemptId: Long, format: PcmFormat) {
         context.mainExecutor.execute {
           if (attached && currentAttempt == attemptId && micState == MicState.STARTING) {
@@ -211,6 +218,7 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     // 아래쪽: 시작/종료, 뒤로
+    deviceMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     micMessage?.let { message ->
       Text(
         message,
