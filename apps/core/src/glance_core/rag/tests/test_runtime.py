@@ -13,7 +13,7 @@ from glance.v1 import common_pb2
 
 from glance_core.rag import RagConfigurationError, SourcesFound, TextDelta, open_rag
 from glance_core.rag.adapters import QdrantRoomScopeResolver
-from glance_core.rag.prompt import REWRITE_INSTRUCTIONS
+from glance_core.rag.prompt import ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS
 from glance_core.rag.runtime import build_rag_service
 from glance_core.rag.schemas import RagAdapterError
 from glance_core.rag.tests.fakes import make_context
@@ -100,6 +100,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.mapping["art-1"].append("unrelated-record")
             for _ in range(2):
                 events = await self.collect(service)
+                self.assertEqual(json.loads(self.requests[-1].content)["instructions"], ANSWER_INSTRUCTIONS_FEW_SHOT)
                 self.assertIsInstance(events[0], SourcesFound)
                 self.assertTrue(events[0].sources)
                 self.assertTrue(all(isinstance(e, TextDelta) for e in events[1:]))
@@ -341,7 +342,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         async with open_rag(self.mapping, settings=config) as public:
             direct = build_rag_service(config, client=self.client, artwork_to_record_ids=self.mapping,
-                                       lexical_processor=self.lexical_processor)
+                                       lexical_processor=self.lexical_processor,
+                                       answer_instructions=ANSWER_INSTRUCTIONS_FEW_SHOT)
             direct.load_pinned_descriptions = QdrantRoomScopeResolver(config, self.client).resolve_with_descriptions
             for search, rewrite, retrieval_confidence, rewrite_confidence, expected_search, expected_rewrite in (
                 (False, True, 0.9, 0.16, False, False),

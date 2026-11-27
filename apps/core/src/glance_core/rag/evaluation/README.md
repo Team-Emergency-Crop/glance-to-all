@@ -1,10 +1,10 @@
-# RAG Retrieval 평가
+# RAG 검색·생성 평가
 
 이 문서는 2026-11-17에 합의한 **312문항·청크 단위 Retrieval 평가 기준**이다.
 이전 평가 설계·데이터셋·결과는 새 평가의 기준으로 사용하지 않는다.
 
 평가 목적은 질문에 유용한 청크를 올바른 순서로 검색하고, 필요한 근거 조합을 확보하는 능력을 측정하는 것이다.
-답변 Generation과 관련된 실행·품질 평가는 모두 제외한다.
+검색 평가의 `run`과 `score`는 검색 품질만 측정한다. [생성 비교](#검색을-고정한-generation-비교)는 저장된 검색 결과를 입력으로 사용한다.
 
 **현재 상태:** [scenrio_cases_v2.json](data/scenrio_cases_v2.json)에 312문항과 청크 라벨·근거 조합을 작성하고
 질문·근거 교차 검토 및 로컬 KB 대조를 수행했다. 청크 단위 채점, T5 고정 history,
@@ -21,6 +21,28 @@
 
 실행 결과: [2026-11-17 공통 검색어 기반 Dense·BM25·Hybrid 비교 보고서](docs/rag-evaluation-report-2026-11-17.md).
 전체 KB 실행 결과: [2026-11-18 corpus Dense·BM25·Hybrid 비교 보고서](docs/rag-evaluation-report-2026-11-18.md).
+
+## 검색을 고정한 Generation 비교
+
+저장소 루트에서 같은 검색 실행의 **원시 JSONL**을 두 실행에 지정한다. 아래는 11월 19일 v1 전시실 Hybrid의 312문항을 재사용하는 예다. 다른 결과를 사용할 때는 원본 실행과 같은 평가셋과 청크 파일을 `--cases`, `--chunks`로 지정한다. 필요한 외부 서비스는 `RAG_LLM_API_KEY`로 호출하는 답변 모델이며, 모델은 `RAG_LLM_MODEL`로 설정한다.
+
+```bash
+retrieval_run=data/artifacts/knowledge-index/evaluation-20261119-002434-wQ9Aw0/room-hybrid.jsonl
+for prompt in zero_shot few_shot; do
+  uv run --project apps/core --locked --env-file apps/core/.env \
+    python -m glance_core.rag.evaluation generate \
+    --retrieval-from "$retrieval_run" --prompt "$prompt" \
+    --output "data/artifacts/knowledge-index/generation-$prompt.jsonl"
+done
+```
+
+각 실행은 문항당 생성 요청 1회(전체 비교 624회)를 수행한다. 한 문항만 비교할 때는 두 실행에 같은 `--case-id S01-T1-01`을 붙인다. 이전 지침과 개정 지침을 비교할 때는 `--prompt` 대신 `--prompt-file`에 **전체 생성 지침**을 담은 UTF-8 파일을 지정한다.
+
+모델에는 원질문, 작품, 고정 history, 원시 결과의 `final_evidence`를 저장된 순서대로 전달한다. 추가 검색이나 고정 작품 설명 재조회 없이 당시 입력 근거만 사용한다. T6도 검색 결과가 있으면 그대로 전달하며, 질문 유형과 정답 라벨은 모델 입력에서 제외한다.
+
+첫 JSONL 행은 모델명·실제 지침과 해시·평가셋/KB 해시·검색 실행 ID와 파일 해시를 담은 manifest다. 이후 행에는 `case_id`, `question_type`, 실제 생성 `input`(질문·이력·순서가 보존된 근거 본문과 ID), `input_sha256`, `answer`, 상태, 첫 텍스트·전체 지연(ms)이 들어간다. 비교할 때 같은 `case_id`에서 `input_sha256`이 같은지 확인한다. 품질 채점은 후속 분석에서 수행한다.
+
+출력은 새 파일에 문항마다 저장한다. 공급자 오류·시간 초과 문항은 `answer: null`과 오류 유형을 남기고 다음 문항으로 진행한다. 실패가 있으면 종료 코드는 2이며, 해당 ID만 새 출력 파일에 다시 실행할 수 있다.
 
 ## 목차
 

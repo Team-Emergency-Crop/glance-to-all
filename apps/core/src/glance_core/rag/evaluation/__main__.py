@@ -1,7 +1,7 @@
 """
 로컬 자료 검증, 실제 시나리오 실행, 저장된 결과의 재채점을 제공하는 CLI입니다.
 
-validate와 score는 외부 API를 호출하지 않고, run만 선택한 판단·재작성·검색 서비스를 사용합니다.
+run은 판단·재작성·검색을 실행하고, generate는 저장된 검색 결과로 답변 모델만 호출합니다.
 """
 from __future__ import annotations
 
@@ -9,18 +9,24 @@ import argparse
 import asyncio
 import json
 import math
+import sys
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
-import sys
 
 from tqdm import tqdm
 
 from ..config import RagSettings
 from .cases import load_cases, load_corpus
+from .generation import execute_generation
 from .metrics import judgment_coverage, score_records
-from .runner import EvaluationInputError, LiveBackend, run_suite, validate_execution_cases
 from .queries import load_query_replay
+from .runner import (
+    EvaluationInputError,
+    LiveBackend,
+    run_suite,
+    validate_execution_cases,
+)
 
 DEFAULT_CASES = Path(__file__).resolve().parent / "data/scenrio_cases_v2.json"
 DEFAULT_CHUNKS = Path("data/artifacts/knowledge-index/chunks.jsonl")
@@ -106,6 +112,15 @@ def parser():
             q.add_argument("--input", type=Path, required=True)
             q.add_argument("--output", type=Path, required=True)
 
+    gen = sub.add_parser("generate", help="Generate answers from frozen final evidence in a retrieval run")
+    gen.add_argument("--cases", type=Path, default=DEFAULT_CASES.with_name("scenario_cases_v2_corpus.json"))
+    gen.add_argument("--chunks", type=Path, default=DEFAULT_CHUNKS)
+    gen.add_argument("--retrieval-from", type=Path, required=True, help="Raw retrieval JSONL from run")
+    gen.add_argument("--case-id", action="append", help="Repeat to select cases; defaults to the entire dataset")
+    prompt = gen.add_mutually_exclusive_group()
+    prompt.add_argument("--prompt", choices=("zero_shot", "few_shot"), help="Defaults to few_shot")
+    prompt.add_argument("--prompt-file", type=Path, help="Read the complete answer instructions from a UTF-8 file")
+    gen.add_argument("--output", type=Path, required=True, help="New generation JSONL file")
     return p
 
 
@@ -209,6 +224,9 @@ def main(argv=None):
             print(json.dumps({"complete": report["complete"], "summary": report["summary"]}, ensure_ascii=False))
 
             return 0 if report["complete"] else 2
+
+        if args.command == "generate":
+            return asyncio.run(execute_generation(args, dataset, load_corpus(args.chunks, dataset)))
         
         if dataset["schema_version"] != "gta-retrieval-cases-v2" and args.search_scope != "room":
             raise EvaluationInputError("Legacy evaluation supports room search only")
@@ -228,7 +246,7 @@ def main(argv=None):
         return asyncio.run(execute(args, dataset, corpus))
     
     except KeyboardInterrupt:
-        print("Interrupted; completed raw rows can be scored separately.", file=sys.stderr)
+        print("Interrupted; already written JSONL rows are preserved.", file=sys.stderr)
         return 130
 
     except EvaluationInputError as error:

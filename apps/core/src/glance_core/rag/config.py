@@ -73,14 +73,14 @@ class RagSettings:
     rewrite_mode: RewriteMode = RewriteMode.CONDITIONAL
     retrieval_mode: RetrievalMode = RetrievalMode.HYBRID
     search_scope: SearchScope = SearchScope.ROOM
-    rerank_enabled: bool = False
+    rerank_enabled: bool = True
     dense_candidates: int = 20
     bm25_candidates: int = 20
     bm25_field: str = "bm25_text"
     bm25_k1: float = 1.2
     bm25_b: float = 0.75
     rerank_candidates: int = 20
-    final_k: int = 5
+    final_k: int = 10
     rrf_k: int = 2  # Qdrant와 같이 0부터 시작하는 순위에 더한다.
     timeout_seconds: float = 30.0
     min_decision_confidence: float = 0.7
@@ -91,7 +91,7 @@ class RagSettings:
     llm_model: str = "gpt-6-luna"
     rewrite_model: str = "gpt-6-luna"
     decision_model: str = "jev-1.14.0"
-    reranker_model: str = "" # 미정
+    reranker_model: str = "rerank-v5.0-fast" # 미정
     embedding_api_key: str = field(default="", repr=False)
     llm_api_key: str = field(default="", repr=False)
     decision_api_key: str = field(default="", repr=False)
@@ -103,8 +103,10 @@ class RagSettings:
         코드에서 직접 생성할 때도 환경변수와 동일하게 검증합니다.
         """
         for name, enum_type in (
-            ("retrieval_policy", RetrievalPolicy), ("rewrite_mode", RewriteMode),
-            ("retrieval_mode", RetrievalMode), ("search_scope", SearchScope),
+            ("retrieval_policy", RetrievalPolicy),
+            ("rewrite_mode", RewriteMode),
+            ("retrieval_mode", RetrievalMode),
+            ("search_scope", SearchScope),
         ):
             try:
                 object.__setattr__(self, name, enum_type(getattr(self, name)))
@@ -140,10 +142,13 @@ class RagSettings:
         active_limits = []
         if self.retrieval_mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID):
             active_limits.append(self.dense_candidates)
+
         if self.retrieval_mode in (RetrievalMode.BM25, RetrievalMode.HYBRID):
             active_limits.append(self.bm25_candidates)
+
         if self.final_k > max(active_limits):
             raise RagConfigurationError("final_k는 검색 후보 수보다 클 수 없습니다")
+        
         if self.rerank_enabled and self.rerank_candidates < self.final_k:
             raise RagConfigurationError("rerank_candidates는 final_k 이상이어야 합니다")
 
@@ -156,7 +161,9 @@ class RagSettings:
 
     @classmethod
     def from_answer_env(cls) -> RagSettings:
-        """답변 서비스는 턴마다 재정렬을 선택하므로 독립 검색용 환경 플래그를 제외합니다."""
+        """
+        답변 서비스는 턴마다 재정렬을 선택하므로 독립 검색용 환경 플래그를 제외합니다.
+        """
         return cls.from_env({**os.environ, "RAG_RERANK_ENABLED": "false"})
 
     @classmethod
@@ -176,16 +183,23 @@ class RagSettings:
             )
         values: dict = {}
         string_fields = {
-            "retrieval_policy": "RAG_RETRIEVAL_POLICY", "rewrite_mode": "RAG_REWRITE_MODE",
+            "retrieval_policy": "RAG_RETRIEVAL_POLICY",
+            "rewrite_mode": "RAG_REWRITE_MODE",
             "retrieval_mode": "RAG_RETRIEVAL_MODE",
             "search_scope": "RAG_SEARCH_SCOPE",
             "bm25_field": "RAG_BM25_FIELD",
-            "qdrant_url": "RAG_QDRANT_URL", "qdrant_collection": "RAG_QDRANT_COLLECTION",
-            "embedding_model": "RAG_EMBEDDING_MODEL", "llm_model": "RAG_LLM_MODEL",
-            "rewrite_model": "RAG_REWRITE_MODEL", "decision_model": "RAG_DECISION_MODEL",
-            "reranker_model": "RAG_RERANKER_MODEL", "embedding_api_key": "RAG_EMBEDDING_API_KEY",
-            "llm_api_key": "RAG_LLM_API_KEY", "decision_api_key": "RAG_DECISION_API_KEY",
-            "reranker_api_key": "RAG_RERANKER_API_KEY", "qdrant_api_key": "RAG_QDRANT_API_KEY",
+            "qdrant_url": "RAG_QDRANT_URL",
+            "qdrant_collection": "RAG_QDRANT_COLLECTION",
+            "embedding_model": "RAG_EMBEDDING_MODEL",
+            "llm_model": "RAG_LLM_MODEL",
+            "rewrite_model": "RAG_REWRITE_MODEL",
+            "decision_model": "RAG_DECISION_MODEL",
+            "reranker_model": "RAG_RERANKER_MODEL",
+            "embedding_api_key": "RAG_EMBEDDING_API_KEY",
+            "llm_api_key": "RAG_LLM_API_KEY",
+            "decision_api_key": "RAG_DECISION_API_KEY",
+            "reranker_api_key": "RAG_RERANKER_API_KEY",
+            "qdrant_api_key": "RAG_QDRANT_API_KEY",
         }
         for name, key in string_fields.items():
             if key in env:
@@ -203,6 +217,7 @@ class RagSettings:
             value = env["RAG_RERANK_ENABLED"].strip().lower()
             if value not in ("true", "false"):
                 raise RagConfigurationError("RAG_RERANK_ENABLED는 true 또는 false여야 합니다")
+            
             values["rerank_enabled"] = value == "true"
             
         return cls(**values)
