@@ -33,7 +33,9 @@ def build_retriever(
         lexical_processor=None,
         reranker: Reranker | None = None
     ) -> ConfigurableRetriever:
-    """운영·평가가 공유하는 검색기. 검색 전용 실행은 생성·판단 키를 요구하지 않습니다."""
+    """
+    운영·평가가 공유하는 검색기. 검색 전용 실행은 생성·판단 키를 요구하지 않습니다.
+    """
     if client.is_closed:
         raise RagConfigurationError("검색 조립에는 열린 HTTP 클라이언트가 필요합니다")
     
