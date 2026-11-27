@@ -44,6 +44,10 @@ import com.gta.glance.device.SmartphoneAdapter
 import com.gta.glance.device.DeviceListener
 import com.gta.glance.device.PcmFormat
 import java.util.concurrent.atomic.AtomicLong
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+
 
 data class ChatMessage(val fromUser: Boolean, val text: String, val time: String)
 
@@ -128,6 +132,22 @@ fun SessionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
       adapter.release()
     }
   }
+  // 앱이 백그라운드로 가면 마이크와 재생 정리
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, adapter) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP) {
+        currentAttempt?.let { id ->
+          micState = MicState.STOPPING
+          adapter.stopMic(id)
+        }
+        adapter.stopPlayback()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   val messages = remember {
     listOf(
       ChatMessage(false, "이 작품은 ...의 대표작입니다. 먼저 전체 구도를 보시면 좋아요.", "오후 11:29"),
