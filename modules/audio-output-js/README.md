@@ -31,9 +31,10 @@ const output = createCoreAudioOutput({
       || current.sessionId !== ref.sessionId || connection.socket.readyState !== 1) {
       throw new Error('Core connection changed');
     }
+    // AIUI WebSocket의 bufferedAmount 제공 여부는 미확인. 값이 있을 때만 적체를 검사한다.
     const pending = connection.socket.bufferedAmount;
-    if (!Number.isFinite(pending) || pending < 0 || pending > 64 * 1024) {
-      throw new Error('Core send queue unavailable');
+    if (typeof pending === 'number' && !(pending >= 0 && pending <= 64 * 1024)) {
+      throw new Error('Core send queue is full or invalid');
     }
     return connection.socket.send(JSON.stringify(event));
   },

@@ -46,7 +46,7 @@ function onPageUnload() { input.dispose(); }
 | 접점 | 요구 사항 |
 | --- | --- |
 | `recorder` | `start/stop` Promise와 `onFrameRecorded/onStop/onError/onInterruptionBegin` 제공. 모듈이 이 콜백들을 소유하므로 동일 RecorderManager를 다른 녹음 경로와 동시에 쓰지 않는다 |
-| `getConnection()` | 검증한 `session.created`를 받은 연결만 `{socket, sessionId}`로 반환. 연결 중·끊김은 null. socket은 WebSocket의 `readyState/send/bufferedAmount`를 제공. 재접속 세대마다 새 socket/세션 사용 |
+| `getConnection()` | 검증한 `session.created`를 받은 연결만 `{socket, sessionId}`로 반환. 연결 중·끊김은 null. socket은 WebSocket의 `readyState/send`를 제공. `bufferedAmount`가 숫자로 있으면 상한 검사에 쓰고, 없으면 검사를 건너뛴다(AIUI 제공 여부 미확인). 재접속 세대마다 새 socket/세션 사용 |
 | `stopPlayback(id)` | 동기적으로 출력·대기 큐를 중단 요청하고 최신 발화 ID를 수신 상태에 반영. 이후 이전 턴 음성을 거부한다. **이 콜백에서 speech_start나 playback_abort를 추가 송신하지 않는다** |
 | `createUtteranceId()` | 새 UUID 문자열. AIUI에서 crypto.randomUUID 사용 가능 여부는 팀원 소스에서 확인하고, 불가능하면 기존 UUID 생성기를 주입 |
 | `onChange(state)` | UI/기록용. PCM 자체는 전달하지 않음. UI 예외가 녹음 정리를 막지는 않음 |

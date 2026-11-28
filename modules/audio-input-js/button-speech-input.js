@@ -72,9 +72,10 @@ export function createButtonSpeechInput({
       try {
         if (!attempt.length || attempt.length % 2 !== 0) throw new Error("Empty or incomplete PCM16 utterance");
         if (!sameConnection(attempt)) throw new Error("Core connection changed");
+        // A runtime may not expose bufferedAmount; only a reported backlog blocks submission.
         const pending = attempt.socket.bufferedAmount;
-        if (!Number.isFinite(pending) || pending < 0 || pending > MAX_SPEECH_BYTES) {
-          throw new Error("Core audio send queue is full or unavailable");
+        if (typeof pending === "number" && !(pending >= 0 && pending <= MAX_SPEECH_BYTES)) {
+          throw new Error("Core audio send queue is full or invalid");
         }
         send(attempt, attempt.pcm.buffer.slice(0, attempt.length));
         send(attempt, JSON.stringify({
@@ -99,6 +100,12 @@ export function createButtonSpeechInput({
   function requestStop(attempt) {
     if (!attempt.startSettled || attempt.stopRequested) return;
     attempt.stopRequested = true;
+    if (!attempt.startCalled) {
+      // The recorder never started; stop() on an idle recorder may reject and falsely block restart.
+      attempt.stopResolved = true;
+      finish(attempt);
+      return;
+    }
     // Both the stop Promise and onStop matter: the final PCM callback precedes onStop.
     Promise.resolve().then(() => recorder.stop()).then(() => {
       if (active !== attempt) return;
