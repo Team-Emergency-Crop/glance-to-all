@@ -91,8 +91,13 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)
+
+  implementation("com.squareup.okhttp3:okhttp:4.12.0")
+  testImplementation("org.json:json:20240303")
+
   implementation("glance:audio-processing")
   implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+
   testImplementation(libs.junit)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
