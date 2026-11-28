@@ -6,12 +6,16 @@ import java.util.ArrayDeque
 class AudioInputQueue(
     private val session: AudioInputSession,
     private val attempt: AudioInputSession.Attempt,
+    val maxOutstandingFrames: Int = MAX_OUTSTANDING_FRAMES,
 ) {
     companion object {
         const val MAX_OUTSTANDING_FRAMES = 8
     }
 
-    class OverflowException : IllegalStateException("Audio input exceeded 8 outstanding frames")
+    init { require(maxOutstandingFrames > 0) { "Audio input frame limit must be positive" } }
+
+    class OverflowException(maxOutstandingFrames: Int = MAX_OUTSTANDING_FRAMES) :
+        IllegalStateException("Audio input exceeded $maxOutstandingFrames outstanding frames")
 
     private val lock = Object()
     private val framer = Pcm16Framer()
@@ -35,8 +39,8 @@ class AudioInputQueue(
                 return false
             }
             val additionalFrames = (framer.pendingByteCount.toLong() + length) / Pcm16.FRAME_BYTES
-            if (additionalFrames + outstandingFrames > MAX_OUTSTANDING_FRAMES) {
-                terminate(OverflowException())
+            if (additionalFrames + outstandingFrames > maxOutstandingFrames) {
+                terminate(OverflowException(maxOutstandingFrames))
                 return false
             }
             frames.addAll(framer.push(data, offset, length))

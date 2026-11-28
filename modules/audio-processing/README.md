@@ -59,7 +59,7 @@ for (frame in framer.push(data, offset, length)) {
 
 `CandidateStarted`는 로컬 후보 시작이다. `SpeechConfirmed`에서 일반 `speech_start` 또는 해설 보류용 `candidate_start` 경로를 선택한다. `UtteranceReady.pcm`만 정상 발화로 제출한다. 미확정 종료는 `Discarded(TOO_SHORT, false)`다. 대기 중 확정/종료는 무시하며, 같은 발화의 중복 확정은 한 번만 통지한다.
 
-상한 프레임에서는 `Discarded(LIMIT, wasConfirmed)`만 반환한다. 확정·종료 판단을 무시하고, 추론 반환 후 `FrameVad.reset()`을 호출해 다음 프레임 전에 모델 메모리와 발화 경계 상태를 초기화한다. 캡처는 유지한다. 실제로 열어 둔 서버 입력은 호출부가 일반 경로의 `speech_misfire` 또는 후보 경로의 `candidate_cancel`로 닫는다. `wasConfirmed`는 로컬 확정 상태이며 서버 수락을 의미하지 않는다. 발화 ID·서버 전송 성공 여부는 호출부가 소유한다.
+상한 프레임에서는 `Discarded(LIMIT, wasConfirmed)`만 반환한다. 확정·종료 판단을 무시하고, 추론 반환 후 `FrameVad.reset()`을 호출해 다음 프레임 전에 모델 메모리와 발화 경계 상태를 초기화한다. 캡처는 유지한다. 일반 경로는 아래 `SpeechInput`의 `speech_misfire` 요청으로, 후보 경로는 호출부의 `candidate_cancel`로 서버 입력을 닫는다. `wasConfirmed`는 로컬 확정 상태이며 서버 수락을 의미하지 않는다. 일반 발화 ID는 `SpeechInput`, 실제 송신 성공 여부는 앱이 소유한다.
 
 추론·초기화 오류는 예외를 그대로 전달하고 진행 음성을 버린다. 이후 같은 processor는 입력을 거절한다. 호출부는 열린 서버 입력을 정리하고 처리기를 폐기해야 한다. 상한 시 reset이 실패하면 `Discarded` 이벤트 대신 예외가 전달되므로 오류 경로에서도 정리가 필요하다. 자동 재시작·장치 해제·VAD 자원 해제는 구현하지 않았다. 잘못된 프레임 크기는 추론 전에 거절하여 기존 후보를 훼손하지 않는다.
 
@@ -86,13 +86,13 @@ STARTING / AWAITING_PCM / RUNNING → stop 또는 fail → STOPPING
 - 어댑터가 캡처 정지, 진행 중 준비 작업 완료/취소와 늦게 얻은 자원 해제, VAD 해제를 모두 확인한 뒤 `stopped`를 호출한다. 준비 중 취소된 시도의 `prepared`는 false이며, 이때 전달한 VAD/캡처 자원도 어댑터가 해제해야 한다. `stopped`를 먼저 호출해 새 시도와 이전 자원의 수명이 겹치게 하면 안 된다.
 - 정리가 실패하면 `BLOCKED`가 된다. 새 관리자를 만들어 이를 우회하지 말고 통합부에서 전체 세션 종료와 실제 자원 회수를 처리한다. 정리가 성공한 입력 오류는 명시적으로 `start`해 복구하며 새 framer·processor와 새 VAD를 사용한다. 자동 재시작은 하지 않는다.
 
-SDK 준비/첫 PCM의 시간 제한, 준비 조건 상실·장치 해제 감지, 실제 캡처 정지·모델 해제는 어댑터 연결 시 구현한다. 비동기 입력 큐의 상한은 아래 `AudioInputQueue`가 담당한다. 이 관리자가 마이크를 직접 켜고 끄는 것은 아니다.
+SDK 준비/첫 PCM·수음 중 무수신의 시간 제한 판단은 아래 `AudioInputWatchdog`가 제공한다. 타이머 실행·준비 조건 상실/장치 해제 감지·실제 캡처 정지·모델 해제는 어댑터가 연결한다. 비동기 입력 큐의 상한은 아래 `AudioInputQueue`가 담당한다. 이 관리자가 마이크를 직접 켜고 끄는 것은 아니다.
 
-Web과 맞춘 범위는 입력 오류 후 정리→명시적 복구, 이전 시도 차단, 발화 상한 시 캡처 유지다. 통합부는 stop/fail 때 열어 둔 미완성 서버 입력만 `speech_misfire` 또는 `candidate_cancel`로 닫고, 이미 제출한 질문·Core 연결·응답 재생을 유지해야 한다. **이 서버 연결은 아직 구현하지 않았다.** Web의 최초 관람 시작 실패·Core 끊김 때 전체 관람을 종료하는 정책, 정리 실패 시 전체 종료 역시 통합부의 책임이다. 따라서 Web 전체와 동일한 동작을 완성한 단계는 아니다.
+Web과 맞춘 범위는 입력 오류 후 정리→명시적 복구, 이전 시도 차단, 발화 상한 시 캡처 유지다. 통합부는 stop/fail 때 `SpeechInput.stopInput(attempt)`의 미완성 입력 종료 요청을 처리하고, 이미 제출한 질문·Core 연결·응답 재생을 유지한다. 후보 경로는 별도 `candidate_cancel` 연결이 필요하다. **실제 서버 연결은 앱 담당이다.** 최초 관람 시작 실패·Core 끊김 때 관람 전체 종료와 정리 실패 처리 역시 통합부의 책임이다.
 
 ## 입력 큐: SDK 콜백과 추론 분리
 
-`AudioInputQueue(session, attempt)`는 **prepared가 성공한 입력 시도마다 새로 생성**한다. SDK 콜백은 `offer(data, offset, length)`만 호출하고, 별도 Audio 작업 스레드 하나가 `run(onEvent)`를 실행한다. `run`은 입력이 없으면 대기하고 stop/fail 때 끝나는 **블로킹 함수**다. UI·SDK 콜백 스레드에서 실행하거나 PCM마다 실행 작업을 추가하지 않는다. 큐는 스레드·Executor를 직접 생성하지 않으므로 실제 앱의 작업 스레드 소유권은 어댑터에 남는다.
+`AudioInputQueue(session, attempt, maxOutstandingFrames = 8)`는 **prepared가 성공한 입력 시도마다 새로 생성**한다. SDK 콜백은 `offer(data, offset, length)`만 호출하고, 별도 Audio 작업 스레드 하나가 `run(onEvent)`를 실행한다. `run`은 입력이 없으면 대기하고 stop/fail 때 끝나는 **블로킹 함수**다. UI·SDK 콜백 스레드에서 실행하거나 PCM마다 실행 작업을 추가하지 않는다. 큐는 스레드·Executor를 직접 생성하지 않으므로 실제 앱의 작업 스레드 소유권은 어댑터에 남는다.
 
 ```text
 SDK 콜백 → queue.offer → 복사·1024바이트 프레임 조립·최대 8프레임
@@ -101,8 +101,8 @@ UI 중지 / SDK 오류 → queue.stop / queue.fail → 대기 해제·추론 종
   → run 반환 또는 예외 → 실제 캡처·모델 정리 → session.stopped(attempt)
 ```
 
-- 처리 중인 프레임을 포함해 **8프레임(256ms)**까지 허용한다. SDK의 홀수 바이트 청크를 위해 불완전한 마지막 프레임 최대 1,023바이트는 별도로 보관한다. 이는 메모리/적체 상한이지 벽시계 시간 제한은 아니다.
-- `offer`는 유효 구간을 반환 전에 복사한다. 배열을 SDK가 재사용해도 영향을 받지 않는다. 상한 검사는 복사 전에 하며, 큰 청크를 일부만 받지 않는다. 새 청크로 완성되는 프레임이 8개 한도를 넘으면 `false`, `failure=OverflowException`이 된다. 이미 받은 대기 프레임·부분 프레임도 폐기하며 해당 입력 시도를 종료한다. 8개 자체는 허용한다.
+- 처리 중인 프레임을 포함해 기본 **8프레임(256ms)**까지 허용한다. `maxOutstandingFrames`는 양수이며 입력 시도마다 설정한다. 기본값은 실측 없이 변경하지 않았다. SDK의 홀수 바이트 청크를 위해 불완전한 마지막 프레임 최대 1,023바이트는 별도로 보관한다. 이는 메모리/적체 상한이지 벽시계 시간 제한은 아니다.
+- `offer`는 유효 구간을 반환 전에 복사한다. 배열을 SDK가 재사용해도 영향을 받지 않는다. 상한 검사는 복사 전에 하며, 큰 청크를 일부만 받지 않는다. 새 청크로 완성되는 프레임이 설정 한도(기본 8개)를 넘으면 `false`, `failure=OverflowException`이 된다. 이미 받은 대기 프레임·부분 프레임도 폐기하며 해당 입력 시도를 종료한다. 한도와 같은 개수는 허용한다.
 - 잘못된 offset/length 역시 `false`와 오류 상태로 처리한다. `false`면 캡처 중단·정리 절차를 시작해야 한다. 이미 닫힌 큐의 늦은 PCM은 구간 검증 전에 무시한다. `failure == null`인 `false`는 정상 stop 이후의 거절일 수 있다.
 - `stop`, `fail`, `offer`와 큐 상태 조회는 다른 스레드에서 호출할 수 있다. `run`은 한 번만 호출한다. 한 큐를 재시작하지 말고 새 Attempt·VAD·큐를 만든다.
 - stop/fail은 다음 프레임 처리를 차단한다. 실행 중인 추론은 강제 종료하지 않으며 반환된 이벤트를 큐의 유효 상태로 검사한다. 이미 전달을 시작한 콜백은 끝날 수 있으므로 **run이 끝나기 전 VAD를 close하거나 session.stopped를 호출하지 않는다.** 이벤트를 다른 비동기 큐에 넘기면 그 소비 지점에서도 Attempt를 검증한다.
@@ -130,7 +130,100 @@ try {
 }
 ```
 
-입력 오류는 기존 계약대로 미완성 발화만 취소하며 이미 제출한 질문·Core 연결·재생을 닫지 않는다. 큐 자체는 Core 이벤트를 전송하지 않는다. **15초 발화 상한은 감지를 계속하지만, 입력 큐 초과는 입력 시도를 끝낸다.** SDK 한 번의 콜백이 256ms보다 큰 음성을 묶어 주는지도 실기기에서 확인해야 한다. 이 경우 추론 속도와 별개로 초과할 수 있으므로 실제 청크 크기·간격과 `outstandingFrames`를 측정한 뒤 상한을 조정한다.
+입력 오류는 기존 계약대로 미완성 발화만 취소하며 이미 제출한 질문·Core 연결·재생을 닫지 않는다. 큐 자체는 Core 이벤트를 전송하지 않는다. **15초 발화 상한은 감지를 계속하지만, 입력 큐 초과는 입력 시도를 끝낸다.** SDK 한 번의 콜백이 기본 한도인 256ms보다 큰 음성을 묶어 주는지도 실기기에서 확인해야 한다. 이 경우 추론 속도와 별개로 초과할 수 있으므로 실제 청크 크기·간격과 `outstandingFrames`를 측정한 뒤 상한을 조정한다.
+
+## 준비·첫 PCM·무수신 시간 제한
+
+`AudioInputWatchdog(preparationTimeoutMs, firstPcmTimeoutMs, pcmGapTimeoutMs)`는
+스레드 안전한 시간 판단 API다. 실제 시간값의 근거가 아직 없으므로 세 값은 앱이 양수 밀리초로
+명시한다. 기본 큐 한도 8·VAD 임계값·15초 발화 계약은 바꾸지 않는다.
+기본 시계는 단조 증가하는 `System.nanoTime`이며 테스트에서는 가짜 시계를 주입한다.
+
+| 호출 | 의미 |
+| --- | --- |
+| `start(attempt)` | `session.start`가 성공한 시도에 준비 제한 시간 시작. 활성 시도의 중복 시작은 거절 |
+| `prepared(attempt)` | `session.prepared` 성공 후 첫 PCM 대기로 전환. 준비 제한 시간을 이미 넘겼으면 false이며 뒤늦은 모델 준비로 시간을 연장하지 않음 |
+| `pcmReceived(attempt, byteCount)` | 형식을 확인한 실제 입력 바이트 수를 전달. 가변/홀수 청크를 누적해 완전한 1,024바이트가 생길 때 첫 PCM 대기를 끝내고 무수신 시간을 갱신. 빈 값·부분 조각만으로는 연장하지 않음 |
+| `check(attempt)` | 현재 단계 제한에 도달하면 `TimeoutException(stage)`를 시도당 한 번 반환. `PREPARING`·`FIRST_PCM`·`PCM_GAP` 구분 |
+| `stop(attempt)` | 정상 중지·다른 입력 오류 시 타이머 판단 취소. 이전 시도의 stop/PCM/prepared/check는 새 시도에 영향 없음 |
+
+무수신은 음성 확률이나 발화 유무가 아니라 **완전한 PCM 프레임 도착 여부**다. 무음 프레임도
+정상 수신이다. 추론 완료 시각을 입력 도착 시각으로 사용하지 않는다. 첫 PCM은 완전한 프레임이
+도착했다는 의미이며 `session.RUNNING`은 그 프레임의 추론까지 성공했다는 의미다.
+제한에 도달한 뒤 들어온 prepared/PCM도 false이며, 앱은 즉시 `check`로 남은 오류를 회수한다.
+감지/처리 지연에는 앱의 polling 주기와 스케줄링 지연이 더해진다.
+
+앱 연결 순서:
+
+1. `session.start` 성공 → 같은 Attempt로 `watchdog.start` → 새 VAD 준비.
+2. `session.prepared` 성공 → `watchdog.prepared` 성공 → 새 큐와 `SpeechInput.startInput` 준비 → 캡처 시작.
+   watchdog가 준비를 거절하면 해당 시도를 실패 처리하고 확보한 VAD도 실제로 해제한다.
+3. SDK 콜백에서 입력 형식·유효 구간과 원래 Attempt를 확인하고 `watchdog.pcmReceived` → `queue.offer` 순으로 호출한다.
+   watchdog가 false면 해당 PCM은 큐에 넣지 않는다. `check`의 오류가 있으면 입력 실패 처리한다.
+   offer가 false이면 watchdog도 중지하고 큐 오류/정상 중지에 맞게 정리한다.
+4. 추론 worker와 별개인 앱 타이머에서 `watchdog.check(attempt)`를 호출한다. PCM 콜백·타임아웃 확인과
+   실패 적용은 같은 입력 조정 lock/직렬 소유자에서 처리한다. 타이머는 원래 Attempt를 캡처한다.
+5. 시간 초과 시 실행 중인 큐에는 `queue.fail(error)`를 전달한다. 큐 실행 전 준비 단계라면 세션 소유
+   스레드에서 `session.fail(attempt, error)`를 적용한다. `SpeechInput.stopInput(attempt)`의 결과를
+   직렬 처리해 미제출 ID만 닫고 Core 연결과 제출 응답은 유지한다.
+6. 정상 중지·다른 오류에는 `watchdog.stop(attempt)`와 앱 타이머 취소를 먼저 수행한다. worker 종료,
+   캡처 종료, 진행 중 준비 작업과 VAD 해제가 모두 끝난 뒤에만 `session.stopped`를 호출한다.
+
+watchdog는 스레드·스케줄러를 만들거나 SDK를 호출하지 않는다. **시간 초과는 정리 완료가 아니다.**
+멈춘 네이티브 추론/초기화/해제를 강제 종료하지 않으며, 이 작업들이 끝나지 않으면 새 입력 시도를
+시작할 수 없다. 해제 실패는 기존 `cleanupError → BLOCKED` 경로를 유지한다.
+타이머·장치 어댑터·CoreClient 연결과 Android 빌드는 Core/앱 통합 담당 범위로 남는다.
+
+## 일반 질문 상태와 앱 연결
+
+`SpeechInput(receiver)`는 기존 `AudioInputEvent`를 일반 `speech_*` 요청으로 바꾸고 최신 발화와
+Core가 발급한 턴의 대응만 관리한다. 세션·턴 발급·작품별 제공 기록은 Core가 소유한다.
+Web의 `core-socket.ts`와 `core-socket.test.mjs`를 기준으로 하며 후보 발화·선행 STT는 포함하지 않는다.
+`receiver`는 실제 출력 연결에서 사용하는 **동일한 AudioReceiver**다.
+
+| 입력 | 조건과 반환 결과 |
+| --- | --- |
+| `CandidateStarted` | 로컬 후보만 연다. ID 생성·송신·출력 중단 없음 |
+| `SpeechConfirmed` | 열린 후보의 최초 확정에서 UUID 발급. `StopPlayback` → `SpeechStart(id)` |
+| `UtteranceReady` | 확정된 미제출 발화만 `SubmitSpeech(id, pcm)` 한 개. PCM은 복사하며 빈 값·홀수 길이·480,000바이트 초과 거절 |
+| `Discarded` | 열린 미제출 ID가 있으면 `StopPlayback` → 같은 ID의 `SpeechMisfire`. 짧은 오탐은 결과 없음. 상한 뒤 입력은 계속 받음 |
+| `stopInput(attempt)` | 해당 입력만 무효화하고 미제출 발화만 닫음. Core 연결·제출한 질문의 응답·출력은 유지 |
+| `speechSendFailed(id)` | 열린 연결에서 start/submit의 실제 송신 실패 시 같은 ID를 한 번만 닫음. 다른 발화의 늦은 실패는 무시 |
+| `turnStarted(turn, id)` | 최신 발화 ID만 수용. ID가 null인 자동 해설은 녹음·제출 대기 중 거절. 수용 시 receiver 활성화 |
+| `turnEnded(turn, totalChunks)` | 서버 EOF와 개수를 receiver에 전달. 실제 재생 완료를 만들지 않음. 중복 EOF 무시 |
+| `turnCancelled` / `turnFailed` | 일치하는 현재 결과만 폐기. `StopPlayback` 요청, 임의의 `playback_end/abort`는 만들지 않음 |
+| `observePlayback()` | receiver의 현재 턴이 COMPLETED일 때 `PlaybackEnd`; ERROR일 때 `StopPlayback` + `PlaybackAbort(error, playback_error)`. 미제출 발화가 있으면 같은 ID의 misfire도 반환 |
+| `stopResponse()` | 사용자 명시적 중단만 사용. 현재 발화 misfire와 현재 턴의 `PlaybackAbort(stopped, user_stop)` 반환 |
+
+모든 상태 메서드는 **한 직렬 소유자**에서 호출한다. 입력 worker·CoreClient·출력 콜백을 그 소유자에
+전달하고 `accept(attempt, event)`에는 원래 Attempt를 캡처한다. 같은 시도의 입력 이벤트는
+processor가 만든 순서를 보존해야 한다. 식별자가 없는 입력 이벤트를 임의로 재정렬하거나,
+오래된 이벤트에 새 Attempt를 붙여서는 안 된다. 이전 시도의 PCM·이벤트·중지 요청은 무시한다.
+CoreClient가 연결 세대·세션·`seq`·JSON을 검사한 이벤트만 넘긴다. 이 모듈은 `seq`를 중복 관리하지 않는다.
+
+앱 연결 순서:
+
+1. `session.created`에서 `speech.connect(sessionId)`. 새 세션이면 기존 드라이버도 중단한다.
+2. 새 VAD와 입력 준비 성공 후 `speech.startInput(attempt)`. 이벤트를 `speech.accept(attempt, event)`에 전달한다.
+3. 반환 Action은 **즉시 순서대로 한 번 처리**한다. `StopPlayback`은 실제 드라이버를 중단한다.
+   `SpeechStart`/`SpeechMisfire`는 CoreClient의 같은 이름 API에 연결한다.
+4. `SubmitSpeech`는 CoreClient의 `submitSpeech(id, pcm)`에 연결한다. raw binary 한 메시지 다음
+   `speech_end(id, byte_length=pcm.size)`를 보낸다. WAV·포맷 필드·session_id·새 wire 이벤트를 추가하지 않는다.
+   입력은 사전에 확인/변환한 16kHz mono PCM16LE여야 한다. 바이트만으로 형식을 감지하지 않는다.
+5. start/submit 송신 실패 후 연결이 열려 있으면 `speechSendFailed(id)` 결과를 처리한다.
+   연결 실패면 `disconnect()`와 전체 관람 정리를 수행한다. 자동 재전송하지 않는다.
+6. 수용한 `turnStarted`에서 이전 드라이버를 중단하고, 오디오는 기존 decoder → receiver로 전달한다.
+   정상 청취 콜백만 `receiver.playbackEnded(chunk)`에 연결한다. 각 receive/출력 콜백/resume 뒤
+   `speech.observePlayback()`을 호출하고, EOF는 `speech.turnEnded`로 전달한다.
+7. `PlaybackEnd`/`PlaybackAbort`의 **반환된 turn.turnId**를 CoreClient에 전달한다. 세션 ID는
+   로컬 검사용이며 wire에 붙이지 않는다. 턴 종료 결과는 한 번만 반환하므로 앱에서도 재송신하지 않는다.
+8. 입력 stop/fail 요청 시 `speech.stopInput(attempt)`을 먼저 처리해 늦은 이벤트를 막는다.
+   큐 종료·실제 캡처/VAD 해제 확인 후에만 `AudioInputSession.stopped`와 새 입력 준비를 진행한다.
+
+`connect`/`disconnect`와 수신 턴 폐기는 실제 장치를 멈추지 않는다. 반환 요청도 서버 수락을 뜻하지 않는다.
+입력 이벤트와 제출 결과의 `toString()`은 길이만 표시하며 PCM 원문을 출력하지 않는다.
+실제 완료·보류/재개 통지가 없는 현재 DeviceAdapter에서 `write` 반환을 `playbackEnded`로 연결하면 안 된다.
+후보 판별에 따른 해설 복귀, Android UI/DeviceAdapter·WebSocket·JSON 연결은 후속 통합이다.
 
 ## Core 음성 프레임·WAV 검증
 
@@ -208,7 +301,7 @@ Core의 턴 발급·취소·작품별 제공 기록을 새로 구현하는 것�
 오면 snapshot의 현재 턴·failure로 오류를 처리한다. 보류한 결과를 나중의 현재 턴에 붙이지 않는다.
 COMPLETED만 `playback_end` 대상이다. ERROR는 `playback_abort(error)` 대상이며, CANCELLED는
 원인에 따라 기존 Core 취소인지 명시적 중단인지 앱이 구분한다. 취소마다 무조건
-`playback_abort(stopped)`를 보내지 않는다. 실제 송신·중복 송신 차단은 후속 연결부가 맡는다.
+`playback_abort(stopped)`를 보내지 않는다. 위 `SpeechInput.observePlayback`이 현재 결과의 중복 통지를 막고, 실제 송신은 앱이 맡는다.
 
 세션/턴을 교체할 때 앱은 이전 드라이버 출력도 정리한다. 모듈의 `activate`·`connect`는 이전
 토큰을 무효화하고 PCM 참조를 비우지만 실제 장치 소리를 멈추지는 않는다. 입력 장애만 발생한
@@ -220,6 +313,20 @@ COMPLETED만 `playback_end` 대상이다. ERROR는 `playback_abort(error)` 대�
 2026-11-26 JDK 17의 `gradlew test`로 수신 테스트 23개와 기존 65개, 총 88개를 통과했다.
 
 ## 검증 범위
+
+2026-11-27 JDK 17에서 시간 제한 추가 후 `test sileroTest`를 실제 실행해 기본 **116개**와 실제 Silero 비교
+**5개**, 실패·오류·skip 0개를 확인했다. 앞선 기본 107개(기존 88 + 질문 상태 13 + 네이티브 실패
+경계/PCM 문자열 5 + 큐 설정 1)에 watchdog 7개와 입력 통합 2개를 추가했다.
+시간 경계·빈/부분 청크·무음 수신·오래된 타이머·단조 시계 wraparound를 가짜 시계로 확인했다.
+실제 입력 큐/세션/질문/수신 상태와 가짜 VAD·출력 완료 콜백으로 추론 중 시간 초과의 늦은 제출 차단,
+정리 전 재시작 거절, 정리 후 새 시도와 정상 제출, 제출 응답 보존·정상 출력 종료 통지 1회를 확인했다.
+타이머 스케줄링이나 실제 SDK/네트워크 연결을 검증한 결과는 아니다.
+질문 검사는 짧은 오탐·중복 확정/제출·15초 폐기 후 즉시
+다음 감지·동일 ID misfire·송신 실패·입력 재시도 중 제출 응답 유지·이전 턴 차단·EOF/실제 종료/보류
+순서·완료/오류/명시적 중단 통지 1회를 확인했다. 입력→상태 연결은 실제 framer/session과 가짜 VAD로
+317바이트 가변 청크·469프레임 상한을 통과시켰다. 실제 Silero는 보관된 Web 참조 데이터로 197프레임을
+비교했으며 확정 1회, 최대 확률 오차 약 `3.58e-7`이었다. 새 음성을 녹음하거나 Web 참조를 재생성하지 않았다.
+네이티브 실패는 주입한 LinkageError·가짜 해제 자원으로 확인했으며 실제 Android ABI 장애 시험은 아니다.
 
 기본 테스트는 임의/홀수 청크 경계와 offset, 버퍼 재사용, signed PCM 변환, 다른 WAV reader로 헤더·내용 확인, 800ms 앞 여유, 짧은 오탐, 확정 중복, 반복 상한 후 즉시 복구, 취소·다음 발화 복구, 전체 입력 흐름을 확인한다. 취소 테스트는 IDLE의 앞 여유 삭제와 진행 발화 삭제를 나누고, 중간 finish가 결함을 가리지 않도록 한다. 연결 테스트는 가짜 VAD로 이벤트 순서, 상한 프레임의 확정·종료 억제와 reset, 이후 후보 복구, 추론/reset 오류 후 입력 차단을 확인한다. 기본 테스트는 모델 추론 없이 실행하며, 실제 추론 검증은 아래 별도 sileroTest 결과와 구분한다.
 
@@ -255,6 +362,12 @@ Silero는 모델, 추론은 모델에 음성을 넣어 확률을 계산하는 �
 `SpeechBoundaryDetector`는 Web의 `@ricky0123/vad-web@0.0.31` FrameProcessor와 `settings.ts`의 기본값에 맞춘다. `probability >= 0.3`이면 시작/음성 프레임으로 세고, 12개 음성 프레임에서 한 번 확정한다. 400/32를 내림하므로 실제 384ms이며 연속 프레임만 세는 것은 아니다. 발화 중 `probability < 0.25`이면 말끝 카운터를 늘리고 43개에서 끝낸다(1400/32 내림, 1376ms). 0.25 이상 0.3 미만 구간은 카운터를 늘리지도 초기화하지도 않는다. 0.3 이상에서 말끝 카운터를 초기화한다. 짧은 오탐도 endsSpeech를 반환하며, PCM 제출 여부는 기존 processor가 확정 상태로 판단한다.
 
 `SileroVad(modelBytes)`는 512샘플 앞에 이전 프레임의 64샘플 문맥을 붙이고, `[2,1,128]` 순환 상태를 다음 추론에 전달한다. `speechProbability`는 마지막 추론 확률이다. 일반 발화 종료에서는 경계 카운터만 비우고 모델 기억은 유지한다. 상한/reset에서는 모델 기억·64샘플 문맥·경계 카운터를 모두 비운다. 재시작마다 새 VAD를 준비하고, 수음·추론 종료 후 소유자가 `close()`한다. 입력 텐서와 추론 결과는 매번 해제하며, 프로세스 공용 OrtEnvironment는 이 객체가 닫지 않는다. 추론 실패 후 같은 VAD 재사용은 차단한다.
+
+네이티브 로딩·ABI 오류인 `LinkageError`는 원인을 보존한 `IllegalStateException`으로 전달해
+기존 입력 정리 경로를 탄다. 추론/reset 실패 뒤 processor 재사용은 막는다. 생성 실패 시 이미 만든
+옵션/세션을 정리하고, `close`는 세션 해제 실패에도 옵션 해제를 시도하며 후속 실패를 suppressed에 보존한다.
+`SessionOptions`는 세션보다 먼저 닫지 않도록 함께 보관한다([공식 수명 조건](https://onnxruntime.ai/docs/api/java/ai/onnxruntime/OrtSession.SessionOptions.html)).
+해제 실패는 앱이 `stopped(attempt, cleanupError)`로 전달해 재시작을 막아야 한다. 프로세스 충돌·강제 종료까지 복구하는 기능은 아니다.
 
 의존성은 Web과 버전을 맞춘 `com.microsoft.onnxruntime:onnxruntime:1.22.0`이며 Gradle lockfile에 고정한다. 이는 **데스크톱 CPU용** 의존성이라 컴파일(`compileOnly`)과 테스트(`testImplementation`)에만 쓰며, 이 모듈에 의존하는 앱에는 전달되지 않는다. Android 앱은 같은 버전의 `com.microsoft.onnxruntime:onnxruntime-android`를 직접 추가하고 ABI·패키징·기기 실행을 확인한다. 추가하지 않으면 `SileroVad` 생성 시 클래스를 찾지 못한다. [ORT Java 문서](https://onnxruntime.ai/docs/get-started/with-java.html) · [ORT Android 설치](https://onnxruntime.ai/docs/install/#install-on-android)
 

@@ -16,7 +16,9 @@ data class VadDecision(
 sealed interface AudioInputEvent {
     data object CandidateStarted : AudioInputEvent
     data object SpeechConfirmed : AudioInputEvent
-    data class UtteranceReady(val pcm: ByteArray) : AudioInputEvent
+    data class UtteranceReady(val pcm: ByteArray) : AudioInputEvent {
+        override fun toString() = "UtteranceReady(byteLength=${pcm.size})"
+    }
     data class Discarded(val reason: Reason, val wasConfirmed: Boolean) : AudioInputEvent
     enum class Reason { TOO_SHORT, LIMIT }
 }
@@ -30,7 +32,7 @@ class AudioInputProcessor(private val vad: FrameVad) {
         check(!failed) { "Input processing failed; replace this processor and its VAD before reuse" }
         require(frame.size == Pcm16.FRAME_BYTES) { "Expected one 512-sample PCM16 frame" }
         try {
-            val decision = vad.process(Pcm16.toFloatSamples(frame))
+            val decision = vadNativeCall { vad.process(Pcm16.toFloatSamples(frame)) }
             val events = mutableListOf<AudioInputEvent>()
             if (decision.startsSpeech) {
                 buffer.begin()
@@ -39,7 +41,7 @@ class AudioInputProcessor(private val vad: FrameVad) {
             val overflow = buffer.append(frame)
             if (overflow != null) {
                 // Inference has returned: reset before another frame can reach the model.
-                vad.reset()
+                vadNativeCall { vad.reset() }
                 return listOf(AudioInputEvent.Discarded(AudioInputEvent.Reason.LIMIT, overflow.wasConfirmed))
             }
             if (decision.confirmsSpeech && buffer.confirm()) {
