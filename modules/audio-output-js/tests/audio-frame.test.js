@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeCoreAudioFrame, resamplePcm16, OUTPUT_LIMITS } from "../audio-frame.js";
+import { decodeCoreAudioFrame, decodeHeaderText, resamplePcm16, OUTPUT_LIMITS } from "../audio-frame.js";
 import { frame } from "./fixtures.js";
 
 test("decodes Web-compatible WAV, owns the PCM and explicitly reads little-endian samples", () => {
@@ -46,6 +46,20 @@ test("rejects invalid JSON/header bounds, metadata, non-PCM, channels, alignment
   assert.throws(() => decodeCoreAudioFrame(badUtf8));
   assert.throws(() => decodeCoreAudioFrame(new ArrayBuffer(3)));
   assert.throws(() => decodeCoreAudioFrame(new Uint8Array(4)));
+});
+
+test("without TextDecoder, ASCII Core headers still decode and non-ASCII bytes are rejected", () => {
+  const original = globalThis.TextDecoder;
+  try {
+    globalThis.TextDecoder = undefined;
+    assert.equal(decodeCoreAudioFrame(frame(3)).index, 3);
+    const nonAscii = frame(0, { session_id: "세션" });
+    assert.throws(() => decodeCoreAudioFrame(nonAscii), /needs TextDecoder/);
+  } finally {
+    globalThis.TextDecoder = original;
+  }
+  assert.equal(decodeHeaderText(Uint8Array.from([123, 125]), undefined), "{}");
+  assert.equal(decodeCoreAudioFrame(frame(0, { session_id: "세션" })).sessionId, "세션");
 });
 
 test("resamples 24k to device rates preserving duration and interpolating values", () => {

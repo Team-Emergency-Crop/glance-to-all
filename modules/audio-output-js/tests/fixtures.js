@@ -21,8 +21,8 @@ export function fakeContext(rate = 44100) {
     async suspend() { this.state = "suspended"; this.onstatechange?.(); },
     async close() { this.state = "closed"; this.onstatechange?.(); },
     createBuffer(channels, length, sampleRate) {
-      return { length, sampleRate, duration: length / sampleRate,
-        copyToChannel(samples) { this.samples = samples.slice(); } };
+      const samples = new Float32Array(length);
+      return { length, sampleRate, duration: length / sampleRate, samples, getChannelData: () => samples };
     },
     createBufferSource() {
       const source = { stopped: false, disconnected: false,

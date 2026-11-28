@@ -4,7 +4,20 @@ export const OUTPUT_LIMITS = Object.freeze({
 });
 export const validId = value => typeof value === "string" && value.length > 0 && value.length <= 128;
 const integer = value => Number.isSafeInteger(value) && value >= 0;
-const decoder = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Bytes → JSON text. Uses strict UTF-8 when the runtime has TextDecoder; otherwise accepts ASCII only,
+ * because Core's header fields (UUIDs, mime type, numbers, timing keys) are ASCII. Never guesses non-ASCII.
+ */
+export function decodeHeaderText(bytes, Decoder = globalThis.TextDecoder) {
+  if (typeof Decoder === "function") return new Decoder("utf-8", { fatal: true }).decode(bytes);
+  let text = "";
+  for (const byte of bytes) {
+    if (byte > 0x7f) throw new Error("Non-ASCII Core audio header needs TextDecoder");
+    text += String.fromCharCode(byte);
+  }
+  return text;
+}
 
 /** Core's [uint32 BE JSON length][UTF-8 JSON][RIFF WAV], mono PCM16LE. */
 export function decodeCoreAudioFrame(frame) {
@@ -17,7 +30,7 @@ export function decodeCoreAudioFrame(frame) {
   if (!length || length > OUTPUT_LIMITS.headerBytes || wav + 44 > frame.byteLength) {
     throw new Error("Invalid Core audio header length");
   }
-  const h = JSON.parse(decoder.decode(new Uint8Array(frame, 4, length)));
+  const h = JSON.parse(decodeHeaderText(new Uint8Array(frame, 4, length)));
   if (!h || Array.isArray(h) || !validId(h.session_id) || !validId(h.turn_id)
     || !integer(h.chunk_seq) || h.mime_type !== "audio/wav"
     || !integer(h.sample_rate_hz) || h.sample_rate_hz < 8000 || h.sample_rate_hz > 96000

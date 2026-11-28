@@ -34,6 +34,16 @@ test("resamples and schedules adjacent chunks without per-chunk lead; waits for 
   assert.equal(events.length, 1);
 });
 
+test("writes resampled PCM into the AudioBuffer channel", () => {
+  const { output, context } = fixture();
+  const pcm = new ArrayBuffer(480), view = new DataView(pcm);
+  for (let i = 0; i < 240; i++) view.setInt16(i * 2, 16384, true);
+  assert.equal(output.receive(frame(0, {}, pcm)), true);
+  const { samples } = context.sources[0].buffer;
+  assert.equal(samples.length, 441);
+  assert.ok(samples.every(s => s === 0.5));
+});
+
 test("ended before turn_end and zero-chunk turns complete only at valid EOF", () => {
   for (const count of [0, 1]) {
     const { output, context, events } = fixture();

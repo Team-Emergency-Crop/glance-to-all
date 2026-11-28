@@ -85,7 +85,8 @@ export function createCoreAudioOutput({
         if (t.bytes + bytes * 2 > OUTPUT_LIMITS.heldBytes) throw new Error("Audio output exceeds memory capacity");
         const samples = resamplePcm16(item.pcm, item.sampleRate, context.sampleRate);
         const buffer = context.createBuffer(1, samples.length, context.sampleRate);
-        buffer.copyToChannel(samples, 0);
+        // getChannelData is in every Web Audio version; copyToChannel is newer and may be missing.
+        buffer.getChannelData(0).set(samples);
         const source = context.createBufferSource();
         const now = context.currentTime;
         let start = t.next;
