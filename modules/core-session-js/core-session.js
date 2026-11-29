@@ -28,7 +28,7 @@ export function createCoreSession({
   setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   if (typeof url !== "string" || !url) throw new TypeError("Core WebSocket URL is required");
-  for (const method of ["connect", "activate", "receive", "finish", "cancel", "stop", "disconnect"]) {
+  for (const method of ["connect", "activate", "receive", "finish", "cancel", "stop", "disconnect", "snapshot"]) {
     if (typeof output?.[method] !== "function") throw new TypeError(`output.${method} is required`);
   }
   for (const fn of [createSocket, onChange, onTranscript, onError, onLog, setTimer, clearTimer]) {
@@ -136,7 +136,11 @@ export function createCoreSession({
       log(`turn_end ${payload.turn_id} chunks=${payload.total_chunks}`);
       // The question is answered; the next Core turn may start. Playback completion is the output's decision.
       utterance = null;
-      if (!output.finish(ref, payload.total_chunks)) {
+      // A turn the user stopped or that already failed locally has reported its result; its EOF is expected.
+      const local = output.snapshot();
+      const live = local.ref && local.ref.turnId === ref.turnId
+        && (local.state === "receiving" || local.state === "draining");
+      if (live && !output.finish(ref, payload.total_chunks)) {
         ref = null;
         try { onError("Core turn_end did not match the received audio"); } catch { /* Reported via output state. */ }
       }

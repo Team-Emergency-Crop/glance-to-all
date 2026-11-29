@@ -156,6 +156,21 @@ test("turn_cancel of the current turn stops output silently and reopens auto com
   assert.equal(types(socket).includes("playback_abort"), false);
 });
 
+test("turn_end after a user stop or local playback failure is expected and reports nothing more", () => {
+  for (const local of ["stop", "corrupt"]) {
+    const f = fixture(), socket = f.open();
+    socket.event(1, "turn_start", turn(null, "a1"));
+    socket.emit(frame(0, { turn_id: "a1" }));
+    if (local === "stop") f.output.stopByUser();
+    else { const bad = frame(1, { turn_id: "a1" }); new Uint8Array(bad)[4] = 0xff; socket.emit(bad); }
+    socket.emit(frame(2, { turn_id: "a1" }));
+    socket.event(2, "turn_end", { turn_id: "a1", total_chunks: 3 });
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual(socket.sent.filter(m => m.type === "playback_abort").map(m => m.outcome), [local === "stop" ? "stopped" : "error"]);
+    assert.equal(f.session.snapshot().state, "ready");
+  }
+});
+
 test("Core errors stop only the matching question or turn; stale errors are ignored", async () => {
   const f = fixture(), socket = f.open();
   await f.ask();
