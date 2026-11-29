@@ -79,7 +79,7 @@ onKeyUp(event) {
 - 가져올 정책: 같은 세션 사용, 발화/턴 식별, 취소, 오래된 응답 폐기, 순서 검사, 정상 최종 재생 완료만 playback_end.
 - 바꿀 기기 부분: Web 마이크/VAD 대신 AIUI RecorderManager+탭, 출력은 기본 AudioContext의 실제 sampleRate로 리샘플. Core STT/TTS와 일반 질문 계약은 유지한다.
 - 입력 모듈은 PC에서 미리 구현했다. 통합 앱은 녹음기, 검증된 공용 연결, 이전 출력 중단, 발화 ID 생성, 화면 상태를 연결해야 한다. 별도 Audio용 세션을 만들지 않는다.
-- 출력용 [JS 모듈](../modules/audio-output-js/README.md)을 구현했다. WAV·세션·순서 검사, 기본 Context 리샘플, 최대 3개 예약, 취소·보류·완료 처리를 PC에서 검증했다. 공용 연결의 수신 분기에 붙이는 작업과 실기기 검증은 남아 있다. Probe의 `chunk_seq === 2` 고정 판정을 쓰지 않고 turn_end의 개수와 실제 정상 ended를 함께 확인한다.
+- 출력용 [JS 모듈](../modules/audio-output-js/README.md)을 구현했다. WAV·세션·순서 검사, 기본 Context 리샘플, 최대 3개 예약, 취소·보류·완료 처리를 PC에서 검증했다. 공용 연결과 수신 분기는 [세션 모듈](../modules/core-session-js/README.md)로 구현했다. AIUI 앱 화면·탭 연결과 실기기 검증은 남아 있다. Probe의 `chunk_seq === 2` 고정 판정을 쓰지 않고 turn_end의 개수와 실제 정상 ended를 함께 확인한다.
 
 ## 업데이트로 달라진 판단
 

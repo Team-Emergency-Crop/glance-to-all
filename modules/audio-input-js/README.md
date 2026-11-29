@@ -52,7 +52,7 @@ function onPageUnload() { input.dispose(); }
 | `onChange(state)` | UI/기록용. PCM 자체는 전달하지 않음. UI 예외가 녹음 정리를 막지는 않음 |
 | `canAskQuestion()` | 앱의 준비·작품 문맥·질문 허용 조건. UNKNOWN 해설 제한이나 관람 정책을 우회하지 않음 |
 
-공용 연결의 JSON·seq·session 수신 검사는 통합부 책임이다. 별도 WebSocket을 만들지 않으며 `socket.onmessage`도 덮어쓰지 않는다. 기존 Web의 `CoreAudioSocket.speechStart()`를 함께 호출하면 중복 발화가 생기므로 이 예시의 송신부와 병용하지 않는다.
+공용 연결의 JSON·seq·session 수신 검사는 [세션 모듈](../core-session-js/README.md)이 맡는다. 별도 WebSocket을 만들지 않으며 `socket.onmessage`도 덮어쓰지 않는다. 기존 Web의 `CoreAudioSocket.speechStart()`를 함께 호출하면 중복 발화가 생기므로 이 예시의 송신부와 병용하지 않는다.
 
 ## 처리 순서와 API
 
