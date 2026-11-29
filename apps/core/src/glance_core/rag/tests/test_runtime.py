@@ -11,7 +11,7 @@ import httpx
 
 from glance.v1 import common_pb2
 
-from glance_core.rag import RagConfigurationError, SourcesFound, TextDelta, open_rag
+from glance_core.rag import DisplaySummary, RagConfigurationError, SourcesFound, TextDelta, open_rag
 from glance_core.rag.adapters import QdrantRoomScopeResolver
 from glance_core.rag.prompt import ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS
 from glance_core.rag.runtime import build_rag_service
@@ -163,6 +163,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("exhibit:760_27001:description", events[0].sources[0])
             self.assertTrue(all(type(event) is TextDelta for event in events[1:]))
             self.assertIn("가야", "".join(event.text for event in events[1:]))
+            context = make_context("760_27001")
+            context.artwork.title = "뿔잔"
+            display_events = [event async for event in service.stream_answer(
+                context, "소개해 주세요.", is_auto_commentary=True, include_display_summary=True,
+            )]
+            self.assertEqual(display_events, [*events, DisplaySummary(
+                "뿔잔", "의례 때 술을 담는 데 쓰인 것으로 추정됩니다.",
+            )])
             self.assertEqual(self.requests, [])
         self.assertTrue(self.client.is_closed)
 

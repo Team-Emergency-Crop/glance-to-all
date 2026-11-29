@@ -13,7 +13,7 @@ from glance_core.rag.auto_commentary import PrecomputedIntroStore, load_precompu
 from glance_core.rag.catalog import CATALOG_ARTWORK_IDS
 from glance_core.rag.config import RagConfigurationError, RagSettings
 from glance_core.rag.retriever import StaticArtworkResolver
-from glance_core.rag.schemas import RetrievalStatus, SourcesFound, TextDelta
+from glance_core.rag.schemas import DisplaySummary, RetrievalStatus, SourcesFound, TextDelta
 from glance_core.rag.service import RagService
 from glance_core.rag.tests.fakes import (
     FakeDecisionModel, FakeGenerator, FakeRetriever, FakeRewriter, make_context, make_evidence,
@@ -42,6 +42,7 @@ class IntroStoreTests(unittest.TestCase):
                 entry = store.get(row["artwork_id"], "ko-KR")
                 self.assertIsNotNone(entry)
                 self.assertTrue(100 <= len(entry.text) <= 200)
+                self.assertTrue(20 <= len(entry.display_summary) <= 30)
                 self.assertTrue(all(entry.artwork_id in source.record_ids for source in entry.sources))
                 self.assertIsNone(row["generation_model"])
                 self.assertEqual(row["preparation"], "kb_grounded_editorial_summary")
@@ -115,6 +116,20 @@ class PrecomputedServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.retriever.calls), 2)
         self.assertEqual(len(self.generator.calls), 2)
         self.assertFalse(any(kind == "auto_commentary" for kind, _ in self.observations))
+
+    async def test_optional_prepared_summary_preserves_old_rows_and_skips_generation(self):
+        options = dict(is_auto_commentary=True, include_display_summary=True)
+        old_events = await self.collect(**options)
+        self.assertEqual(old_events[1:], [TextDelta(self.row["text"])])
+        summary = "건물 지붕을 덮는 데 쓴 고려 시대 청자 기와입니다."
+        self.service.intro_store = PrecomputedIntroStore.from_jsonl(json.dumps({
+            **self.row, "display_summary": summary,
+        }))
+        current_events = await self.collect(**options)
+        self.assertEqual(current_events, [*old_events, DisplaySummary(self.context.artwork.title, summary)])
+        self.assertEqual(await self.collect(is_auto_commentary=True), old_events)
+        self.assertEqual(self.generator.calls, [])
+        self.assertEqual(self.retriever.calls, [])
 
     async def test_hit_returns_core_events_without_any_external_stage(self):
         room = SimpleNamespace(resolve=AsyncMock(side_effect=AssertionError("unexpected room lookup")))

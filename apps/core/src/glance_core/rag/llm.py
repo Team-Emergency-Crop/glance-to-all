@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from dataclasses import asdict
 
 from .interfaces import TextModel
-from .prompt import ANSWER_INSTRUCTIONS, REWRITE_INSTRUCTIONS
+from .prompt import ANSWER_INSTRUCTIONS, DISPLAY_SENTENCE_INSTRUCTIONS, REWRITE_INSTRUCTIONS
 from .schemas import RagAdapterError, RagRequest, RetrievalResult
 from .trace import TraceObserver, observe
 
@@ -101,14 +101,17 @@ class PromptAnswerGenerator:
                 item["origin"] = "pinned_description" if index < len(retrieval.pinned_evidence) else "retrieval"
 
         input_text = json.dumps(data, ensure_ascii=False)
+        instructions = self.answer_instructions
+        if request.include_display_summary:
+            instructions += DISPLAY_SENTENCE_INSTRUCTIONS
         observe(
             self.observer,
             "prompt", purpose="answer",
-            instructions=self.answer_instructions,
+            instructions=instructions,
             input_text=input_text
         )
         stream = self.model.stream(
-            instructions=self.answer_instructions,
+            instructions=instructions,
             input_text=input_text
         )
 

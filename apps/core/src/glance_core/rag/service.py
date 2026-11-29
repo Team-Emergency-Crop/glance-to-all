@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, replace
+from typing import Literal, overload
 
 from glance.v1 import common_pb2
 
@@ -19,17 +21,26 @@ from .auto_commentary import PrecomputedIntro, PrecomputedIntroStore, load_preco
 from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode, SearchScope
 from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever, RoomScopeResolver
 from .llm import close_stream
-from .schemas import AdditionalEvidenceScope, Decision, Evidence, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalScope, RetrievalStatus, SourcesFound, TextDelta
+from .schemas import AdditionalEvidenceScope, CoreRagEvent, Decision, DisplaySummary, Evidence, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalScope, RetrievalStatus, SourcesFound, TextDelta
 from .trace import TraceObserver, evidence_data, observe, observe_stage
 
 logger = logging.getLogger(__name__)
 
+# 한 글자 앞을 확인해 delta 끝의 소수점과 닫는 따옴표를 보존한다.
+# 존댓말 종결 뒤에는 모델이 다음 문장을 붙여 쓰더라도 경계를 찾는다.
+_SENTENCE_END = re.compile(r"""[.!?。！？]+["'”’」』)]*(?=\s)|(?<=[다요죠까])[.!?。！？]+(?=[가-힣])""")
+
 
 class RetrievalWorkflow:
-    """운영 RAG와 평가가 공유하는 판단·재작성·검색 경계."""
+    """
+    운영 RAG와 평가가 공유하는 판단·재작성·검색 경계.
+    """
 
     def __init__(
-        self, settings: RagSettings, *, resolver: ArtworkResolver, retriever: Retriever,
+        self, settings: RagSettings,
+        *,
+        resolver: ArtworkResolver,
+        retriever: Retriever,
         decision_model: DecisionModel | None = None,
         rewriter: QueryRewriter | None = None,
         observer: TraceObserver | None = None,
@@ -47,10 +58,13 @@ class RetrievalWorkflow:
         self.observer = observer
         self.room_resolver = room_resolver
         self.load_pinned_descriptions: Callable[
-            [RetrievalScope], Awaitable[tuple[RetrievalScope, tuple[Evidence, ...]]]
+            [RetrievalScope],
+            Awaitable[tuple[RetrievalScope, tuple[Evidence, ...]]]
         ] | None = None
+        
         if settings.requires_decision and decision_model is None:
             raise RagConfigurationError("conditional 정책에는 Jev DecisionModel 어댑터가 필요합니다")
+        
         if settings.rewrite_mode != RewriteMode.OFF and rewriter is None:
             raise RagConfigurationError("query rewriting 선택에는 QueryRewriter 어댑터가 필요합니다")
 
@@ -63,24 +77,47 @@ class RetrievalWorkflow:
         """
         settings = self.settings
 
-        def applied(search: bool, rewrite: bool, *, status: str, raw=None, reason=None,
-                    retrieval_reason: str, rewrite_reason: str):
-            observe(self.observer, "decision", status=status, raw_decision=raw,
-                    needs_retrieval=search, needs_rewrite=rewrite, reason=reason,
-                    retrieval_reason=retrieval_reason, rewrite_reason=rewrite_reason)
+        def applied(
+                search: bool,
+                rewrite: bool,
+                *,
+                status: str,
+                raw=None,
+                reason=None,
+                retrieval_reason: str,
+                rewrite_reason: str
+            ):
+            observe(
+                self.observer,
+                "decision",
+                status=status,
+                raw_decision=raw,
+                needs_retrieval=search,
+                needs_rewrite=rewrite,
+                reason=reason,
+                retrieval_reason=retrieval_reason,
+                rewrite_reason=rewrite_reason
+            )
             return search, rewrite
 
         def conditional_action(required: bool, confidence: float) -> tuple[bool, str]:
             if required:
                 return True, "decision_required"
+            
             if confidence >= settings.min_decision_confidence:
                 return False, "confident_skip"
+            
             return True, "low_confidence"
 
         if not settings.requires_decision:
-            return applied(True, settings.rewrite_mode == RewriteMode.ALWAYS,
-                           status="skipped", reason="fixed_policy", retrieval_reason="policy_always",
-                           rewrite_reason="policy_always" if settings.rewrite_mode == RewriteMode.ALWAYS else "policy_off")
+            return applied(
+                True,
+                settings.rewrite_mode == RewriteMode.ALWAYS,
+                status="skipped",
+                reason="fixed_policy",
+                retrieval_reason="policy_always",
+                rewrite_reason="policy_always" if settings.rewrite_mode == RewriteMode.ALWAYS else "policy_off"
+            )
 
         assert self.decision_model is not None  # 시작 시 conditional 의존성을 검증했습니다.
         try:
@@ -88,17 +125,21 @@ class RetrievalWorkflow:
                 decision = await asyncio.wait_for(self.decision_model.decide(request), settings.timeout_seconds)
                 if not isinstance(decision, Decision):
                     raise RagAdapterError("판단 모델은 Decision을 반환해야 합니다")
+                
         except asyncio.CancelledError:
             # 취소를 fallback으로 바꾸면 종료된 턴이 다시 검색을 시작할 수 있습니다.
             raise
+
         except (TimeoutError, OSError, RagAdapterError) as error:
             # 이 복구 정책은 판단 호출에만 적용합니다. 검색/재작성/생성 오류는 그대로 전파합니다.
             # 공급자 예외 본문에는 키/입력이 포함될 수 있으므로 종류만 기록합니다.
             logger.warning("RAG decision fallback: execute_enabled; error_type=%s; turn_id=%s",
                            type(error).__name__, request.turn_id)
             return applied(
-                True, settings.rewrite_mode != RewriteMode.OFF,
-                status="fallback", reason=f"decision_error:{type(error).__name__}",
+                True,
+                settings.rewrite_mode != RewriteMode.OFF,
+                status="fallback",
+                reason=f"decision_error:{type(error).__name__}",
                 retrieval_reason="decision_error" if settings.retrieval_policy == RetrievalPolicy.CONDITIONAL else "policy_always",
                 rewrite_reason=("decision_error" if settings.rewrite_mode == RewriteMode.CONDITIONAL
                                 else "policy_always" if settings.rewrite_mode == RewriteMode.ALWAYS else "policy_off"),
@@ -122,9 +163,16 @@ class RetrievalWorkflow:
         if fallback:
             logger.info("RAG decision fallback: execute_uncertain; retrieval_reason=%s; rewrite_reason=%s; turn_id=%s",
                         retrieval_reason, rewrite_reason, request.turn_id)
-        return applied(search, rewrite, status="fallback" if fallback else "applied", raw=asdict(decision),
-                       reason="low_confidence" if fallback else None,
-                       retrieval_reason=retrieval_reason, rewrite_reason=rewrite_reason)
+            
+        return applied(
+            search,
+            rewrite,
+            status="fallback" if fallback else "applied",
+            raw=asdict(decision),
+            reason="low_confidence" if fallback else None,
+            retrieval_reason=retrieval_reason,
+            rewrite_reason=rewrite_reason
+        )
 
     async def _prepare_scope(self, scope: RetrievalScope) -> tuple[RetrievalScope, tuple[Evidence, ...]]:
         pinned = ()
@@ -139,6 +187,7 @@ class RetrievalWorkflow:
                 or resolved.record_ids != scope.record_ids or resolved.search_scope != scope.search_scope
                 or (scope.search_scope == SearchScope.ROOM and resolved.room is None)):
             raise RagAdapterError("전시실 조회가 현재 작품의 연결을 변경했거나 위치를 확정하지 못했습니다")
+        
         return resolved, pinned
 
     async def _retrieve(self, request: RagRequest, rewrite: bool, *, rerank_enabled: bool) -> RetrievalResult:
@@ -147,10 +196,24 @@ class RetrievalWorkflow:
         작품 미확정·매핑 누락은 명시적 상태로 전달하고, DB/API 실행 오류는 전파합니다.
         """
         def unavailable(reason: str) -> RetrievalResult:
-            observe(self.observer, "rewrite", status="skipped", original_query=request.question,
-                    rewritten_query=None, query=None, reason=reason)
-            observe(self.observer, "retrieval", status="unavailable", reason=reason,
-                    query=None, scope=None, evidence=[])
+            observe(
+                self.observer,
+                "rewrite",
+                status="skipped",
+                original_query=request.question,
+                rewritten_query=None,
+                query=None,
+                reason=reason
+            )
+            observe(
+                self.observer,
+                "retrieval",
+                status="unavailable",
+                reason=reason,
+                query=None,
+                scope=None,
+                evidence=[]
+            )
             return RetrievalResult(RetrievalStatus.UNAVAILABLE, reason=reason)
 
         if not request.artwork_id or request.artwork_id.upper() == "UNKNOWN":
@@ -162,6 +225,7 @@ class RetrievalWorkflow:
 
         if scope.artwork_id != request.artwork_id:
             raise RagAdapterError("작품 resolver가 다른 작품의 범위를 반환했습니다")
+        
         if scope.search_scope != self.settings.search_scope:
             scope = replace(scope, search_scope=self.settings.search_scope)
 
@@ -175,9 +239,15 @@ class RetrievalWorkflow:
                 # 빈 결과는 원래 질문을 유지한다. 모델/네트워크 오류는 숨기지 않는다.
                 query = rewritten.strip() or query
 
-        observe(self.observer, "rewrite", status="applied" if rewrite else "skipped",
-                original_query=request.question, rewritten_query=rewritten, query=query,
-                reason=("empty_rewrite" if rewrite and not rewritten.strip() else None) if rewrite else "policy")
+        observe(
+            self.observer,
+            "rewrite",
+            status="applied" if rewrite else "skipped",
+            original_query=request.question,
+            rewritten_query=rewritten,
+            query=query,
+            reason=("empty_rewrite" if rewrite and not rewritten.strip() else None) if rewrite else "policy"
+        )
 
         with observe_stage(self.observer, "retrieval"):
             async with asyncio.timeout(self.settings.timeout_seconds):
@@ -185,31 +255,68 @@ class RetrievalWorkflow:
                 search_scope = scope
                 if pinned:
                     search_scope = AdditionalEvidenceScope(
-                        scope.artwork_id, scope.record_ids, scope.room, scope.search_scope,
+                        scope.artwork_id,
+                        scope.record_ids,
+                        scope.room,
+                        scope.search_scope,
                         excluded_chunk_ids=tuple(item.chunk_id for item in pinned),
                     )
                 evidence = tuple(await self.retriever.retrieve(query, search_scope, rerank_enabled=rerank_enabled))
-            result = RetrievalResult(RetrievalStatus.FOUND if pinned or evidence else RetrievalStatus.EMPTY,
-                                     evidence, scope=scope, pinned_evidence=pinned)
+            result = RetrievalResult(
+                RetrievalStatus.FOUND if pinned or evidence else RetrievalStatus.EMPTY,
+                evidence,
+                scope=scope,
+                pinned_evidence=pinned
+            )
+
             # 사용자 정의 Retriever에도 설정한 검색 범위의 검증을 동일하게 적용합니다.
             if any(not search_scope.accepts(item) for item in evidence) or any(not scope.accepts(item) for item in pinned):
                 raise RagAdapterError("검색 범위 밖의 근거가 반환되었습니다")
-        observe(self.observer, "retrieval", status=result.status.value, reason=result.reason,
-                query=query, scope=asdict(scope), evidence=evidence_data(result.evidence),
-                **({"pinned_evidence": evidence_data(pinned)} if self.load_pinned_descriptions is not None else {}))
+            
+        observe(
+            self.observer,
+            "retrieval",
+            status=result.status.value,
+            reason=result.reason,
+            query=query,
+            scope=asdict(scope),
+            evidence=evidence_data(result.evidence),
+            **({"pinned_evidence": evidence_data(pinned)} if self.load_pinned_descriptions is not None else {})
+        )
+
         return result
 
-    async def retrieve(self, request: RagRequest, *, rerank_enabled: bool = False) -> RetrievalResult:
+    async def retrieve(
+            self,
+            request: RagRequest, 
+            *,
+            rerank_enabled: bool = False
+        ) -> RetrievalResult:
         """
         판단·재작성·검색만 수행합니다. 답변 생성기와 사전 해설은 사용하지 않습니다.
         """
         needs_retrieval, rewrite = await self._decisions(request)
         if needs_retrieval:
             return await self._retrieve(request, rewrite, rerank_enabled=rerank_enabled)
-        observe(self.observer, "rewrite", status="skipped", original_query=request.question,
-                rewritten_query=None, query=None, reason="retrieval_not_requested")
-        observe(self.observer, "retrieval", status="not_requested", reason=None,
-                query=None, scope=None, evidence=[])
+        
+        observe(
+            self.observer,
+            "rewrite",
+            status="skipped",
+            original_query=request.question,
+            rewritten_query=None,
+            query=None,
+            reason="retrieval_not_requested"
+        )
+        observe(
+            self.observer,
+            "retrieval",
+            status="not_requested",
+            reason=None,
+            query=None,
+            scope=None,
+            evidence=[]
+        )
         return RetrievalResult(RetrievalStatus.NOT_REQUESTED)
 
 
@@ -219,20 +326,35 @@ class RagService(RetrievalWorkflow):
     """
 
     def __init__(
-        self, settings: RagSettings, *, resolver: ArtworkResolver, retriever: Retriever,
-        generator: AnswerGenerator, decision_model: DecisionModel | None = None,
+        self,
+        settings: RagSettings,
+        *,
+        resolver: ArtworkResolver,
+        retriever: Retriever,
+        generator: AnswerGenerator,
+        decision_model: DecisionModel | None = None,
         rewriter: QueryRewriter | None = None,
         observer: TraceObserver | None = None,
         room_resolver: RoomScopeResolver | None = None,
         intro_store: PrecomputedIntroStore | None = None,
     ) -> None:
-        super().__init__(settings, resolver=resolver, retriever=retriever,
-                         decision_model=decision_model, rewriter=rewriter,
-                         observer=observer, room_resolver=room_resolver)
+        super().__init__(
+            settings,
+            resolver=resolver,
+            retriever=retriever,
+            decision_model=decision_model,
+            rewriter=rewriter,
+            observer=observer,
+            room_resolver=room_resolver
+        )
         self.generator = generator
         self.intro_store = intro_store
 
-    async def _generate(self, request: RagRequest, retrieval: RetrievalResult) -> AsyncIterator[RagEvent]:
+    async def _generate(
+            self,
+            request: RagRequest,
+            retrieval: RetrievalResult
+        ) -> AsyncIterator[TextDelta]:
         """
         하나의 producer task에서 공급자 스트림을 열고 읽고 닫습니다.
 
@@ -302,17 +424,51 @@ class RagService(RetrievalWorkflow):
                 reason = "not_prepared_for_artwork_or_language"
                 if intro is not None:
                     if all(set(scope.record_ids).intersection(source.record_ids) for source in intro.sources):
-                        observe(self.observer, "auto_commentary", status="hit", artwork_id=request.artwork_id,
-                                language=request.language, intro_version=intro.intro_version,
-                                kb_version=intro.kb_version, origin="precomputed")
+                        observe(
+                            self.observer,
+                            "auto_commentary",
+                            status="hit",
+                            artwork_id=request.artwork_id,
+                            language=request.language,
+                            intro_version=intro.intro_version,
+                            kb_version=intro.kb_version,
+                            origin="precomputed"
+                        )
                         return intro
                     
                     reason = "record_mapping_changed"
 
-        observe(self.observer, "auto_commentary", status="miss", artwork_id=request.artwork_id,
-                language=request.language, reason=reason, fallback="live_rag")
+        observe(
+            self.observer,
+            "auto_commentary",
+            status="miss",
+            artwork_id=request.artwork_id,
+            language=request.language,
+            reason=reason,
+            fallback="live_rag"
+        )
         
         return None
+
+    @overload
+    def stream_answer(
+        self, context: common_pb2.TurnContext,
+        question: str,
+        *,
+        is_auto_commentary: bool = False,
+        rerank_enabled: bool = False,
+        include_display_summary: Literal[False] = False,
+    ) -> AsyncIterator[CoreRagEvent]: ...
+
+    @overload
+    def stream_answer(
+        self, context: common_pb2.TurnContext,
+        question: str,
+        *,
+        is_auto_commentary: bool = False,
+        rerank_enabled: bool = False,
+        include_display_summary: bool,
+    ) -> AsyncIterator[RagEvent]: ...
 
     async def stream_answer(
         self,
@@ -321,6 +477,7 @@ class RagService(RetrievalWorkflow):
         *,
         is_auto_commentary: bool = False,
         rerank_enabled: bool = False,
+        include_display_summary: bool = False,
     ) -> AsyncIterator[RagEvent]:
         """
         기본 호출은 기존 RAG를 사용하고 명시적인 자동 해설 요청만 사전 문안을 조회합니다.
@@ -332,6 +489,10 @@ class RagService(RetrievalWorkflow):
         """
         if type(is_auto_commentary) is not bool:
             raise TypeError("is_auto_commentary는 boolean이어야 합니다")
+        
+        if type(include_display_summary) is not bool:
+            raise TypeError("include_display_summary는 boolean이어야 합니다")
+        
         if type(rerank_enabled) is not bool:
             raise TypeError("rerank_enabled는 boolean이어야 합니다")
         
@@ -342,12 +503,15 @@ class RagService(RetrievalWorkflow):
         if not request.session_id or not request.turn_id:
             raise ValueError("Core의 session_id와 turn_id가 필요합니다")
 
+        title = request.artwork_title.strip() or None
         if is_auto_commentary:
             intro = self._precomputed_intro(request)
             if intro is not None:
                 # 출처는 이번 요청의 검색 결과가 아니라 저장 문안을 작성할 때 사용한 근거입니다.
                 yield SourcesFound([source.label() for source in intro.sources])
                 yield TextDelta(intro.text)
+                if include_display_summary and intro.display_summary:
+                    yield DisplaySummary(title, intro.display_summary)
                 return
 
         retrieval = await self.retrieve(request, rerank_enabled=rerank_enabled)
@@ -356,10 +520,22 @@ class RagService(RetrievalWorkflow):
         if retrieval.status == RetrievalStatus.FOUND:
             yield SourcesFound([item.source_label() for item in retrieval.generation_evidence])
             
+        if include_display_summary:
+            request = replace(request, include_display_summary=True)
+        first_sentence = "" if include_display_summary else None
         stream = self._generate(request, retrieval)
 
         try:
             async for event in stream:
                 yield event
+                if first_sentence is not None:
+                    first_sentence += event.text
+                    end = _SENTENCE_END.search(first_sentence)
+                    if end:
+                        yield DisplaySummary(title, " ".join(first_sentence[:end.end()].split()))
+                        first_sentence = None
+            # 종결부호 뒤에 공백 없이 정상 종료된 단문도 온전히 표시한다.
+            if first_sentence and first_sentence.strip():
+                yield DisplaySummary(title, " ".join(first_sentence.split()))
         finally:
             await close_stream(stream)

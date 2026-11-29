@@ -1,7 +1,7 @@
 """
 Core 입력을 내부 불변 자료형으로 복사하고 검색 근거를 표현합니다.
 
-출력 이벤트는 Core의 기존 클래스를 그대로 재사용한다.
+음성·출처 이벤트는 Core의 기존 클래스를 그대로 재사용한다.
 모양이 같은 별도 클래스를 만들면 Core text_deltas()의 isinstance 검사를 통과하지 못합니다.
 """
 
@@ -14,10 +14,23 @@ from typing import Mapping
 
 from glance.v1 import common_pb2
 from glance_core.orchestration.rag_port import (
-    InsufficientEvidence, RagEvent, SourcesFound, TextDelta,
+    InsufficientEvidence, RagEvent as CoreRagEvent, SourcesFound, TextDelta,
 )
 
 from .config import SearchScope
+
+
+@dataclass(frozen=True)
+class DisplaySummary:
+    """
+    화면 출력을 요청한 RAG 호출에만 전달하는 작품명과 완성 문구.
+    """
+
+    title: str | None
+    summary: str
+
+
+RagEvent = CoreRagEvent | DisplaySummary
 
 
 class RagAdapterError(RuntimeError):
@@ -62,6 +75,7 @@ class RagRequest:
     language: str
     question: str
     recent_dialogue: tuple[DialogueMessage, ...]
+    include_display_summary: bool = False
 
     @classmethod
     def from_core(cls, context: common_pb2.TurnContext, question: str) -> RagRequest:

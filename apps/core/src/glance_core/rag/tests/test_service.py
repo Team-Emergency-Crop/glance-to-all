@@ -8,7 +8,7 @@ from itertools import product
 
 from glance.v1 import common_pb2
 from glance_core.orchestration import rag_port
-from glance_core.rag import RagService, RagSettings
+from glance_core.rag import DisplaySummary, RagService, RagSettings
 from glance_core.rag.config import RagConfigurationError
 from glance_core.rag.llm import PromptAnswerGenerator, PromptQueryRewriter
 from glance_core.rag.retriever import StaticArtworkResolver
@@ -79,6 +79,54 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.retriever.calls)
         self.assertFalse(rewriter.calls)
         self.assertEqual(len(self.generator.calls), 3)
+
+    async def test_display_summary_preserves_deltas_and_qualified_first_sentence(self):
+        parts = ("높이는 3.", "5cm 정도였을 것으로 ", "추정됩니다.", " 다른 특징도 있습니다.")
+        model = FakeTextModel(parts)
+        service = self.service(generator=PromptAnswerGenerator(model))
+        self.context.artwork.ClearField("title")
+        events = await collect(service.stream_answer(self.context, "높이는?", include_display_summary=True))
+        self.assertEqual(events[1:], [
+            *(rag_port.TextDelta(part) for part in parts),
+            DisplaySummary(None, "높이는 3.5cm 정도였을 것으로 추정됩니다."),
+        ])
+        self.assertEqual(len(model.calls), 1)
+        self.assertIn("20~30자", model.calls[0][0])
+
+        audio = await collect(rag_port.text_deltas(
+            service.stream_answer(self.context, "높이는?"),
+            self.reject_fixed_notice,
+        ))
+        self.assertEqual(audio, list(parts))
+        ordinary = await collect(service.stream_answer(self.context, "높이는?"))
+        self.assertFalse(any(isinstance(event, DisplaySummary) for event in ordinary))
+        self.assertNotIn("20~30자", model.calls[-1][0])
+
+    async def test_summary_arrives_before_later_deltas_and_does_not_clip_uncertainty(self):
+        first = "이 그릇이 왕실 행사에 실제로 쓰였는지는 지금 남아 있는 자료만으로는 확인하기 어렵습니다."
+        parts = (first, " 모양은", " 확인할 수 있습니다.")
+        service = self.service(generator=PromptAnswerGenerator(FakeTextModel(parts)))
+        events = await collect(service.stream_answer(self.context, "쓰임은?", include_display_summary=True))
+        self.assertEqual(events[1:], [
+            rag_port.TextDelta(first), rag_port.TextDelta(parts[1]),
+            DisplaySummary("청자로 만든 기와", first), rag_port.TextDelta(parts[2]),
+        ])
+
+    async def test_summary_flushes_only_on_normal_completion(self):
+        events = await collect(self.service().stream_answer(self.context, "용도는?", include_display_summary=True))
+        self.assertEqual(events[-1], DisplaySummary("청자로 만든 기와", "고려 시대의 청자 기와입니다."))
+        stream = self.service().stream_answer(self.context, "용도는?", include_display_summary=True)
+        self.assertIsInstance(await anext(stream), rag_port.SourcesFound)
+        self.assertIsInstance(await anext(stream), rag_port.TextDelta)
+        await stream.aclose()
+        with self.assertRaises(StopAsyncIteration):
+            await anext(stream)
+
+    async def test_adjacent_sentences_can_cross_delta_boundaries(self):
+        parts = ("길이는 3.", "5cm입니다.", "재질은 청자입니다.")
+        service = self.service(generator=PromptAnswerGenerator(FakeTextModel(parts)))
+        events = await collect(service.stream_answer(self.context, "길이는?", include_display_summary=True))
+        self.assertEqual(events[-1], DisplaySummary("청자로 만든 기와", "길이는 3.5cm입니다."))
 
     async def test_empty_query_and_no_evidence(self):
         """빈 입력은 무호출 종료하고, 검색 결과 없음은 LLM 안내를 정상 스트리밍한다."""
