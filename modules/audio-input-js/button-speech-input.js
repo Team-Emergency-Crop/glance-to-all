@@ -8,8 +8,13 @@ export function createButtonSpeechInput({
   recorder, getConnection, stopPlayback, createUtteranceId,
   onChange = () => {}, setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
-  for (const method of ["start", "stop", "onFrameRecorded", "onStop", "onError", "onInterruptionBegin"]) {
+  for (const method of ["start", "stop", "onFrameRecorded", "onStop", "onError"]) {
     if (typeof recorder?.[method] !== "function") throw new TypeError(`RecorderManager.${method} is required`);
+  }
+  // Optional: Rokid's device-verified recorder code never uses it; onError and the 15 s deadline still end the input.
+  const interruptible = recorder.onInterruptionBegin !== undefined;
+  if (interruptible && typeof recorder.onInterruptionBegin !== "function") {
+    throw new TypeError("RecorderManager.onInterruptionBegin must be a function when provided");
   }
   for (const fn of [getConnection, stopPlayback, createUtteranceId, onChange, setTimer, clearTimer]) {
     if (typeof fn !== "function") throw new TypeError("Audio input callbacks must be functions");
@@ -168,7 +173,7 @@ export function createButtonSpeechInput({
         finish(attempt);
       });
       recorder.onError(() => discard(attempt, "Microphone recording failed"));
-      recorder.onInterruptionBegin(() => discard(attempt, "Microphone recording interrupted"));
+      if (interruptible) recorder.onInterruptionBegin(() => discard(attempt, "Microphone recording interrupted"));
       stopPlayback(id);
       if (active !== attempt || attempt.intent === "discard") return false;
       attempt.open = true;
