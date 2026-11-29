@@ -46,6 +46,8 @@ textarea:disabled, select:disabled, #final-k:disabled { background: #f3f5f2; }
 .turn-select { color: #214e41; background: none; border: 0; border-radius: 4px; padding: 0; text-align: left; line-height: 1.6; font-weight: 650; }
 .turn-kind { font-size: 10px; color: #68746e; margin-bottom: 4px; display: block; letter-spacing: .06em; }
 .turn-answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0 4px; line-height: 1.8; font-size: 14px; }
+.turn-display { display: grid; gap: 4px; margin-top: 10px; padding: 10px 12px; background: #edf3ed; border-radius: 7px; overflow-wrap: anywhere; }
+.turn-display p { margin: 0; }
 .turn-message { font-size: 12px; color: #914331; margin: 6px 0 0; }
 .scenario-questions { display: flex; flex-wrap: wrap; gap: 6px; margin: 9px 0 14px; }
 .scenario-questions button { font-size: 12px; line-height: 1.5; padding: 6px 9px; border-radius: 6px; text-align: left; }

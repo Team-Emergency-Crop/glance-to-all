@@ -18,6 +18,7 @@ const presetInput = element<HTMLSelectElement>("preset");
 const modeInput = element<HTMLSelectElement>("retrieval-mode");
 const rerankInput = element<HTMLSelectElement>("reranking");
 const pinInput = element<HTMLSelectElement>("pin-description");
+const displaySummaryInput = element<HTMLSelectElement>("display-summary");
 const finalKInput = element<HTMLInputElement>("final-k");
 const promptInput = element<HTMLSelectElement>("prompt-mode");
 const scopeInput = element<HTMLSelectElement>("search-scope");
@@ -104,6 +105,7 @@ function updateControls(): void {
   scopeInput.disabled = !status || preparing || active !== null || closingRuns > 0;
   rerankInput.disabled = scopeInput.disabled;
   pinInput.disabled = scopeInput.disabled;
+  displaySummaryInput.disabled = scopeInput.disabled;
   element("final-k-label").textContent = pinInput.value === "on" ? "추가 검색 근거 수" : "최종 근거 수";
   promptInput.disabled = scopeInput.disabled;
   const cohereOption = rerankInput.options[1];
@@ -167,6 +169,18 @@ function renderConversation(): void {
     select.onclick = () => { selectedRunId = run.run_id; scheduleRender(); };
     heading.append(select, badge(statusLabel(run), run.status));
     item.append(heading, node("p", run.answer || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
+    if (run.include_display_summary) {
+      const display = latest(run, "display_summary")?.data;
+      if (typeof display?.summary === "string" && display.summary) {
+        const preview = node("div", "", "turn-display");
+        preview.append(node("span", "글라스 화면 요약", "muted"));
+        if (typeof display.title === "string" && display.title) preview.append(node("strong", display.title));
+        preview.append(node("p", display.summary));
+        item.append(preview);
+      } else if (run.status === "completed") {
+        item.append(node("p", "이 턴에는 화면 요약이 없습니다.", "note"));
+      }
+    }
     const terminalError = run.events.find(event => event.type === "run_error");
     if (terminalError || run.client_message) item.append(node("p", run.client_message || text(terminalError?.data.message, "실행 중 오류가 발생했습니다."), "turn-message"));
     if (!run.stream_complete && latest(run, "run_finished") && run.status !== "running") {
@@ -514,8 +528,9 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const search_scope = selectedScope();
   const rerank_enabled = rerankInput.value === "on";
   const pin_artwork_description = pinInput.value === "on";
+  const include_display_summary = displaySummaryInput.value === "on";
   const prompt_mode = promptInput.value as PromptMode;
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, prompt_mode, final_k });
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, include_display_summary, prompt_mode, final_k });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -526,6 +541,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   try {
     await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode, final_k,
       ...(pin_artwork_description ? { pin_artwork_description } : {}),
+      ...(include_display_summary ? { include_display_summary } : {}),
       ...(rerank_enabled ? { rerank_enabled } : {}) }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);

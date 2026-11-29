@@ -217,6 +217,9 @@ Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_ra
 `preset=baseline|conditional`과 독립적입니다. 선택적인 `search_scope`는 `room` 또는 `corpus`입니다.
 생략하거나 null이면 서버 설정을 상속하며, 빈 문자열·다른 값은 422로 거절합니다.
 실행별 `rerank_enabled`는 boolean이며 생략하면 false입니다.
+**글라스 화면 요약**을 켜면 자동 해설과 질문 모두에서 답변 아래에 작품명과 화면 문구를 표시합니다.
+실행 POST의 `include_display_summary` 기본값은 `false`입니다. 켜면 사전 해설의 저장 문구 또는 실시간 답변의 첫 문장이
+`display_summary` 이벤트로 전달됩니다. 실행 기록에는 이 이벤트가 남고, 대화 이력에는 답변 본문만 저장됩니다.
 선택적인 `final_k`는 1 이상의 정수입니다. Dense·BM25는 해당 분기의 후보 수, Hybrid는 두 분기 후보 수 중 큰 값까지 허용합니다.
 재정렬을 켜면 재정렬 후보 수도 상한에 적용됩니다. 명시한 값이 범위를 벗어나면 422를 반환합니다.
 실행별 `prompt_mode`는 `zero_shot`(기본값) 또는 `few_shot`입니다. 선택값과 지침 해시는

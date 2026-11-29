@@ -6,7 +6,7 @@
 Qdrant·Embedding·Jev·Luna는 `adapters.py`의 비동기 HTTP 어댑터로 연결합니다.
 Core RAG 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공통 조립 함수를 재사용합니다.
 `stream_answer(..., is_auto_commentary=True)`는 작품·언어가 일치하는 사전 해설을 먼저 사용합니다.
-플래그 기본값은 `False`이며 기존 Core 호출은 계속 실시간 RAG를 사용합니다.
+Core는 자동 해설 턴에만 이 플래그를 켭니다.
 실험실은 자동 해설(`kind=intro`)에만 `True`를 전달하고 일반 질문은 실시간 RAG를 사용합니다.
 BM25는 Kiwi 토큰화와 Qdrant 1.20의 영속 full-text 색인으로 연결합니다. Hybrid는 기존 RRF로
 Dense·BM25 결과를 결합합니다. 실험실에서는 실행별로 Cohere 재정렬을 선택할 수 있습니다.
@@ -24,14 +24,19 @@ def stream_answer(
     *,
     is_auto_commentary: bool = False,
     rerank_enabled: bool = False,
+    include_display_summary: bool = False,
 ) -> AsyncIterator[RagEvent]: ...
 ```
 
 - Core는 `await stream_answer(...)`가 아니라 반환된 이벤트 스트림을 순회합니다.
 - `question`은 현재 질문, `context.recent_dialogue`는 이전 대화입니다.
 - 입력 protobuf를 수정하지 않고 불변 `RagRequest`로 복사합니다. RAG는 세션·작품·턴 상태를 소유하지 않습니다.
-- 출력은 `orchestration/rag_port.py`의 **동일한 클래스**인 `TextDelta`, `SourcesFound`,
-  `InsufficientEvidence`입니다. 별도 이름만 같은 이벤트 클래스를 정의하지 않습니다.
+- 기본 호출은 Core 계약의 `TextDelta`, `SourcesFound`, `InsufficientEvidence`를 사용합니다.
+  화면을 요청하는 호출자는 RAG 패키지의 `from glance_core.rag import DisplaySummary`로 화면 이벤트를 구분합니다.
+- `include_display_summary=True`이면 화면용 `DisplaySummary(title, summary)`를 턴당 최대 한 번 보냅니다.
+  제목은 현재 작품명이며 누락된 경우 `None`입니다. 실시간 답변은 추가 모델 호출 없이 첫 문장을 사용합니다.
+  한국어는 공백 포함 20~30자를 목표로 하며 길이 때문에 문장을 자르지 않습니다. 줄바꿈은 클라이언트가 결정합니다.
+  음성 delta는 도착하는 대로 전달되며 화면 이벤트 뒤에도 이어질 수 있습니다.
 - `TextDelta.text`는 새로 생성된 조각입니다. 완성된 누적 본문을 반복하지 않습니다.
 - `SourcesFound.sources`는 기존 `list[str]` 계약에 맞춰 출처명·제목·선택 URL·문서/청크 ID를 담습니다.
   실시간 검색 근거 또는 사전 해설의 작성 근거가 있을 때 텍스트보다 먼저 반환합니다.
@@ -51,6 +56,7 @@ def stream_answer(
 
 [auto_commentaries.jsonl](auto_commentaries.jsonl)은 KB 근거가 있는 카탈로그 16점의 한국어 소개문입니다.
 각 행은 `schema_version`, `artwork_id`, `language`, `intro_version`, `text`, `sources`, `kb_version`을 담습니다.
+선택 필드 `display_summary`는 같은 근거로 편집한 화면용 한 문장입니다. 이 필드가 없는 이전 문안은 음성과 출처만 반환합니다.
 `sources`에는 작성에 사용한 청크의 ID·부모 문서 ID·제목·출처·선택 URL·`record_ids`·본문 해시를 보존합니다.
 작품·언어당 활성 문안 하나만 허용하며, `intro_version`은 해당 문안의 버전입니다.
 이 초판은 기존 KB 본문·제목을 대조해 작성한 편집 문안으로, 별도 모델 API 생성이나 음성 검증 완료본은 아닙니다.
@@ -64,7 +70,7 @@ stream = rag.stream_answer(context, question, is_auto_commentary=True)
 
 - 기본 호출·명시적인 `False`는 저장 파일을 읽지 않고 기존 RAG를 실행합니다. 질문 문구·history로 자동 여부를 추정하지 않습니다.
 - `True`이면 현재 작품의 명시적 KB 매핑을 확인하고 작품 ID·언어가 같은 문안을 조회합니다.
-  적중하면 `SourcesFound`와 전체 소개문을 담은 `TextDelta` 하나로 끝내며 Jev·재작성·전시실 조회·임베딩·검색·LLM을 호출하지 않습니다.
+  적중하면 `SourcesFound`와 소개문 전체를 담은 `TextDelta`를 보내고, 화면 요약 요청 시 저장된 `DisplaySummary`를 이어 보냅니다. 외부 모델 호출은 없습니다.
   기존 Voice 구절 분리기를 그대로 사용할 수 있습니다. Core의 history·턴·취소 상태는 RAG가 변경하지 않습니다.
 - 미준비 작품·언어 불일치·KB 매핑 변경은 기존 실시간 RAG로 돌아갑니다. UNKNOWN·미확정·미매핑 작품은 캐시를 제공하지 않고 기존 안내 경로를 유지합니다.
   따라서 `760_29938`의 원래 KB 누락 오류를 해결하는 기능은 아닙니다. 자료 부족·오류 답변을 파일에 자동 저장하지도 않습니다.
@@ -72,7 +78,7 @@ stream = rag.stream_answer(context, question, is_auto_commentary=True)
   손상된 JSONL·중복 작품/언어·빈 본문·출처 누락은 설정 오류로 전파합니다. 실제 KB 해시를 매 턴 재조회하지 않으므로 KB가 바뀌면 관련 문안을 검토하고 버전을 갱신해야 합니다.
 - 선택적 관찰자에는 `auto_commentary` 이벤트로 `hit`/`miss`, 문안 버전 또는 fallback 사유를 전달합니다.
   적중 시 출처는 **사전 문안 작성 당시 근거**이며 이번 턴의 검색 실행으로 기록하지 않습니다.
-- Core의 `run_auto_turn()` 호출부 연결은 Core 담당자의 후속 작업입니다.
+- Core의 `run_auto_turn()`은 자동 해설 플래그를 전달합니다.
   랩은 `kind=intro`에만 `True`를 전달해 사전 해설을 사용하고 실제 반환한 본문을 assistant history에 남깁니다.
   일반 질문은 `False`이며 실시간 RAG를 사용합니다. 랩의 키·DB 준비 조건과 실행 전 collection 확인은 유지됩니다.
 - `open_rag()`의 필수 키·기동 시 Qdrant 검사와 TTS 호출은 유지합니다. 캐시 적중 턴의 검색·생성 생략이 외부 서비스 없이 기동하거나 오디오까지 캐시한다는 뜻은 아닙니다.

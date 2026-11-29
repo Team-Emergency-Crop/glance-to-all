@@ -17,8 +17,8 @@ from glance_core.rag.config import RagSettings
 from glance_core.rag.lab.api import LabStreamResponse, router
 from glance_core.rag.lab.runtime import LabError, LabLimits, LabRun, LabRuntime, history_data
 from glance_core.rag.lab.scenarios import SCENARIOS
-from glance_core.rag.prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT
-from glance_core.rag.schemas import RagAdapterError, TextDelta
+from glance_core.rag.prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, DISPLAY_SENTENCE_INSTRUCTIONS
+from glance_core.rag.schemas import DisplaySummary, RagAdapterError, TextDelta
 from glance_core.rag.trace import observe_stage
 from glance_core.rag.tests.test_adapters import ByteStream, collection_info, decision_response, event_bytes, payload
 
@@ -40,7 +40,8 @@ class Answerer:
         self.block = False
         self.error = False
 
-    async def stream_answer(self, context, question, *, is_auto_commentary=False, rerank_enabled=False):
+    async def stream_answer(self, context, question, *, is_auto_commentary=False, rerank_enabled=False,
+                            include_display_summary=False):
         self.calls.append((context, question))
         self.auto_flags.append(is_auto_commentary)
         self.started.set()
@@ -51,6 +52,8 @@ class Answerer:
             if self.error:
                 raise RuntimeError("private-provider-detail")
             yield TextDelta("답변입니다.")
+            if include_display_summary:
+                yield DisplaySummary(context.artwork.title, "화면 문구입니다.")
         finally:
             self.closed += 1
 
@@ -148,15 +151,17 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
         lab = LabRuntime(RagSettings(embedding_dimensions=2, embedding_api_key="embedding",
                                     llm_api_key="llm", decision_api_key="decision",
-                                    reranker_api_key="dummy-cohere"), client=client)
+                                    reranker_api_key="dummy-cohere", final_k=5), client=client)
         try:
             sid = lab.create_session("760_27001")["session_id"]
             intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline",
-                                      rerank_enabled=True, pin_artwork_description=True)
+                                      rerank_enabled=True, pin_artwork_description=True, include_display_summary=True)
             intro_events = [event async for event in lab.events(intro_run)]
             intro = load_precomputed_intros().get("760_27001", "ko-KR")
             self.assertEqual(intro_events[-1]["type"], "run_finished")
             self.assertEqual(intro_events[-1]["data"]["answer"], intro.text)
+            self.assertEqual([e["data"] for e in intro_events if e["type"] == "display_summary"],
+                             [{"title": "뿔잔", "summary": intro.display_summary}])
             self.assertEqual(intro_events[-1]["data"]["timings"], {})
             cached = next(event["data"] for event in intro_events if event["type"] == "auto_commentary")
             self.assertEqual((cached["status"], cached["intro_version"]), ("hit", intro.intro_version))
@@ -168,11 +173,15 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             for index, preset in enumerate(("baseline", "conditional")):
                 mode = "few_shot" if index == 0 else "zero_shot"
                 instructions = ANSWER_INSTRUCTIONS_FEW_SHOT if index == 0 else ANSWER_INSTRUCTIONS
+                if index == 0:
+                    instructions += DISPLAY_SENTENCE_INSTRUCTIONS
                 run = lab.start_run(sid, run_id=str(uuid4()), kind="question", question="이 작품은 무엇인가요?",
                                     preset=preset, rerank_enabled=index == 0, prompt_mode=mode,
-                                    final_k=1 if index == 0 else None)
+                                    final_k=1 if index == 0 else None, include_display_summary=index == 0)
                 events = [event async for event in lab.events(run)]
                 self.assertEqual(events[-1]["type"], "run_finished")
+                summaries = [e["data"] for e in events if e["type"] == "display_summary"]
+                self.assertEqual(summaries, [{"title": "뿔잔", "summary": "뿔잔에 대한 답변입니다."}] if index == 0 else [])
                 decision = next(e["data"] for e in events if e["type"] == "decision")
                 self.assertEqual(decision["status"], "skipped" if index == 0 else "applied")
                 prompts = [e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer"]
@@ -249,10 +258,27 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["seq"] for e in events], list(range(len(events))))
         self.assertEqual(events[0]["data"]["history"], [])
         self.assertEqual(events[0]["data"]["settings"]["prompt_mode"], "zero_shot")
+        self.assertFalse(events[0]["data"]["settings"]["include_display_summary"])
+        self.assertFalse(any(event["type"] == "display_summary" for event in events))
         self.assertEqual(len(history_data(self.lab.get_session(self.sid).history)), 2)
         self.assertFalse(self.answerer.auto_flags[-1])
         self.assertIsNone(self.lab.get_session(self.sid).active)
         self.assertNotIn("dummy-", response.text)
+
+    async def test_http_display_summary_is_separate_from_answer_and_history(self):
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        body = {"run_id": str(uuid4()), "kind": "question", "question": "질문"}
+        invalid = await self.client.post(path, json={**body, "include_display_summary": "false"})
+        self.assertEqual(invalid.status_code, 422)
+        response = await self.client.post(path, json={**body, "include_display_summary": True})
+        self.assertEqual(response.status_code, 200)
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertTrue(events[0]["data"]["settings"]["include_display_summary"])
+        self.assertEqual([e["data"] for e in events if e["type"] == "display_summary"],
+                         [{"title": "뿔잔", "summary": "화면 문구입니다."}])
+        self.assertEqual(events[-1]["data"]["answer"], "실제 테스트 답변입니다.")
+        self.assertEqual(history_data(self.lab.get_session(self.sid).history)[-1],
+                         {"role": "assistant", "text": "실제 테스트 답변입니다."})
 
     async def test_http_reranking_requires_key_only_for_selected_run(self):
         path = f"/api/rag-lab/sessions/{self.sid}/runs"
@@ -549,7 +575,8 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             def __init__(self, observer):
                 self.observer = observer
 
-            async def stream_answer(self, context, question, *, is_auto_commentary=False, rerank_enabled=False):
+            async def stream_answer(self, context, question, *, is_auto_commentary=False, rerank_enabled=False,
+                                    include_display_summary=False):
                 with observe_stage(self.observer, "generation"):
                     yield TextDelta("부분 답변")
                     started.set()

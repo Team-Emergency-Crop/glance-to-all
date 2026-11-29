@@ -171,6 +171,7 @@ async def open_rag(
     artwork_to_record_ids: Mapping[str, Sequence[str]],
     *,
     settings: RagSettings | None = None,
+    observer: TraceObserver | None = None,
 ) -> AsyncIterator[RagService]:
     """
     실험실과 같은 공통 workflow를 조립하고 블록 종료 시 소유한 HTTP 클라이언트를 닫습니다.
@@ -198,6 +199,7 @@ async def open_rag(
             client=client,
             artwork_to_record_ids=artwork_to_record_ids,
             lexical_processor=processor,
+            observer=observer,
             answer_instructions=ANSWER_INSTRUCTIONS_FEW_SHOT, # Few-shot prompting
         )
         service.load_pinned_descriptions = QdrantRoomScopeResolver(settings, client).resolve_with_descriptions
