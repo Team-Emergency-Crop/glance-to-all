@@ -272,6 +272,27 @@ test("disconnect cancels capture, leaves shared socket ownership to the app", as
   assert.equal(input.snapshot().state, "idle");
 });
 
+test("a recorder without onInterruptionBegin still asks questions; other callbacks stay required", async () => {
+  // Rokid의 실기기 검증 코드에는 onInterruptionBegin이 없다. 없다고 질문 기능 전체가 막히면 안 된다.
+  const f = fixture();
+  delete f.recorder.onInterruptionBegin;
+  const input = f.create();
+  assert.equal(await input.start(), true);
+  f.pcm([1, 2]);
+  assert.equal(input.submit(), true);
+  await settle();
+  assert.deepEqual(types(f), ["stop-local", "speech_start", "pcm", "speech_end"]);
+  assert.equal(input.snapshot().outcome, "submitted");
+  for (const method of ["start", "stop", "onFrameRecorded", "onStop", "onError"]) {
+    const g = fixture();
+    delete g.recorder[method];
+    assert.throws(() => g.create(), new RegExp(`RecorderManager.${method} is required`));
+  }
+  const h = fixture();
+  h.recorder.onInterruptionBegin = "not a function";
+  assert.throws(() => h.create(), /onInterruptionBegin must be a function/);
+});
+
 test("invalid PCM, recorder errors, interruptions and unexpected stop fail only this input", async () => {
   for (const fail of [f => f.recorder.frame({ frameBuffer: "wrong" }), f => f.recorder.error(),
     f => f.recorder.interrupted(), f => f.recorder.stopped()]) {
