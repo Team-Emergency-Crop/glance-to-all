@@ -9,6 +9,7 @@ Core가 세션·턴·취소를 소유하며 Web은 VAD 입력과 수신 WAV를 �
 
 이 문서는 Audio·Web–Core 연동의 현재 계약과 합의된 동작을 함께 관리한다.
 작업 전 현재 입력·출력 계약과 [자동 해설 정책](#자동-해설-정책)을 확인하고, 합의된 정책과 미구현인 연결을 구분한다.
+2026-11-29부터 안경 클라이언트는 Rokid AIUI에서 같은 Core 계약을 사용한다. Web과 다른 입출력은 [AIUI 안경 클라이언트](#aiui-안경-클라이언트)에 정리한다.
 통합 클라이언트 담당자는 카메라·통합 화면을, Audio 담당자는 마이크·VAD·음성 수신·재생과 결과 전달을 맡는다.
 2026-11-03 연결 소유권 합의: WS 연결은 기존 `CoreAudioSocket`이 소유하고, 카메라는 읽기 전용 `core.sessionId`로 Core가 발급한 ID를 받아 HTTP 업로드에 사용한다. 별도 WS를 만들지 않는다.
 `core.sessionId`는 `session.created`를 받은 열린 연결에서만 문자열이며, 연결 전·연결 대기·종료·실패·dispose 후에는 `null`이다. 재연결은 새 ID를 사용한다.
@@ -255,10 +256,43 @@ Audio 담당자의 후속 구현:
 Core의 재생 결과 입력 이벤트는 `playback_end`(정상 완료)와 `playback_abort`(오류·명시적 중단)다. `playback_end`로 오류나 중단을 대신 알리지 않는다.
 같은 작업의 PR이 열려 있다면 이 브랜치에서 이어서 구현하고, 먼저 병합됐다면 최신 `origin/main`의 후속 브랜치에서 연결한다.
 
+## AIUI 안경 클라이언트
+
+2026-11-29 기준이다. 안경 클라이언트는 Rokid AIUI 0.20 JS 런타임에서 Wi-Fi로 Core에 직접 연결하며 폰을 거치지 않는다.
+Core wire 계약은 위 Web 계약과 같고 새 이벤트·필드는 없다. 아래 모듈은 PC 테스트만 통과했으며 안경 실기기 실행과 실제 Core 왕복은 미검증이다.
+
+| 모듈 | 역할 | Web 대응 |
+| --- | --- | --- |
+| `modules/audio-input-js` | 안경테 탭 토글 질문 입력 | `playback/speech-input.ts`, VAD |
+| `modules/core-session-js` | Core WebSocket 하나를 소유하고 수신 이벤트를 입력·출력으로 나눔 | `playback/core-socket.ts` |
+| `modules/audio-output-js` | WAV 검사·리샘플·예약 재생, `playback_end`/`playback_abort` | `playback/receiver.ts`, `playback/queue.ts` |
+
+입력에서 Web과 다른 점:
+
+- VAD 대신 탭으로 경계를 정한다. 첫 탭은 로컬 출력 중단 → `speech_start` → 녹음 시작, 두 번째 탭은 녹음 정지·마지막 PCM 수신 → PCM binary 한 메시지 → `speech_end(byte_length)`다. 앞 여유·말끝 대기는 없다.
+- 후보 발화(`candidate_*`)와 STT 미리 시작은 쓰지 않는다. Core에서 `candidate_input`·`early_stt`가 켜져 있어도 `speech_*` 경로와 충돌하지 않는다.
+- 첫 탭부터 벽시계 15초 안에 두 번째 탭이 없으면 PCM 없이 `speech_misfire`로 닫고 마이크를 끈다. 자동 제출하지 않으며 Core 상한(480,000바이트)보다 먼저 끊긴다. 녹음 취소·녹음 오류·연결 교체도 미제출 발화만 같은 방식으로 닫는다.
+- 녹음 중이거나 질문 응답을 기다리는 동안 자동 해설 `turn_start`를 무시하는 규칙은 Web과 같다.
+
+출력에서 Web과 다른 점:
+
+- 팀원 실측에서 24kHz `AudioContext` 생성이 실패해, 기본 Context의 실제 `sampleRate`(팀원 기기 44.1kHz)로 선형 보간 리샘플한 뒤 예약한다. Web은 24kHz Context에 그대로 예약한다.
+- 예약 최대 3개, 첫 시작·버퍼 부족 후 30ms 여유, `turn_end` 개수와 마지막 정상 `ended`를 확인한 뒤의 `playback_end`, 사용자 중단 `playback_abort(stopped)`, 재생·수신 실패 `playback_abort(error)`, 끼어들기·Core 취소의 무통지는 Web과 같다.
+
+연결:
+
+- `core-session-js`가 `binaryType = "arraybuffer"`로 연결하고 `session.created`를 받은 연결만 입력·출력에 넘긴다. 자동 재연결은 하지 않으며 앱이 다시 연결한다.
+- 재연결은 새 Core 세션이다. 세션 안의 대화 이력과 작품별 자동 해설 제공 기록(`auto_done`)도 새로 시작한다.
+- 카메라 업로드(`POST /api/sessions/{session_id}/frames`)는 HTTP이며 세션 모듈의 `snapshot().sessionId`를 쓴다. 작품 문맥 버전은 Web과 같이 0이다.
+
+남은 연결은 AIUI 통합 앱(앱 폴더·탭 배정·화면 상태·페이지 수명·카메라), 실기기 1라운드 결과 반영, 실제 Core 왕복·지연 측정이다.
+실험 결과 분석은 `tools/aiui-probe`를, Studio 가져오기·탭 연결 절차는 [AIUI Audio 시작](aiui-audio-start.md)을 따른다.
+
 ## 담당 파트와 남은 연결
 
 | 파트 | 주고받을 것 |
 | --- | --- |
+| Core ↔ AIUI | Core 계약 변경 없음. 통합 앱 연결, 실제 Core 왕복·지연·실기기 청취 검증이 남아 있다. |
 | Core ↔ Web | 무발화 턴 수용·정상 완료 `playback_end` 송신에 PR #60의 Core를 연결해 검증한다. 재생 오류·명시적 중단은 `playback_abort`로 연결했고 통합 검증은 남아 있다. 작품 문맥 버전은 후속 연결 대상이다. Web의 상한 폐기는 기존 `speech_misfire`로 연결했다. |
 | Core ↔ RAG | 더미 문장을 `AsyncIterable[str]`의 누적되지 않는 `text_delta`로 바꾸고 작품 문맥·sources·UNKNOWN 처리와 취소를 연결한다. |
 | Core ↔ Voice | 완성 PCM으로 STT 후 구절별 TTS를 연결한다. 공급자 호출 ID와 Core 턴 ID는 별개다. 빈 전사 후 생성은 막고 `VoiceError`는 공개 오류로 매핑한다. |

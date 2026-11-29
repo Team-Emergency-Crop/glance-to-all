@@ -36,6 +36,7 @@ jobs:
       - run: npm --prefix apps/web ci
       - run: npm --prefix apps/web test
       - run: npm --prefix apps/web run build
+      - run: node --test tools/aiui-probe/tests/*.test.js
 
   python:
     runs-on: ubuntu-latest
