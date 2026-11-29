@@ -232,11 +232,33 @@ test("a failed playback report replaces the connection instead of retrying", asy
   assert.throws(() => f.session.sendEvent({ type: "playback_end", turn_id: "a1" }, f.output.snapshot().ref ?? { sessionId: "s1" }));
 });
 
-test("sendEvent refuses other sessions and a reported backlog, tolerates missing bufferedAmount", () => {
+test("a full or invalid send backlog closes the session and permits playback after reconnecting", () => {
+  for (const pending of [SESSION_LIMITS.sendBacklogBytes + 1, Number.NaN, -1]) {
+    const f = fixture(), socket = f.open();
+    socket.event(1, "turn_start", turn(null, "a1"));
+    socket.emit(frame(0, { turn_id: "a1" }));
+    socket.event(2, "turn_end", { turn_id: "a1", total_chunks: 1 });
+    socket.bufferedAmount = pending;
+    f.context.sources[0].end();
+    assert.ok(f.output.snapshot().notificationError);
+    assert.deepEqual(socket.sent, [], "the rejected report is not sent or retried");
+    f.runTimers(0);
+    assert.equal(f.session.snapshot().state, "error");
+    assert.equal(f.session.getConnection(), null);
+    assert.equal(socket.closed, true);
+
+    const next = f.open();
+    next.event(1, "turn_start", turn(null, "a2"));
+    next.event(2, "turn_end", { turn_id: "a2", total_chunks: 0 });
+    assert.deepEqual(next.sent, [{ type: "playback_end", turn_id: "a2" }]);
+  }
+});
+
+test("sendEvent refuses other sessions, accepts the backlog limit and missing bufferedAmount", () => {
   const f = fixture(), socket = f.open(), ref = { sessionId: "s1", turnId: "t1" };
   assert.throws(() => f.session.sendEvent({ type: "x" }, { sessionId: "s2" }));
-  socket.bufferedAmount = SESSION_LIMITS.sendBacklogBytes + 1;
-  assert.throws(() => f.session.sendEvent({ type: "x" }, ref));
+  socket.bufferedAmount = SESSION_LIMITS.sendBacklogBytes;
+  assert.equal(f.session.sendEvent({ type: "x" }, ref), true);
   delete socket.bufferedAmount;
   assert.equal(f.session.sendEvent({ type: "x" }, ref), true);
 });
