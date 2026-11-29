@@ -106,6 +106,10 @@ DISPLAY_SENTENCE_INSTRUCTIONS = """
 첫 문장 끝에 종결 문장부호를 쓰고 이어지는 문장은 띄어 쓰세요. 별도 제목이나 요약을 반복하지 마세요.
 """
 
+def answer_instructions_for_turn(base: str, include_display_summary: bool) -> str:
+    return base + DISPLAY_SENTENCE_INSTRUCTIONS if include_display_summary else base
+
+
 # 답변을 생성하지 않고 검색에 사용할 질문의 지칭 대상만 보완하는 지침
 REWRITE_INSTRUCTIONS = """
 질문을 Retrieval에 사용할 독립된 질문 한 문장으로 바꾸세요.

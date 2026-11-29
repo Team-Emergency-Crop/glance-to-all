@@ -20,10 +20,10 @@ from .. import cohere
 from ..adapters import QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
-from ..prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS
+from ..prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS, answer_instructions_for_turn
 from ..retriever import StaticArtworkResolver
 from ..runtime import build_rag_service
-from ..schemas import RagAdapterError, SourcesFound, TextDelta
+from ..schemas import DisplaySummary, RagAdapterError, SourcesFound, TextDelta
 from ..service import RagService
 from ..trace import TraceObserver
 from .scenarios import BY_ID, INTRO_QUESTION_TEMPLATE
@@ -67,6 +67,7 @@ class LabRun:
     delivered: bool = False
     timings: dict[str, dict] = field(default_factory=dict)
     pin_artwork_description: bool = False
+    include_display_summary: bool = False
 
     def event(self, kind: str, data: dict) -> dict:
         elapsed_ms = round((time.monotonic() - self.started) * 1000, 1)
@@ -382,6 +383,7 @@ class LabRuntime:
             prompt_mode: str = "zero_shot",
             final_k: int | None = None,
             pin_artwork_description: bool = False,
+            include_display_summary: bool = False,
         ) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
@@ -443,7 +445,7 @@ class LabRuntime:
             final_k=final_k
         )
         run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size),
-                     pin_artwork_description=pin_artwork_description)
+                     pin_artwork_description=pin_artwork_description, include_display_summary=include_display_summary)
         session.active = run
         run.task = asyncio.create_task(self._produce(session, run, settings, kind, question, prompt_mode))
         return run
@@ -500,11 +502,14 @@ class LabRuntime:
                         "settings": {
                             **self.public_settings(settings),
                             "prompt_mode": prompt_mode,
-                            "pin_artwork_description": run.pin_artwork_description
+                            "pin_artwork_description": run.pin_artwork_description,
+                            "include_display_summary": run.include_display_summary,
                         },
                         "started_at": datetime.now(timezone.utc).isoformat(),
                         "prompt_sha256": {
-                            "answer": hashlib.sha256(ANSWER_PROMPTS[prompt_mode].encode()).hexdigest(),
+                            "answer": hashlib.sha256(answer_instructions_for_turn(
+                                ANSWER_PROMPTS[prompt_mode], run.include_display_summary,
+                            ).encode()).hexdigest(),
                             "rewrite": hashlib.sha256(REWRITE_INSTRUCTIONS.encode()).hexdigest()
                         }
                     }
@@ -526,6 +531,7 @@ class LabRuntime:
                 
                 async with aclosing(service.stream_answer(
                     context, question, is_auto_commentary=(kind == "intro"), rerank_enabled=settings.rerank_enabled,
+                    include_display_summary=run.include_display_summary,
                 )) as stream:
                     async for event in stream:
                         if isinstance(event, TextDelta):
@@ -540,6 +546,8 @@ class LabRuntime:
                             await run.queue.put(run.event("text_delta", {"text": event.text}))
                         elif isinstance(event, SourcesFound):
                             await run.queue.put(run.event("sources", {"sources": event.sources}))
+                        elif isinstance(event, DisplaySummary):
+                            await run.queue.put(run.event("display_summary", asdict(event)))
                 
                 text = "".join(answer).strip()
                 if not text:

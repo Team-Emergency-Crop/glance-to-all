@@ -51,6 +51,7 @@ class RunInput(BaseModel):
     search_scope: Literal["room", "corpus"] | None = None
     rerank_enabled: bool = Field(default=False, strict=True)
     pin_artwork_description: bool = Field(default=False, strict=True)
+    include_display_summary: bool = Field(default=False, strict=True)
     prompt_mode: Literal["zero_shot", "few_shot"] = "zero_shot"
     final_k: int | None = Field(default=None, ge=1, strict=True)
 
@@ -119,7 +120,8 @@ async def run(session_id: UUID, body: RunInput, request: Request):
                                 question=body.question, preset=body.preset, retrieval_mode=body.retrieval_mode,
                                 search_scope=body.search_scope, rerank_enabled=body.rerank_enabled,
                                 prompt_mode=body.prompt_mode, final_k=body.final_k,
-                                pin_artwork_description=body.pin_artwork_description)
+                                pin_artwork_description=body.pin_artwork_description,
+                                include_display_summary=body.include_display_summary)
     except LabError as error:
         raise http_error(error) from error
 

@@ -84,7 +84,7 @@ test("HTTP API errors preserve normalized messages and status", async () => {
 test("streamRun sends one POST with the same run id and abort signal", async () => {
   const original = globalThis.fetch, controller = new AbortController();
   let calls = 0;
-  const input = { run_id: "run-1", kind: "intro", question: "", preset: "baseline" };
+  const input = { run_id: "run-1", kind: "intro", question: "", preset: "baseline", include_display_summary: true };
   globalThis.fetch = async (url, options) => {
     calls++;
     assert.equal(url, "/api/rag-lab/sessions/session-1/runs");
@@ -113,6 +113,22 @@ test("browser records preserve exact prompts, input history and partial error an
   assert.equal(saved.answer, "부분 답변");
   assert.deepEqual(saved.events[0].data.history, history);
   assert.equal(saved.events[1].data.instructions, instructions);
+});
+
+test("display summaries stay with their run and do not become part of the streamed answer", () => {
+  const log = new RunLog();
+  log.add({ ...run("a"), include_display_summary: true });
+  const display = { title: "뿔잔", summary: "의례에 쓰인 것으로 추정됩니다." };
+  log.accept(event(0, "text_delta", { text: "첫 문장. " }, "a"));
+  log.accept(event(1, "display_summary", display, "a"));
+  log.accept(event(2, "text_delta", { text: "다음 문장." }, "a"));
+  log.accept(event(3, "run_finished", {}, "a"));
+  log.confirmStreamEnd("a");
+  log.add(run("b"));
+  const [first, second] = exportRuns(log.runs).trimEnd().split("\n").map(line => JSON.parse(line));
+  assert.equal(first.answer, "첫 문장. 다음 문장.");
+  assert.deepEqual(first.events.find(e => e.type === "display_summary").data, display);
+  assert.equal(second.events.length, 0);
 });
 
 test("record count evicts oldest completed runs and blocks simultaneous active runs", () => {
