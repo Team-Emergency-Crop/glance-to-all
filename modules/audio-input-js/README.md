@@ -2,7 +2,7 @@
 
 첫 탭으로 녹음을 시작하고 두 번째 탭으로 제출하는 **순수 JS 입력 모듈**이다. VAD·DOM·Android·ONNX·추가 패키지 없이 동작하며, AIUI `RecorderManager`와 앱의 공용 Core 연결을 주입한다. 기존 Web·Kotlin 모듈을 대체하거나 수정하지 않는다.
 
-현재 구현은 입력 수명·PCM 버퍼·기존 Core 입력 송신까지다. AIUI 앱/화면, WebSocket 연결·수신 검증, 답변 재생은 통합부에서 연결한다. PC 테스트 통과가 안경 실행 완료를 뜻하지 않는다.
+현재 구현은 입력 수명·PCM 버퍼·기존 Core 입력 송신까지다. 답변용 [JS 출력 모듈](../audio-output-js/README.md)도 준비되어 있다. AIUI 앱/화면과 공용 연결에 두 모듈을 연결하는 작업은 남아 있다. PC 테스트 통과가 안경 실행 완료를 뜻하지 않는다.
 
 ## 확인과 실행
 
@@ -46,7 +46,7 @@ function onPageUnload() { input.dispose(); }
 | 접점 | 요구 사항 |
 | --- | --- |
 | `recorder` | `start/stop` Promise와 `onFrameRecorded/onStop/onError/onInterruptionBegin` 제공. 모듈이 이 콜백들을 소유하므로 동일 RecorderManager를 다른 녹음 경로와 동시에 쓰지 않는다 |
-| `getConnection()` | 검증한 `session.created`를 받은 연결만 `{socket, sessionId}`로 반환. 연결 중·끊김은 null. socket은 WebSocket의 `readyState/send/bufferedAmount`를 제공. 재접속 세대마다 새 socket/세션 사용 |
+| `getConnection()` | 검증한 `session.created`를 받은 연결만 `{socket, sessionId}`로 반환. 연결 중·끊김은 null. socket은 WebSocket의 `readyState/send`를 제공. `bufferedAmount`가 숫자로 있으면 상한 검사에 쓰고, 없으면 검사를 건너뛴다(AIUI 제공 여부 미확인). 재접속 세대마다 새 socket/세션 사용 |
 | `stopPlayback(id)` | 동기적으로 출력·대기 큐를 중단 요청하고 최신 발화 ID를 수신 상태에 반영. 이후 이전 턴 음성을 거부한다. **이 콜백에서 speech_start나 playback_abort를 추가 송신하지 않는다** |
 | `createUtteranceId()` | 새 UUID 문자열. AIUI에서 crypto.randomUUID 사용 가능 여부는 팀원 소스에서 확인하고, 불가능하면 기존 UUID 생성기를 주입 |
 | `onChange(state)` | UI/기록용. PCM 자체는 전달하지 않음. UI 예외가 녹음 정리를 막지는 않음 |
@@ -81,7 +81,7 @@ start/stop이 영원히 끝나지 않거나, 정상 시작 후 onStop이 오지 
 | --- | --- |
 | AIUI 앱 | 모듈 import, 실제 탭 이벤트, 녹음 준비/정리 UI, 권한·페이지 수명. 녹음 중 표시가 뜬 뒤 말하도록 안내 |
 | 공용 Core 클라이언트 | 검증된 connection 제공, 연결 상실/교체 통지, 최신 발화·턴 매핑. 수신 구현 참고: `apps/web/src/playback/core-socket.ts`, `receiver.ts` |
-| 출력 드라이버 | Core WAV 검사 후 PCM 추출, 기본 AudioContext의 실제 sampleRate로 리샘플해 예약 재생. 팀원 Probe 4.1에서 기본 44.1kHz 경로와 onended가 동작했고 24kHz Context 생성은 실패했다고 보고. 기존 queue.ts의 취소·보류·완료 정책을 함께 이식 |
+| 출력 드라이버 | `modules/audio-output-js`를 공용 수신 분기에 연결. 입력 stopPlayback은 출력 stop과 최신 발화 ID 갱신을 수행. 기본 Context 리샘플·취소·보류·완료 로직은 구현됐으며 실기기 확인 필요 |
 | 실제 재생 통지 | 정상 최종 재생만 playback_end. 명시적 출력 중단/재생 오류는 playback_abort. 버튼 barge-in에는 중복 abort 없음 |
 | 서버 VAD 후속 | 별도 요구가 생기면 연속 PCM 수신·시작/끝·취소·역압을 설계. 현재 일반 질문 계약에 recorder 청크를 바로 송신하지 않음 |
 

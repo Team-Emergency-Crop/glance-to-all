@@ -298,6 +298,20 @@ test("backpressure rejects submission before binary", async () => {
   assert.equal(f.events.at(-1).type, "speech_misfire");
 });
 
+test("a socket without bufferedAmount still submits; an invalid reported backlog does not", async () => {
+  for (const [pending, submitted] of [[undefined, true], [Number.NaN, false], [-1, false]]) {
+    const f = fixture(), input = f.create();
+    if (pending === undefined) delete f.socket.bufferedAmount;
+    else f.socket.bufferedAmount = pending;
+    await input.start();
+    f.pcm([1, 2]);
+    input.submit();
+    await settle();
+    assert.equal(input.snapshot().outcome, submitted ? "submitted" : "discarded");
+    assert.equal(types(f).includes("pcm"), submitted);
+  }
+});
+
 test("binary or speech_end send failure closes input with misfire and never retries PCM", async () => {
   for (const failure of ["binary", "end"]) {
     const f = fixture(), input = f.create(), send = f.socket.send;
@@ -349,9 +363,41 @@ test("local playback failure prevents speech_start; dispose permanently prevents
   await settle();
   assert.deepEqual(f.events, []);
   assert.equal(f.recorder.starts, 0);
+  assert.equal(f.recorder.stops, 0);
   input.dispose();
   assert.equal(await input.start(), false);
   assert.equal(input.snapshot().state, "disposed");
+});
+
+test("failure before recorder.start never stops an idle recorder and allows the next attempt", async () => {
+  for (const fail of ["playback", "speech_start"]) {
+    const f = fixture(), send = f.socket.send;
+    let failOnce = true;
+    if (fail === "playback") {
+      f.options.stopPlayback = id => {
+        if (failOnce) { failOnce = false; throw new Error("output failed"); }
+        f.events.push({ type: "stop-local", id });
+      };
+    } else {
+      f.socket.send = data => {
+        if (failOnce && typeof data === "string" && JSON.parse(data).type === "speech_start") {
+          failOnce = false;
+          throw new Error("send failed");
+        }
+        send(data);
+      };
+    }
+    // A real RecorderManager may reject stop() while idle.
+    f.recorder.stop = async function () { this.stops++; throw new Error("not recording"); };
+    const input = f.create();
+    assert.equal(await input.start(), false);
+    await settle();
+    assert.equal(f.recorder.stops, 0);
+    assert.equal(input.snapshot().state, "idle");
+    assert.equal(input.snapshot().outcome, "discarded");
+    assert.equal(await input.start(), true);
+    assert.equal(f.recorder.starts, 1);
+  }
 });
 
 test("duplicate clicks cannot start two recordings; late ended/error after submission is ignored", async () => {
