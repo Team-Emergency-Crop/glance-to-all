@@ -210,13 +210,15 @@ export function createCoreSession({
     /** For audio-output-js sendEvent: synchronous, original session only, never retried elsewhere. */
     sendEvent(event, turnRef) {
       if (!ready() || !turnRef || turnRef.sessionId !== sessionId) throw new Error("Core connection changed");
-      const pending = socket.bufferedAmount;
-      if (typeof pending === "number" && !(pending >= 0 && pending <= SESSION_LIMITS.sendBacklogBytes)) {
-        throw new Error("Core send queue is full or invalid");
-      }
       const sending = socket;
       let sent;
-      try { sent = sending.send(JSON.stringify(event)); }
+      try {
+        const pending = sending.bufferedAmount;
+        if (typeof pending === "number" && !(pending >= 0 && pending <= SESSION_LIMITS.sendBacklogBytes)) {
+          throw new Error("Core send queue is full or invalid");
+        }
+        sent = sending.send(JSON.stringify(event));
+      }
       catch { sent = false; }
       if (sent === false) {
         // Output records the failure first; then the connection is replaced so a new session can start.
