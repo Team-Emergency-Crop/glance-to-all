@@ -12,7 +12,7 @@
 - 마지막 정상 onended와 turn_end 개수가 모두 맞을 때만 playback_end를 한 번 보낸다. 0청크 턴은 정상 EOF에서 완료하며 보류 중이면 복귀를 기다린다. 취소 뒤 onended는 무시한다.
 - 사용자의 명시적 중단은 playback_abort(stopped), 수신·재생 실패는 playback_abort(error)다. 질문 시작·Core 취소·문맥 변경·연결 종료에는 중복 abort를 보내지 않는다.
 
-Core wire 계약과 Web 앱은 변경하지 않았다. 소켓 연결·재연결, JSON 봉투의 session/seq 검사, 사용자 발화 ID 대조와 자동 해설 수용 판단은 통합부 책임이다. **검증하지 않은 turn_start를 activate에 바로 넘기면 늦은 턴이 재생될 수 있다.**
+Core wire 계약과 Web 앱은 변경하지 않았다. 소켓 연결, JSON 봉투의 session/seq 검사, 사용자 발화 ID 대조와 자동 해설 수용 판단은 [세션 모듈](../core-session-js/README.md)이 맡는다. 재연결 정책은 앱이 정한다. **검증하지 않은 turn_start를 activate에 바로 넘기면 늦은 턴이 재생될 수 있다.**
 
 ## 통합 앱에서 연결
 
