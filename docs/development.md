@@ -1,6 +1,7 @@
 # 파트별 개발 안내
 
-- Web/Audio: apps/web의 capture·vad·playback, apps/core의 voice.
+- Glasses/Audio: [apps/glasses](../apps/glasses/)의 AIUI Agent와 탭·음성·재생 연동. [최종 설계와 구현 상태](architecture.md)를 기준으로 작업합니다.
+- Web/Audio 실험: apps/web의 capture·vad·playback, apps/core의 기존 서버 STT/TTS 경로.
 - System/Integration: apps/core의 api·orchestration·clients.
 - Vision: apps/vision, pipelines/vision-index, pipelines/vision-training.
 - RAG: apps/core의 rag, pipelines/knowledge-index.

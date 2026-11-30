@@ -7,9 +7,10 @@ Web은 [Core PR #6](https://github.com/Team-Emergency-Crop/glance-to-all/pull/6)
 2026-11-02 작업 브랜치에 `origin/main`의 `bd28496`을 merge했다. Core 음성 턴·작품 문맥·RAG 호출 연결이 포함되며, 기본 RAG 구현은 아직 FakeRag다.
 Core가 세션·턴·취소를 소유하며 Web은 VAD 입력과 수신 WAV를 기존 재생 큐에 연결한다.
 
-이 문서는 Audio·Web–Core 연동의 현재 계약과 합의된 동작을 함께 관리한다.
+이 문서는 Web–Core와 초기 AIUI Agent의 PCM/WAV 연동을 기록한다.
+최종 AIUI의 전사 입력·텍스트 구절 출력·해설 보류 정책은 [GTA 최종 아키텍처](architecture.md)를 참고한다.
 작업 전 현재 입력·출력 계약과 [자동 해설 정책](#자동-해설-정책)을 확인하고, 합의된 정책과 미구현인 연결을 구분한다.
-2026-11-29부터 안경 클라이언트는 Rokid AIUI에서 같은 Core 계약을 사용한다. Web과 다른 입출력은 [AIUI 안경 클라이언트](#aiui-안경-클라이언트)에 정리한다.
+초기 안경 앱의 PCM/WAV 입출력은 [AIUI 안경 클라이언트](#aiui-안경-클라이언트)에 정리한다.
 통합 클라이언트 담당자는 카메라·통합 화면을, Audio 담당자는 마이크·VAD·음성 수신·재생과 결과 전달을 맡는다.
 2026-11-03 연결 소유권 합의: WS 연결은 기존 `CoreAudioSocket`이 소유하고, 카메라는 읽기 전용 `core.sessionId`로 Core가 발급한 ID를 받아 HTTP 업로드에 사용한다. 별도 WS를 만들지 않는다.
 `core.sessionId`는 `session.created`를 받은 열린 연결에서만 문자열이며, 연결 전·연결 대기·종료·실패·dispose 후에는 `null`이다. 재연결은 새 ID를 사용한다.
@@ -285,7 +286,7 @@ Core wire 계약은 위 Web 계약과 같고 새 이벤트·필드는 없다. �
 - 재연결은 새 Core 세션이다. 세션 안의 대화 이력과 작품별 자동 해설 제공 기록(`auto_done`)도 새로 시작한다.
 - 카메라 업로드(`POST /api/sessions/{session_id}/frames`)는 HTTP이며 세션 모듈의 `snapshot().sessionId`를 쓴다. 작품 문맥 버전은 Web과 같이 0이다.
 
-남은 연결은 AIUI 통합 앱(앱 폴더·탭 배정·화면 상태·페이지 수명·카메라), 실기기 1라운드 결과 반영, 실제 Core 왕복·지연 측정이다.
+[PR #131](https://github.com/Team-Emergency-Crop/glance-to-all/pull/131)에서 `apps/glasses`에 PCM/WAV 앱 폴더·탭·화면 상태·페이지 수명을 연결했다. 카메라와 실기기 왕복 검증은 별도다.
 실험 결과 분석은 `tools/aiui-probe`를, Studio 가져오기·탭 연결 절차는 [AIUI Audio 시작](aiui-audio-start.md)을 따른다.
 
 ## 담당 파트와 남은 연결

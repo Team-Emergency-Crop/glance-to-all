@@ -2,6 +2,8 @@
 
 2026-11-28 기준. [팀원 노션](https://app.notion.com/p/4269bf34cd29806fa668c5738a41f183)의 `glasses-kit.zip`(Probe 4.1) 소스와 측정 기록을 읽어 정리했다. 아래 실기기 결과는 팀원 보고이며, 이 작업에서 안경을 재측정하지 않았다.
 
+이 문서는 Probe와 초기 PCM/WAV 연동의 작업 기록입니다. [GTA 최종 아키텍처](architecture.md)에서 AIUI STT/TTS의 목표 흐름과 저장소 구현 범위를 확인할 수 있습니다.
+
 ## 지금 받은 것
 
 ZIP은 완성된 도슨트 앱이 아니라 기능별 측정 키트다.
@@ -79,7 +81,7 @@ onKeyUp(event) {
 - 가져올 정책: 같은 세션 사용, 발화/턴 식별, 취소, 오래된 응답 폐기, 순서 검사, 정상 최종 재생 완료만 playback_end.
 - 바꿀 기기 부분: Web 마이크/VAD 대신 AIUI RecorderManager+탭, 출력은 기본 AudioContext의 실제 sampleRate로 리샘플. Core STT/TTS와 일반 질문 계약은 유지한다.
 - 입력 모듈은 PC에서 미리 구현했다. 통합 앱은 녹음기, 검증된 공용 연결, 이전 출력 중단, 발화 ID 생성, 화면 상태를 연결해야 한다. 별도 Audio용 세션을 만들지 않는다.
-- 출력용 [JS 모듈](../modules/audio-output-js/README.md)을 구현했다. WAV·세션·순서 검사, 기본 Context 리샘플, 최대 3개 예약, 취소·보류·완료 처리를 PC에서 검증했다. 공용 연결과 수신 분기는 [세션 모듈](../modules/core-session-js/README.md)로 구현했다. AIUI 앱 화면·탭 연결과 실기기 검증은 남아 있다. Probe의 `chunk_seq === 2` 고정 판정을 쓰지 않고 turn_end의 개수와 실제 정상 ended를 함께 확인한다.
+- 출력용 [JS 모듈](../modules/audio-output-js/README.md)을 구현했다. WAV·세션·순서 검사, 기본 Context 리샘플, 최대 3개 예약, 취소·보류·완료 처리를 PC에서 검증했다. 공용 연결과 수신 분기는 [세션 모듈](../modules/core-session-js/README.md)로 구현했다. 이 기록 작성 시점에는 AIUI 앱 화면·탭 연결과 실기기 검증이 남아 있었다. 이후 [PR #131](https://github.com/Team-Emergency-Crop/glance-to-all/pull/131)에서 초기 PCM/WAV 앱의 화면과 탭을 연결했다. Probe의 `chunk_seq === 2` 고정 판정을 쓰지 않고 turn_end의 개수와 실제 정상 ended를 함께 확인한다.
 
 ## 업데이트로 달라진 판단
 
