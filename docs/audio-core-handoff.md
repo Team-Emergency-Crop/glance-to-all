@@ -52,8 +52,21 @@ Web 준비 상태의 Core 통지, 작품 미확정 시 질문 처리와 작품 �
 | 정상 재생 완료 | `{ type: "playback_end", turn_id }`. `turn_end`의 구절 수를 대조하고 마지막 정상 `ended`까지 확인한 뒤 턴당 한 번 보낸다. 취소·오류에는 보내지 않는다. |
 
 입력 이벤트에 별도 `session_id`나 포맷 필드를 추가하지 않는다. Core 모델은 추가 필드를 거절한다.
-STT는 발화 종료 후 단발 호출이며 발화 중 PCM 청크 전송은 구현하지 않았다.
+일반 PCM 질문의 STT는 발화 종료 후 단발 호출이며 발화 중 PCM 청크 전송은 구현하지 않았다.
 Voice의 `AudioPayload`는 Core가 검증한 raw PCM을 받으며 입력 레이트를 TTS 출력에 맞춰 바꾸지 않는다.
+
+### AIUI 클라이언트 STT 입력
+
+`session.created.capabilities.text_input === true`인 Core에는 `speech_start` 뒤 같은 ID의
+`{ type: "question_text", client_utterance_id, text }`를 한 번 보낼 수 있다. 최종 전사만 제출하며
+앞뒤 공백 제거 후 1~1,000자, 전체 JSON은 기존 UTF-8 4KiB 상한이다. PCM과 혼용하지 않는다.
+Core는 기존 턴에서 `run_transcribed_turn`으로 RAG·TTS를 실행하고 기존 WAV 프레임을 보낸다.
+빈 전사·취소는 `speech_misfire`이며, 이미 제출한 전사를 재전송해도 다시 생성하지 않는다.
+세션·작품·자동 해설·취소 정책과 PCM 입력은 유지한다. 서버 STT를 실행하지 않아 `stt_ms`는 생략한다.
+
+클라이언트의 탭 시작/종료·인식 종료·제출·첫 WAV 수신·첫 재생 예약·종료 기록과 서버 timings를
+session_id/turn_id로 연결한다. 서로 다른 시계의 절대 시각을 빼지 않는다. 첫 재생 예약은 스피커
+첫 소리의 실측이 아니다. 실행·수집·p50/p95·CER/WER 절차는 [AIUI 안경 앱](../apps/glasses/README.md)에 있다.
 
 ## STT 지연 단축 측정
 

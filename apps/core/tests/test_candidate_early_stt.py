@@ -370,15 +370,15 @@ class EarlySttSocketTest(unittest.TestCase):
 
     def test_capability_absent_by_default(self):
         self.open()
-        self.assertEqual(self.created["capabilities"], {"candidate_input": True})
+        self.assertEqual(self.created["capabilities"], {"text_input": True, "candidate_input": True})
 
     def test_capability_advertised_when_on(self):
         self.open(early="1")
-        self.assertEqual(self.created["capabilities"], {"candidate_input": True, "early_stt": True})
+        self.assertEqual(self.created["capabilities"], {"text_input": True, "candidate_input": True, "early_stt": True})
 
     def test_capability_not_advertised_when_candidate_input_off(self):
         self.open(early="1", candidate="0")
-        self.assertEqual(self.created["capabilities"], {"candidate_input": False})
+        self.assertEqual(self.created["capabilities"], {"text_input": True, "candidate_input": False})
         self.ws.send_json({"type": "candidate_draft", "client_utterance_id": "C1", "byte_length": len(PCM)})
         self.assertEqual(self.ws.receive_json()["code"], "UNSUPPORTED_EVENT")
 

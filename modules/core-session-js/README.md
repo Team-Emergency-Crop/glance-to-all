@@ -1,5 +1,8 @@
 # AIUI Core 세션·수신 분기
 
+AIUI STT·기존 Core TTS 연결은 `aiui-voice-client.js`가 입력·세션·출력을 조합한다.
+`turn-metrics.js`는 같은 세션·턴·발화의 소요 시간을 모은다. 사용법은 [안경 앱 안내](../../apps/glasses/README.md)에 있다.
+
 AIUI 앱의 **Core WebSocket 하나**를 소유하고, 받은 이벤트를 [입력](../audio-input-js/README.md)·[출력](../audio-output-js/README.md) 모듈에 나눠 준다. 규칙은 Web `apps/web/src/playback/core-socket.ts`의 수신 분기를 그대로 옮겼다. Core wire 계약은 바꾸지 않았다. 새 패키지 의존성은 없다.
 
 ## 하는 일

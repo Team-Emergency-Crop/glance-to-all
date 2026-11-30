@@ -67,7 +67,7 @@ export function decodeCoreAudioFrame(frame) {
   if (!format || dataOffset < 0) throw new Error("Missing WAV fmt or data chunk");
   // Own the bytes: callers may reuse the incoming frame after receive() returns.
   return { sessionId: h.session_id, turnId: h.turn_id, index: h.chunk_seq,
-    sampleRate: h.sample_rate_hz, pcm: frame.slice(dataOffset, dataOffset + dataLength) };
+    sampleRate: h.sample_rate_hz, pcm: frame.slice(dataOffset, dataOffset + dataLength), timings: h.timings };
 }
 
 export function outputSampleCount(pcm, from, to) {

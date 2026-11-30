@@ -6,7 +6,7 @@ const live = turn => turn && (turn.state === "receiving" || turn.state === "drai
 
 /** Owns a dedicated output AudioContext. The app owns the socket and validated turn selection. */
 export function createCoreAudioOutput({
-  sendEvent, createContext = () => new AudioContext(), onChange = () => {},
+  sendEvent, createContext = () => new AudioContext(), onChange = () => {}, onMetric = () => {},
 }) {
   if ([sendEvent, createContext, onChange].some(fn => typeof fn !== "function")) throw new TypeError("Output callbacks are required");
   let sessionId = null, contextVersion = -1, turn = null, context = null;
@@ -26,6 +26,10 @@ export function createCoreAudioOutput({
     try { onChange(snapshot()); } catch { console.error("Audio output state listener failed"); }
   }
   function current(t) { return !disposed && turn === t && live(t); }
+  function metric(t, type, extra = {}) {
+    try { onMetric({ type, sessionId: t.ref.sessionId, turnId: t.ref.turnId, ...extra }); }
+    catch { console.error("Output metric listener failed"); }
+  }
 
   function clear(t) {
     const scheduled = t.scheduled;
@@ -54,6 +58,7 @@ export function createCoreAudioOutput({
     if (!current(t)) return;
     t.state = "error";
     t.error = error?.message || "Audio playback failed";
+    metric(t, "output_error", { reason: "playback_error", underrunCount: t.underruns });
     clear(t);
     report(t, { type: "playback_abort", turn_id: t.ref.turnId, outcome: "error", reason: "playback_error" });
     notify();
@@ -63,6 +68,10 @@ export function createCoreAudioOutput({
       || t.pending.length || t.scheduled.length) return;
     t.state = "completed";
     report(t, { type: "playback_end", turn_id: t.ref.turnId });
+    metric(t, t.notificationError ? "output_error" : "output_completed", {
+      reason: t.notificationError ? "playback_report_failed" : null,
+      receivedCount: t.received, underrunCount: t.underruns,
+    });
   }
   function drain(t) {
     if (!current(t) || t.paused || context?.state !== "running") return;
@@ -109,6 +118,10 @@ export function createCoreAudioOutput({
         };
         t.next = start + samples.length / context.sampleRate;
         source.start(start);
+        if (!t.firstScheduled) {
+          t.firstScheduled = true;
+          metric(t, "audio_scheduled", { leadMs: Math.max(0, start - context.currentTime) * 1000 });
+        }
       }
     } catch (error) { fail(t, error); }
   }
@@ -150,6 +163,7 @@ export function createCoreAudioOutput({
   }
   function stop() {
     if (!live(turn)) return false;
+    metric(turn, "output_cancelled", { underrunCount: turn.underruns });
     turn.state = "cancelled";
     clear(turn);
     notify();
@@ -206,6 +220,7 @@ export function createCoreAudioOutput({
         t.pending.push(item);
         t.bytes += item.pcm.byteLength;
         t.received++;
+        metric(t, "audio_received", { index: item.index, server: item.timings });
         pump(t);
         notify();
         return t.state !== "error";

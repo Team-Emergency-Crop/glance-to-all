@@ -23,9 +23,10 @@ from glance_core.api.events import (
     PingEvent,
     PlaybackAbortEvent,
     PlaybackEndEvent,
+    QuestionTextEvent,
+    SessionCreatedEvent,
     SpeechEndEvent,
     SpeechMisfireEvent,
-    SessionCreatedEvent,
     SpeechStartEvent,
     TurnCancelPayload,
     TurnStartPayload,
@@ -45,7 +46,7 @@ from glance_core.orchestration.candidate_audio import (
 )
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.turn_record import TurnRecorder
-from glance_core.orchestration.voice_turn import run_voice_turn
+from glance_core.orchestration.voice_turn import run_transcribed_turn, run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
 
 # [RAG 실험실] 기존 음성 세션과 별도의 라우터·메모리 실행부입니다.
@@ -74,7 +75,7 @@ def describe_failure(error: BaseException) -> str:
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
 UNSUPPORTED_EVENT_MESSAGE = (
-    "현재 ping, speech_start, speech_end, speech_misfire, playback_end, playback_abort만 구현되어 있습니다. "
+    "현재 ping, speech_start, speech_end, question_text, speech_misfire, playback_end, playback_abort를 지원합니다. "
     "candidate_start, candidate_end, candidate_cancel은 session.created의 "
     "capabilities.candidate_input이 true일 때만 처리합니다."
 )
@@ -323,7 +324,7 @@ async def session_socket(websocket: WebSocket):
         await send_json(
             SessionCreatedEvent(
                 session_id=session.session_id,
-                capabilities=Capabilities(candidate_input=candidate_enabled, early_stt=True if early_stt else None),
+                capabilities=Capabilities(text_input=True, candidate_input=candidate_enabled, early_stt=True if early_stt else None),
             ).to_wire()
         )
         while True:
@@ -419,6 +420,32 @@ async def session_socket(websocket: WebSocket):
                 # speech_end가 이미 통과해 시작된 턴이어도 같은 발화의 턴이면 함께 취소한다.
                 if session.utterance_id == event.client_utterance_id:
                     await cancel_current_turn("misfire")
+            elif isinstance(event, QuestionTextEvent):
+                # 재전송·취소·이전 발화의 늦은 결과가 현재 질문을 바꾸지 않게 한다.
+                if not utterance_open:
+                    if event.client_utterance_id != session.utterance_id:
+                        await emit(ErrorPayload(
+                            code="NO_ACTIVE_UTTERANCE", message="speech_start 없이 질문을 보냈습니다.",
+                            client_utterance_id=event.client_utterance_id,
+                        ))
+                    continue
+                if event.client_utterance_id != utterance_id:
+                    continue
+                if pcm is not None:
+                    await reject("INPUT_MODE_MISMATCH", "한 발화에서 PCM과 텍스트를 함께 제출할 수 없습니다.")
+                    continue
+                voice = getattr(websocket.app.state, "voice", None)
+                if voice is None:
+                    await reject("VOICE_NOT_CONFIGURED", "답변 TTS를 위한 Voice 설정이 없습니다.")
+                    continue
+                turn_id = session.turn_id
+                task = asyncio.create_task(run_transcribed_turn(
+                    session, turn_id, event.text, voice, websocket.app.state.rag, send_json, send_bytes,
+                    recorder=getattr(websocket.app.state, "turn_recorder", None),
+                ))
+                task.add_done_callback(consume_turn_result)
+                session.set_turn_task(turn_id, task)
+                utterance_open, utterance_id, pcm = False, None, None
             elif isinstance(event, SpeechEndEvent):
                 if not utterance_open:
                     await reject("NO_ACTIVE_UTTERANCE", "speech_start 없이 speech_end를 보냈습니다.")

@@ -19,7 +19,7 @@ class SessionSocketTest(unittest.TestCase):
         self.addCleanup(context.__exit__, None, None, None)
         created = self.ws.receive_json()
         self.assertEqual(set(created), {"type", "session_id", "mode", "capabilities"})
-        self.assertEqual(created["capabilities"], {"candidate_input": True})  # 기본은 켜짐
+        self.assertEqual(created["capabilities"], {"text_input": True, "candidate_input": True})
         self.assertEqual(created["type"], "session.created")
 
     def expect_event(self, event_type):

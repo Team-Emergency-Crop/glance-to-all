@@ -247,10 +247,13 @@ test("zero-chunk EOF during pause waits until resume", async () => {
 
 test("failed result send is not retried and requires reconnection", () => {
   let calls = 0;
-  const { output } = fixture({ sendEvent: () => { calls++; throw new Error("closed socket"); } });
+  const metrics = [];
+  const { output } = fixture({ sendEvent: () => { calls++; throw new Error("closed socket"); }, onMetric: e => metrics.push(e) });
   output.finish(ref(), 0); output.finish(ref(), 0);
   assert.equal(calls, 1);
   assert.match(output.snapshot().notificationError, /reconnect/);
+  assert.equal(metrics.at(-1).type, "output_error");
+  assert.equal(metrics.at(-1).reason, "playback_report_failed");
   assert.equal(output.activate(ref("t2")), false);
   output.connect("s2");
   assert.equal(output.activate(ref("t2", "s2")), true);

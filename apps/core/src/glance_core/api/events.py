@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 TimingValues = dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)]]
 
@@ -38,6 +38,15 @@ class SpeechMisfireEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["speech_misfire"]
     client_utterance_id: str = Field(min_length=1, max_length=128)
+
+
+class QuestionTextEvent(BaseModel):
+    """클라이언트 STT의 확정 전사. speech_start로 열린 동일 발화에 한 번 제출한다."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["question_text"]
+    client_utterance_id: str = Field(min_length=1, max_length=128)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 class PlaybackEndEvent(BaseModel):
@@ -92,6 +101,7 @@ ClientEvent = Annotated[
     | SpeechStartEvent
     | SpeechEndEvent
     | SpeechMisfireEvent
+    | QuestionTextEvent
     | PlaybackEndEvent
     | PlaybackAbortEvent
     | CandidateStartEvent
@@ -149,6 +159,7 @@ class CandidateResultPayload(BaseModel):
 
 
 class Capabilities(BaseModel):
+    text_input: bool | None = None
     candidate_input: bool = False
     early_stt: bool | None = None  # 켠 연결만 true로 알린다. 꺼져 있으면 필드를 보내지 않는다(기존 wire와 같다).
 

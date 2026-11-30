@@ -1,0 +1,162 @@
+/** Tap start / tap submit, using AIUI SpeechRecognition instead of uploading PCM. */
+export function createRecognitionInput({
+  getConnection, isSupported, stopPlayback, createUtteranceId,
+  createRecognition = () => new SpeechRecognition(), onChange = () => {}, onMetric = () => {},
+  setTimer = setTimeout, clearTimer = clearTimeout,
+}) {
+  let active = null, disposed = false, failedSocket = null;
+  let last = { state: "idle", utteranceId: null, outcome: null, error: null, text: "" };
+  function snapshot() {
+    return { ...(active ? { state: active.state, utteranceId: active.id, outcome: null,
+      error: active.error, text: active.text } : last), ...(disposed ? { state: "disposed" } : {}) };
+  }
+  function notify() { try { onChange(snapshot()); } catch { console.error("Recognition state listener failed"); } }
+  function metric(a, type, extra = {}) {
+    try { onMetric({ type, sessionId: a.sessionId, utteranceId: a.id, ...extra }); }
+    catch { console.error("Recognition metric listener failed"); }
+  }
+  function connected(a) {
+    const c = getConnection();
+    return c && c.socket === a.socket && c.sessionId === a.sessionId && a.socket.readyState === 1;
+  }
+  function send(a, event) {
+    if (!connected(a)) throw new Error("Core connection changed");
+    const wire = JSON.stringify(event);
+    // JSON escapes lone surrogates; count UTF-8 without requiring TextEncoder in AIUI.
+    if (encodeURIComponent(wire).replace(/%[A-F\d]{2}/g, "x").length > 4096) throw new Error("Question exceeds Core event limit");
+    const pending = a.socket.bufferedAmount;
+    if (typeof pending === "number" && !(pending >= 0 && pending <= 65536)) throw new Error("Core send backlog exceeded");
+    if (a.socket.send(wire) === false) throw new Error("Core send rejected");
+  }
+  function misfire(a) {
+    if (!a.open) return;
+    a.open = false;
+    try { if (connected(a)) send(a, { type: "speech_misfire", client_utterance_id: a.id }); }
+    catch { failedSocket = a.socket; a.error = "Input cancellation failed; reconnect Core"; }
+  }
+  function finish(a) {
+    if (active !== a || !a.ended || a.intent === "collect") return;
+    let outcome = "discarded";
+    if (a.intent === "submit" && !a.error) {
+      try {
+        if (!a.text.trim() || a.text.length > 1000) throw new Error("Empty or oversized recognition result");
+        send(a, { type: "question_text", client_utterance_id: a.id, text: a.text.trim() });
+        a.open = false;
+        outcome = "submitted";
+      } catch (error) { a.error = error.message; }
+    }
+    if (outcome === "discarded") misfire(a);
+    clearTimer(a.deadline); clearTimer(a.cleanup);
+    last = { state: "idle", utteranceId: a.id, outcome, error: a.error, text: a.text };
+    active = null;
+    metric(a, outcome === "submitted" ? "input_submitted" : "input_discarded",
+      { reason: a.reason || (a.error ? "input_error" : null), text: outcome === "submitted" ? a.text.trim() : "" });
+    notify();
+  }
+  function waitForEnd(a) {
+    if (a.cleanup != null) return;
+    a.cleanup = setTimer(() => {
+      if (active !== a || a.ended) return;
+      a.intent = "discard"; a.reason = "cleanup_timeout";
+      a.error = "Recognition cleanup not confirmed";
+      a.state = "blocked";
+      misfire(a);
+      metric(a, "input_discarded", { reason: a.reason });
+      notify();
+    }, 3000);
+  }
+  function stop(a) {
+    if (!a.started || a.ended) { finish(a); return; }
+    waitForEnd(a);
+    try {
+      if (a.intent === "discard") a.engine.abort();
+      else if (!a.stopCalled) { a.stopCalled = true; a.engine.stop(); }
+    } catch (error) {
+      a.error = error.message; a.intent = "discard";
+      a.state = "blocked"; misfire(a); notify();
+    }
+  }
+  function discard(a, reason) {
+    if (active !== a) return false;
+    a.intent = "discard"; a.reason = reason; a.state = "stopping";
+    misfire(a); stop(a); notify();
+    return true;
+  }
+  return {
+    snapshot,
+    async start() {
+      if (disposed || active) return false;
+      const c = getConnection();
+      if (!c || c.socket === failedSocket || !isSupported()) {
+        last = { ...last, outcome: "discarded", error: "Core text input is not ready or supported" }; notify(); return false;
+      }
+      const a = { id: createUtteranceId(), socket: c.socket, sessionId: c.sessionId,
+        state: "starting", text: "", intent: "collect", error: null, open: false,
+        started: false, ended: false, cleanup: null, deadline: null };
+      if (typeof a.id !== "string" || !a.id || a.id.length > 128) throw new TypeError("Valid utterance ID required");
+      active = a;
+      metric(a, "input_start");
+      try {
+        stopPlayback(a.id);
+        send(a, { type: "speech_start", client_utterance_id: a.id }); a.open = true;
+        const engine = a.engine = createRecognition();
+        engine.lang = "ko-KR"; engine.continuous = true; engine.interimResults = true;
+        engine.onstart = () => {
+          if (active !== a || a.intent === "discard") return;
+          a.state = a.intent === "submit" ? "stopping" : "recording";
+          metric(a, "recognition_ready"); notify();
+        };
+        engine.onresult = event => {
+          if (active !== a || a.intent === "discard" || a.ended) return;
+          if (!event?.results || !Number.isInteger(event.results.length) || event.results.length > 1000) {
+            discard(a, "recognition_error"); return;
+          }
+          const finals = [];
+          for (let i = 0; i < event.results.length; i++) {
+            const part = event.results[i];
+            if (part?.isFinal && typeof part[0]?.transcript === "string") finals.push(part[0].transcript);
+          }
+          a.text = finals.join(" ").trim();
+          if (a.text.length > 1000) discard(a, "text_too_long");
+          notify();
+        };
+        engine.onerror = () => {
+          if (active === a && !a.ended) { a.error = "Speech recognition failed"; discard(a, "recognition_error"); }
+        };
+        engine.onend = () => {
+          if (active !== a) return;
+          a.ended = true;
+          clearTimer(a.cleanup); a.cleanup = null;
+          metric(a, "recognition_end");
+          if (a.intent === "collect") {
+            if (!a.text) { discard(a, "empty_result"); return; }
+            a.state = "recognized"; notify();
+          } else finish(a);
+        };
+        a.deadline = setTimer(() => discard(a, "input_timeout"), 15000);
+        notify();
+        a.started = true;
+        await engine.start();
+        if (active === a && a.intent !== "collect") stop(a);
+        else if (active !== a && a.intent === "discard") {
+          try { engine.abort(); } catch { /* Only this old recognition instance can be affected. */ }
+        }
+        return active === a || last.outcome === "submitted";
+      } catch (error) {
+        a.error = error?.message || "Speech recognition could not start";
+        a.ended = !a.started;
+        discard(a, "start_error");
+        return false;
+      }
+    },
+    submit() {
+      const a = active;
+      if (!a || a.intent !== "collect" || disposed) return false;
+      a.intent = "submit"; a.state = "stopping";
+      metric(a, "input_stop"); stop(a); notify(); return true;
+    },
+    cancel() { return active ? discard(active, "cancelled") : false; },
+    disconnect() { if (active) discard(active, "disconnected"); },
+    dispose() { if (active) discard(active, "disposed"); disposed = true; notify(); },
+  };
+}

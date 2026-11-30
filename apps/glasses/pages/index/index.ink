@@ -1,196 +1,118 @@
 <script def>
-{
-  "navigationBarTitleText": "GTA"
-}
+{ "navigationBarTitleText": "GTA 음성 질문" }
 </script>
 
 <script setup>
-import { createCoreSession } from '../../lib/core-session.js';
-import { createCoreAudioOutput } from '../../lib/core-audio-output.js';
-import { createButtonSpeechInput } from '../../lib/button-speech-input.js';
+import { createAiuiVoiceClient } from '../../lib/aiui-voice-client.js';
+import { CORE_WS, METRICS_URL, INPUT_MODE, INCLUDE_TRANSCRIPT } from '../../config.js';
 
-var CORE_HOST = '192.168.0.4:8000';
-var CORE_URL = 'ws://' + CORE_HOST + '/ws/session';
-
-var session = null;
-var output = null;
-var input = null;
-var generation = 0;
-var prepared = false;
-var busy = false;
+const labels = { connecting: '서버 연결 중', ready: '연결됨', error: '오류', idle: '대기 중',
+  starting: '마이크 준비 중', recording: '듣는 중 · 다시 탭해 제출', recognized: '인식 완료 · 탭해 제출',
+  stopping: '입력 정리 중', blocked: '정리 확인 필요', receiving: '답변 받는 중', draining: '답변 듣는 중',
+  completed: '답변 완료', cancelled: '중단됨' };
 
 function createUuid() {
-  if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-    var r = Math.floor(Math.random() * 16);
-    var v = c === 'x' ? r : ((r % 4) + 8);
-    return v.toString(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const n = Math.floor(Math.random() * 16);
+    return (c === 'x' ? n : (n & 3) | 8).toString(16);
   });
 }
 
-function stateName(s) {
-  return s && s.state ? String(s.state) : 'none';
-}
-
-function shortText(text) {
-  return String(text == null ? '' : text).slice(0, 60);
-}
-
 export default {
-  data: {
-    sessionState: 'idle',
-    inputState: 'idle',
-    outputState: 'idle',
-    memo: ''
-  },
+  data: { status: '연결 준비', inputStatus: '대기 중', outputStatus: '대기 중',
+    transcript: '', sessionId: '', records: 0, metricStatus: '', mode: INPUT_MODE },
   onLoad() {
-    this.setup();
+    if (!CORE_WS) { this.setData({ status: 'Core 주소를 설정해 주세요' }); return; }
+    this.client = createAiuiVoiceClient({
+      url: CORE_WS, inputMode: INPUT_MODE, includeTranscript: INCLUDE_TRANSCRIPT,
+      recorder: INPUT_MODE === 'core_stt' ? wx.media.getRecorderManager() : undefined,
+      createUtteranceId: createUuid,
+      onChange: state => {
+        const update = {};
+        const label = labels[state.state] || state.state;
+        if (state.part === 'session') {
+          update.status = state.error ? '오류: ' + state.error : label;
+          update.sessionId = state.sessionId || '';
+        } else {
+          update[state.part + 'Status'] = state.error ? '오류: ' + state.error : label;
+        }
+        if (state.part === 'input' && state.outcome === 'submitted') update.inputStatus = '제출 완료';
+        if (state.part === 'input' && state.text) update.transcript = state.text.slice(0, 70);
+        this.setData(update);
+      },
+      onTranscript: text => this.setData({ transcript: text.slice(0, 70) }),
+      onError: () => this.setData({ status: '연결 또는 응답 오류 · 다시 연결해 주세요' }),
+      onRecord: record => {
+        console.log('[audio-metric]', JSON.stringify(record));
+        this.setData({ records: this.client.metrics.records().filter(r => r.status !== 'pending').length });
+        if (METRICS_URL) this.sendRecord(record).catch(() => this.setData({ metricStatus: '기록 전송 실패 · 저장 버튼으로 재시도' }));
+      },
+    });
+    this.client.connect();
   },
-  onShow() {
-    this.setup();
+  onShow() { if (this.client && this.client.session.snapshot().state === 'idle') this.client.connect(); },
+  onQuestion() {
+    if (!this.client) return;
+    const state = this.client.session.snapshot().state;
+    if (state === 'error' || state === 'idle') { this.client.connect(); return; }
+    if (state !== 'ready') return;
+    // Start both operations inside the user gesture; do not await resume before microphone access.
+    void this.client.prepare();
+    void this.client.tap();
   },
-  onHide() {
-    this.teardown();
+  onCancel() { if (this.client) this.client.cancel(); },
+  onStop() { if (this.client) this.client.stop(); },
+  async sendRecord(record) {
+    const response = await fetch(METRICS_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record) });
+    if (!response.ok) throw new Error('Metric collector rejected record');
   },
-  onUnload() {
-    this.teardown();
+  async onExport() {
+    if (!this.client) return;
+    if (!METRICS_URL) { console.log(this.client.exportMetrics()); this.setData({ metricStatus: '기록을 콘솔에 출력했습니다' }); return; }
+    try {
+      const records = this.client.metrics.records().filter(r => r.status !== 'pending');
+      for (const record of records) await this.sendRecord(record);
+      this.setData({ metricStatus: records.length + '건 저장 · 이력 교체 ' + this.client.metrics.evictedCount() + '건' });
+    } catch { this.setData({ metricStatus: '저장 실패 · 수집기 연결을 확인해 주세요' }); }
   },
   onKeyDown(event) {
-    if (!event || event.code !== 'Enter') return;
-    event.preventDefault();
-    if (event.repeat) return;
-    this.onTap();
-  },
-  setup() {
-    if (session) return;
-    var self = this;
-    var gen = ++generation;
-    prepared = false;
-    busy = false;
-
-    var localSession = null;
-    var localOutput = createCoreAudioOutput({
-      sendEvent: function (event, ref) { return localSession.sendEvent(event, ref); },
-      onChange: function (s) {
-        if (gen !== generation) return;
-        self.setData({ outputState: stateName(s) });
-      }
-    });
-    localSession = createCoreSession({
-      url: CORE_URL,
-      output: localOutput,
-      onChange: function (s) {
-        if (gen !== generation) return;
-        self.setData({ sessionState: stateName(s) });
-      },
-      onTranscript: function (text) {
-        if (gen !== generation) return;
-        self.setData({ memo: shortText(text) });
-      },
-      onError: function (message) {
-        if (gen !== generation) return;
-        self.setData({ memo: shortText(message) });
-      }
-    });
-    var localInput = createButtonSpeechInput({
-      recorder: wx.media.getRecorderManager(),
-      getConnection: localSession.getConnection,
-      stopPlayback: localSession.beginUtterance,
-      createUtteranceId: createUuid,
-      onChange: function (s) {
-        if (gen !== generation) return;
-        localSession.observeInput(s);
-        var patch = { inputState: stateName(s) };
-        if (s && s.error) patch.memo = shortText(s.error);
-        self.setData(patch);
-      }
-    });
-    localSession.attachInput(localInput);
-
-    session = localSession;
-    output = localOutput;
-    input = localInput;
-    this.setData({ sessionState: 'idle', inputState: 'idle', outputState: 'idle', memo: '' });
-    session.connect();
-  },
-  teardown() {
-    generation++;
-    var oldInput = input;
-    var oldOutput = output;
-    var oldSession = session;
-    input = null;
-    output = null;
-    session = null;
-    prepared = false;
-    busy = false;
-    if (oldInput) { try { oldInput.dispose(); } catch (e) {} }
-    if (oldOutput) { try { oldOutput.dispose(); } catch (e) {} }
-    if (oldSession) { try { oldSession.dispose(); } catch (e) {} }
-  },
-  async onTap() {
-    if (!session || !input || !output || busy) return;
-    var sessionState = session.snapshot().state;
-    var inputState = input.snapshot().state;
-    if (sessionState === 'error' || sessionState === 'idle') {
-      session.connect();
-      return;
+    if (event && event.code === 'Enter') {
+      event.preventDefault(); if (!event.repeat) this.onQuestion();
     }
-    if (inputState === 'starting' || inputState === 'recording') {
-      input.submit();
-      return;
-    }
-    if (inputState === 'idle' && sessionState === 'ready') {
-      busy = true;
-      try {
-        if (!prepared) {
-          prepared = await output.prepare();
-          if (!prepared) {
-            this.setData({ memo: 'audio not ready' });
-            return;
-          }
-        }
-        if (!input || !session) return;
-        await input.start();
-      } finally {
-        busy = false;
-      }
-    }
-  }
-}
+  },
+  onKeyUp(event) { if (event && event.code === 'Enter') event.preventDefault(); },
+  onVoiceWakeup(event) { if (event && event.keyword === 'assistant') event.preventDefault(); },
+  onHide() { if (this.client) this.client.disconnect(); },
+  onUnload() { if (this.client) void this.client.dispose(); },
+};
 </script>
 
 <page>
-  <view class="container">
-    <text class="title">session: {{ sessionState }}</text>
-    <text class="sub">input: {{ inputState }}</text>
-    <text class="sub">output: {{ outputState }}</text>
-    <text class="sub">{{ memo }}</text>
+  <view class="screen">
+    <text class="title">음성 질문 · {{mode}}</text>
+    <text class="status">{{status}}</text>
+    <text class="info">입력: {{inputStatus}}</text>
+    <text class="info">출력: {{outputStatus}}</text>
+    <text class="question">{{transcript}}</text>
+    <button bindtap="onQuestion">질문 시작 / 제출 · 재연결</button>
+    <view class="actions">
+      <button bindtap="onCancel">입력 취소</button>
+      <button bindtap="onStop">재생 중단</button>
+      <button bindtap="onExport">기록 저장</button>
+    </view>
+    <text class="info">기록 {{records}}건 · {{metricStatus}}</text>
+    <text class="info">세션 {{sessionId}}</text>
   </view>
 </page>
 
 <style>
-.container {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 100vh;
-}
-.title {
-  color: #40FF5E;
-  width: 100%;
-  text-align: center;
-  font-size: 24px;
-  line-height: 28px;
-  margin-bottom: 12px;
-}
-.sub {
-  color: #40FF5E;
-  width: 100%;
-  text-align: center;
-  font-size: 15px;
-  line-height: 20px;
-}
+.screen { width: 480px; height: 352px; padding: 8px; background-color: #000000; color: #40ff5e; display: flex; flex-direction: column; }
+.title { font-size: 20px; line-height: 28px; font-weight: bold; }
+.status { font-size: 20px; line-height: 28px; margin-top: 8px; }
+.question { font-size: 18px; line-height: 24px; height: 48px; margin-top: 8px; }
+button { font-size: 16px; padding: 8px; margin-top: 8px; color: #40ff5e; background-color: #000000; border: 1px solid #40ff5e; }
+.actions { display: flex; flex-direction: row; }
+.actions button { margin-right: 8px; }
+.info { font-size: 14px; line-height: 20px; margin-top: 8px; }
 </style>

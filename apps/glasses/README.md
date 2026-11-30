@@ -1,0 +1,163 @@
+# AIUI 안경 앱 — 기본 STT → Core RAG·LLM → Core TTS
+
+탭으로 인식을 시작하고 다시 탭해 최종 질문 텍스트를 제출하는 오디오 실험용 에이전트다.
+Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력 모듈로 듣는다.
+`core_stt`로 패키징하면 기존 PCM 입력을 같은 출력·기록 코드와 비교할 수 있다. 추가 패키지 설치는 없다.
+
+## 화면과 앱의 구분
+
+- **안경 AIUI 앱 화면**: 안경 디스플레이에 이 프로젝트의 `pages/index/index.ink`를 표시한다.
+  연결·입력·출력 상태, 질문 전사, 세션 ID, 기록 수와 질문·입력 취소·재생 중단·기록 저장 버튼은 모두 이 화면에 속한다.
+- **Hi Rokid 앱 화면**: 휴대폰/태블릿에서 안경 연결과 개발자 리소스 업데이트에 사용한다.
+  이 프로젝트는 Hi Rokid 앱에 질문 화면이나 조작 버튼을 추가하지 않는다.
+- **Studio 화면**: PC 웹에서 코드 편집·Preview·패키징에 사용한다. Preview는 안경 AIUI 앱 화면을 시뮬레이션한다.
+
+현재 연결한 물리 조작은 안경테 탭/Enter의 질문 시작·제출이다. 안경 화면에 표시한 나머지 버튼의
+기기 내 포커스·선택 방법은 실기기 검증이 필요하며, 스와이프·길게 누르기에는 아직 배정하지 않았다.
+
+## 조작과 준비
+
+- 안경테 탭/Enter: 질문 시작, 다시 탭하면 인식을 종료하고 확정 전사를 한 번 제출한다.
+- 인식이 먼저 끝나면 ‘인식 완료 · 탭해 제출’에서 기다린다. 자동 제출하지 않는다.
+- 안경 AIUI 앱 화면에 입력 취소·재생 중단 버튼을 제공한다. 스와이프·길게 누르기 배정은 통합 앱에서 결정한다.
+- 첫 탭부터 15초가 지나면 미제출 질문을 버린다. 종료 확인은 최대 3초 기다리고, 확인할 수 없으면 재시작을 막는다.
+- Core 연결이 끊기면 입력·출력을 정리한다. 안경 AIUI 앱의 질문/재연결 버튼 또는 안경테 탭으로 새 세션을 만든다.
+- 안경 AIUI 페이지의 `onHide`에서 연결을 닫고 `onShow`에서 재연결한다. 새 세션에서는 기존 대화·자동 제공 기록이 복원되지 않는다.
+  Hi Rokid 앱을 여는 행위가 안경 AIUI 페이지의 `onHide`를 발생시킨다고 가정하지 않는다.
+
+**카메라·작품 인식 UI는 이 오디오 에이전트에 포함하지 않는다.** 통합 앱에서는 이 페이지의
+`this.client.session.snapshot().sessionId` 또는 동일한 공용 세션을 사용해
+`POST /api/sessions/{session_id}/frames?frame_seq=N`으로 Vision 프레임을 보내야 한다.
+다른 연결로 카메라를 보내면 현재 질문의 작품 문맥이 생기지 않는다. UNKNOWN 해설 생성 정책을 우회하지 않는다.
+자동 해설 WAV 수신·재생은 같은 출력 경로를 사용한다.
+
+Core에는 `question_text`를 처리하는 이 브랜치의 서버와 RAG·TTS 설정이 필요하다. `text_input: true`를
+알리지 않는 서버에는 텍스트 질문을 보내지 않는다. RAG/LLM 키를 안경 코드에 넣지 않는다.
+
+## 실제 답변을 만드는 서버 연결
+
+```text
+안경 SpeechRecognition → /ws/session의 question_text
+→ Core main.py → run_transcribed_turn → 기존 RAG·LLM → 기존 Voice TTS
+→ WAV 바이너리 → 안경 core-audio-output.js → 재생 완료 후 playback_end
+```
+
+안경 앱에서 Python 서버를 import하지 않는다. Core 진입점 `glance_core.main:app`은 이미 RAG를
+`open_rag`로 열고 Voice를 초기화한다. 이번 변경은 텍스트 이벤트를 기존 `run_transcribed_turn`에 연결한다.
+Core 담당자가 올린 RAG·TTS 코드를 별도 서버로 다시 띄우거나 안경에 복사할 필요가 없다.
+
+실제 연결에는 다음이 필요하다.
+
+1. `question_text`가 추가된 **이 worktree의 Core**를 실행한다. 기존 실행은 [infra 안내](../../infra/README.md)를 따른다.
+   호스트 직접 실행 시에는 환경변수를 주입한 뒤 `glance_core.main:app`을 uvicorn으로 실행하며, `.env`는 자동으로 읽지 않는다.
+2. 기존 Core 서버의 Voice·RAG 키와 Qdrant 설정을 그대로 사용한다. 이번 변경은 키·DB 설정 변경을 요구하지 않는다.
+   새 worktree에서 Core를 별도로 실행할 때만 [Core 환경 예시](../core/.env.example)를 참고해 해당 실행 환경에 설정을 주입한다.
+   키 없이 서버가 떠도 실제 답변이 준비됐다는 뜻은 아니다.
+3. 안경에서 접근 가능한 `/ws/session` 주소를 설정한다. Compose 프록시를 통하면 보통 8080,
+   Core를 직접 열면 기본 8000이다. Compose의 기본 localhost 바인딩은 안경에서 접근할 수 없으므로
+   기존 외부 WSS 접속 경로나 개발 PC의 명시적인 공개 바인딩을 사용한다.
+4. **같은 `session_id`로 작품 인식 프레임을 보낸다.** 이 안경 AIUI 앱 화면에는 카메라 업로드가 없으므로,
+   새 세션에서 질문만 하면 `식별할 수 없습니다.` 안내가 나온다. 작품 확정 전 RAG 해설을 만들지 않는 기존 정책이다.
+
+`GET /api/health`의 `features.rag`·`features.voice`로 초기화 상태를 볼 수 있고, 실제 외부 호출 성공은
+턴 결과로 확인한다. `transcript` 이벤트는 질문 전사이며 답변 본문이 아니다. 답변은 현재 WAV로 전달된다.
+작품 확정 시 자동 해설을 시작하는 서버 정책은 유지하며, 안경은 발화 ID 없는 턴도 같은 출력·측정 경로로 처리한다.
+
+## 패키징과 수집
+
+저장소 루트에서 Node 버전은 `.node-version`을 따른다. `CORE_HOST`와 `PC_IP`를 실제 접근 가능한 주소로 바꾼다.
+안경의 localhost는 안경 자신이다. 아래 출력 경로는 새 폴더여야 하며 기존 폴더는 덮어쓰지 않는다.
+
+```sh
+node tools/aiui-probe/build-stt-agent.mjs ws://CORE_HOST:8080/ws/session http://PC_IP:8788/metrics .runtime/aiui-stt-agent aiui_stt
+node tools/aiui-probe/collect-turn-metrics.mjs .runtime/aiui-turns.jsonl 0.0.0.0 8788
+```
+
+생성된 `.runtime/aiui-stt-agent` 폴더를 AIUI Studio에서 가져와 기존 기기 프로젝트에 패키징한다.
+`apps/glasses`의 화면·앱 설정과 공용 `modules/*`를 `lib/`에 함께 묶고 `config.js`에 주소를 넣는다.
+소스를 직접 열 때는 `config.js`의 주소를 먼저 설정한다. 새 프로젝트 ID 생성이나 업로드는 자동 수행하지 않는다.
+`lib/`는 공용 모듈의 패키징 사본이다. 공용 모듈을 고쳤으면 `node tools/aiui-probe/build-stt-agent.mjs --sync-lib`로 갱신한다.
+공개/외부 서버는 기존 배포의 WSS/HTTPS 주소를 사용한다. 수집기는 신뢰하는 실험망에서만 열고 끝나면 종료한다.
+기본 호스트는 127.0.0.1이며 예시의 0.0.0.0은 안경에서 접속하기 위한 명시적 선택이다.
+
+수집기는 실제 Core 대신 답하지 않는다. `/metrics`에 **종료된 측정 레코드만** 추가 저장한다.
+클라이언트는 종료 때 전송하고, 실패 시 메모리 기록을 유지한다. ‘기록 저장’은 보관된 레코드를 재전송한다.
+중복 전송은 요약에서 세션·턴/발화 ID로 제거한다. CSV는 원본 행을 그대로 내보내므로 중복 가능성을 확인한다.
+메모리는 최대 200건이며 이력 교체 수를 표시한다. 자동 전송 실패가 계속되면 오래된 기록이 교체될 수 있다.
+원본 기록은 `.runtime`에 두며 Git에 추가하지 않는다.
+
+같은 조건의 기존 Core STT 기준선은 마지막 인수를 `core_stt`로 바꾸고 별도의 새 폴더로 만든다.
+두 경로 모두 Core TTS·출력·측정 코드를 공유한다. 기본 TTS로 전환하는 코드는 이번 범위에 포함하지 않는다.
+
+## 성능 지표
+
+모든 시간 단위는 ms다. 클라이언트는 `performance.now`를 우선 사용하고, 없으면 `Date.now`로 기록하며
+`client_clock`에 출처를 남긴다. 시스템 시계가 움직여 음수가 된 구간은 집계하지 않는다.
+서버의 monotonic 소요 시간은 별도 `server` 필드에 그대로 보관한다. 서로 다른 기기의 절대 시각을 빼지 않는다.
+
+| 지표 | 정의와 한계 |
+| --- | --- |
+| `input_ready_ms` | 첫 탭 → 입력 준비 이벤트. AIUI 인식 준비와 PCM 캡처 준비의 의미는 다름 |
+| `input_to_submit_ms` | 첫 탭 → 최종 질문 송신. 사용자가 말한 시간과 두 번째 탭 대기도 포함 |
+| `stop_to_submit_ms` | 두 번째 탭 → 최종 질문 송신. 인식 종료/PCM 정리 대기이며 순수 STT 추론 시간은 아님 |
+| `submit_to_first_audio_ms` | 질문 송신 → 첫 유효 WAV 수신 |
+| `submit_to_first_schedule_ms` | 질문 송신 → AudioContext에 계산한 최초 재생 예약 시각 |
+| `receive_to_first_schedule_ms` | 첫 WAV 수신 → 최초 재생 예약. 변환·준비·예약 여유 포함 |
+| `max_audio_gap_ms` | 연속 WAV 수신 사이 최대 간격. 실제 출력 무음 길이와 다름 |
+| `underrun_count` | 다음 청크 예약이 이미 늦어 여유 시간을 다시 둔 횟수 |
+| `server.rag_first_text_ms` | Core 검색·답변 경로 시작 → 첫 비어 있지 않은 텍스트 |
+| `server.tts_first_chunk_ms` | Core 첫 구절 합성 시작 → 첫 WAV 청크 준비 |
+| `server.server_first_audio_ms` | Core 턴 처리 시작 → 첫 WAV 송신 준비. 첫 탭 시각과 다름 |
+| `server.stt_ms` | 기존 Core STT 경로에서만 측정. AIUI STT 경로에서는 빈 값이며 0으로 간주하지 않음 |
+
+**최초 예약 시각은 실제 스피커 첫 소리가 아니다.** 예약 뒤 보류·장치 지연도 있을 수 있다.
+말끝→실제 첫 소리, 말 시작→실제 중단 지연은 같은 외부 녹음/영상의 파형으로 별도 측정한다.
+현재 자동 발화 경계 감지·상시 듣기·말로 끼어들기는 구현하지 않았다. 탭 기반 취소만 연결한다.
+
+```sh
+node tools/aiui-probe/turn-metrics.mjs .runtime/aiui-turns.jsonl
+node tools/aiui-probe/turn-metrics.mjs .runtime/aiui-turns.jsonl --csv
+```
+
+첫 명령은 입력 방식·질문/자동 해설별 JSON 요약을 출력한다. 두 번째는 stdout으로 CSV를 출력한다.
+파일로 저장하려면 셸의 UTF-8 출력 기능을 사용한다. p50/p95는 nearest-rank 방식이며 지표별 유효 표본 수 `n`을 함께 표시한다.
+지연 백분위수에는 정상 재생 완료·WAV 1개 이상인 턴만 넣고, 전체 시도 수와 취소·폐기·오류·시간 초과·연결 끊김은
+`outcomes`에 남긴다. `audio_success_rate`의 분모는 실패를 포함한 전체 시도다. 0청크 정상 종료는 음성 성공으로 세지 않는다.
+재생을 마쳐도 Core에 `playback_end`를 보내지 못하면 오류로 센다. 서버 수신 확인 응답까지 측정하는 것은 아니다.
+첫 WAV를 못 받은 시도는 정상 속도 표본으로 대체하지 않는다. 표본 20건 미만의 p95는 특히 제한적으로 해석한다.
+
+## STT 정확도도 비교할 때
+
+기본 성능 기록에는 질문 텍스트·오디오가 없다. Core의 `TURN_RECORD_DB`를 켰다면 기존 서버 기록에는 질문·답변이 저장된다.
+정확도 실험에서만 패키징 인수에 `--include-transcript`를 추가한다.
+이때 전사가 콘솔·JSONL에 남으므로 개인 발화를 섞지 않는다. CER/WER는 정답 문장이 있어야 계산한다.
+
+`references.json` 형식은 아래와 같으며 실제 기록의 세션·발화 ID와 맞춘다.
+
+```json
+[{"session_id":"실제 세션 ID","client_utterance_id":"실제 발화 ID","text":"이 작품은 누가 만들었나요?"}]
+```
+
+```sh
+node tools/aiui-probe/turn-metrics.mjs .runtime/aiui-turns.jsonl --references references.json
+```
+
+정답이 있고 전사 수집에 동의한 레코드만 정확도 표본에 포함한다. 동의한 빈 전사도 빈 문자열로 저장해 삭제 오류로 센다.
+미수집 전사를 정답으로 보거나 오류율 0으로 만들지 않는다. NFC·공백 정규화 후 CER는 공백을 제외한 문자,
+WER는 공백 단위 어절로 계산하며 문장부호는 유지한다. 한국어 형태소 단위 WER는 아니다.
+같은 기기·망·작품·질문 세트에서 두 입력 방식을 번갈아 반복하고, 성공률·정확도·지연 표본 수를 함께 비교한다.
+
+## 확인
+
+```sh
+node --test modules/audio-input-js/tests/*.test.js modules/audio-output-js/tests/*.test.js modules/core-session-js/tests/*.test.js tools/aiui-probe/tests/*.test.js
+uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -v
+```
+
+PC에서는 Core WebSocket 테스트, 가짜 SpeechRecognition·AudioContext를 사용한 실제 JS 모듈 결합,
+패키징·페이지 이벤트, HTTP 측정 수집과 집계 로직을 검증한다. 실제 안경 인식·한국어 품질·AIUI Studio 빌드·실제 스피커 출력은 별도 검증이 필요하다.
+
+근거: [AIUI SpeechRecognition](https://open.rokid.com/aiui/api/ai/speech-recognition?lang=en-US&version=0.20.0),
+[app.json 권한](https://open.rokid.com/aiui/framework/open-agent-format/app-json?lang=en-US&version=0.20.0),
+[Button](https://open.rokid.com/aiui/components/form-components/button?lang=en-US&version=0.20.0),
+[입력 계약](../../contracts/client-events/README.md), [Core 연동](../../docs/audio-core-handoff.md).

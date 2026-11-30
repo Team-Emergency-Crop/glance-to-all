@@ -1,5 +1,8 @@
 # AIUI Audio 시작: Studio·안경테 탭·Core 연결
 
+현재 `apps/glasses`의 **AIUI 기본 STT → Core RAG·LLM → Core TTS** 실행과 성능 수집은
+[안경 앱 README](../apps/glasses/README.md)를 따른다. 아래 PCM 입력 예시는 기존 Core STT 경로다.
+
 2026-11-28 기준. [팀원 노션](https://app.notion.com/p/4269bf34cd29806fa668c5738a41f183)의 `glasses-kit.zip`(Probe 4.1) 소스와 측정 기록을 읽어 정리했다. 아래 실기기 결과는 팀원 보고이며, 이 작업에서 안경을 재측정하지 않았다.
 
 ## 지금 받은 것
