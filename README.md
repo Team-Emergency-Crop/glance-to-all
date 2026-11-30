@@ -1,19 +1,14 @@
 # Glance-To-All
 
-Web 클라이언트 + Core + Vision 모노레포의 최소 실행 뼈대입니다.
+Glance-To-All(GTA)은 **Rokid 스마트 글라스용 AI 도슨트**입니다. 최종 설계에서 글라스의
+AIUI Agent는 카메라·안경테 탭과 STT/TTS를 맡고, 서버는 작품 인식과 세션 문맥,
+작품별 사전 해설과 근거 기반 답변을 제공합니다.
 
-GitHub: [Team-Emergency-Crop/glance-to-all](https://github.com/Team-Emergency-Crop/glance-to-all)
-
-- Web: TypeScript + Vite. 연결 확인 화면만 구현.
-- Core: Python 3.11 / FastAPI. HTTP, WebSocket 세션, Vision gRPC 클라이언트.
-- Vision: Python 3.11 / gRPC. 전송 health 확인과 인식 인터페이스.
-- Core의 Voice·RAG, Web VAD, 검출·작품 판별·Qdrant·상용 API는 담당자가 추가합니다.
-
-## 아키텍처 참고
-
-[전체 아키텍처와 개발 경계](docs/architecture.md)에서 전체 목표 구조, 현재 실행 구조,
-작품 인식·음성 끼어들기 흐름, 데이터 준비, 파트별 책임과 공통 계약을 확인할 수 있습니다.
-현재 구현과 향후 개발 부분을 구분해 표시했습니다.
+- [최종 아키텍처와 구현 상태](docs/architecture.md)
+- [Glasses](apps/glasses/) · Rokid AIUI Agent와 Core 연결
+- [Core](apps/core/) · 세션과 턴, Vision 호출, 해설·질문 처리
+- [Vision](apps/vision/) · YOLO 작품 영역 검출과 DINOv2 유사도 비교
+- [Web](apps/web/) · 브라우저 관람 및 개발 실험실
 
 ## 팀 협업 / AI agent 시작점
 
@@ -23,20 +18,21 @@ GitHub Free에서 작업 브랜치 → PR → Squash merge로 운영합니다.
 리뷰는 공통 영역·계약 변경 시 권장하며 필수 병합 조건은 아닙니다.
 자동으로 AGENTS.md를 읽지 않는 도구에는 workflow 문서의 시작 지시문을 전달하세요.
 
-## 실행
+## 서버·Web 개발 환경 실행
 
 필요 도구: Docker와 Docker Compose 2.39 이상. macOS/Windows는 Docker Desktop을 실행합니다.
-호스트에 Python·uv·Node를 설치하지 않아도 세 서비스를 실행할 수 있습니다.
+호스트에 Python·uv·Node를 설치하지 않아도 Compose 서비스를 실행할 수 있습니다.
 
 ```bash
 docker compose build --provenance=false
 docker compose up -d --wait
 ```
 
-Web 정적 빌드+Caddy, Core, Vision을 실행합니다. 최초 빌드는 이미지·의존성을 내려받습니다.
+Web 정적 빌드+Caddy, Core, Vision, Qdrant를 실행합니다. 최초 빌드는 이미지·의존성을 내려받습니다.
 기본 실행에는 `.env`·API 키·GPU가 필요하지 않습니다.
 
 - Web: http://localhost:8080
+- 관람 실험실: http://localhost:8080/visit_lab
 - 음성 실험실: http://localhost:8080/audio_lab
 - Vision·카메라 실험실: http://localhost:8080/vision_lab
 <!-- RAG 실험실 안내 시작 -->
@@ -75,7 +71,7 @@ docker compose exec -T -e SMOKE_BASE_URL=http://web -e SMOKE_CHECK_WEB=1 core py
 Web HTML·VAD 자산과 실제 HTTP/WebSocket/gRPC 연결을 확인합니다.
 Vision 모델 파일(`data/artifacts/vision`, Git 제외)이 없는 환경에서는 인식 요청이 HTTP 501 / gRPC UNIMPLEMENTED로 응답하는 것이 정상입니다.
 `/api/health`는 Core 생존 확인, `/api/vision/status`는 gRPC 전송 확인입니다.
-`/api/ready`는 AI 기능 미연결로 503을 반환합니다. Compose는 생존/전송 health만 검사합니다.
+`/api/ready`는 아직 준비 상태를 통합하지 않아 503을 반환합니다. Compose는 생존/전송 health만 검사합니다.
 
 CI는 PR/main 변경 시 기존 Web·Core 테스트, Web 빌드, Vision import, 연결 검사, 계약 재생성 차이와
 Compose 설정을 확인합니다. 문서만 바뀌면 생략하고, GPU·실제 외부 API·컨테이너 빌드는 실행하지 않습니다.
@@ -86,12 +82,13 @@ CD workflow는 CI에 성공한 main 소스를 서버의 `infra/receive-deploy.sh
 ## 구조와 파트별 작업 위치
 
 ```text
+apps/glasses/             Rokid AIUI Agent
 apps/web/                 Web UI, capture, vad, playback
 apps/core/                api, orchestration, voice, rag, clients
 apps/vision/              gRPC, pipeline, detection, identification
 contracts/proto/          공통 wire 계약 정본
 contracts/python/         생성된 메시지·gRPC 패키지
-contracts/client-events/  최소 WebSocket 계약과 확장 메모
+contracts/client-events/  Core WebSocket 계약 요약
 tools/contracts/          코드 생성 도구의 독립 환경
 pipelines/                색인 구축·검출 모델 학습
 experiments/              모델·RAG 비교 실험
@@ -114,7 +111,6 @@ npm --prefix apps/web install <package>
 ```
 
 상태·턴·취소는 Core가 소유하고, Vision 판별 구현은 `identification/interface.py` 뒤에서 교체합니다.
-현재 identity/사용자 인증·재연결 복원·입력 미디어·모델·음성·RAG는 미구현입니다.
 의존성·계약 변경은 영향받는 부분을 확인하고, 필요한 영향·검증 결과만 PR에 짧게 남깁니다.
 
 ## 계약 재생성
