@@ -2,8 +2,10 @@
 export function createRecognitionInput({
   getConnection, isSupported, stopPlayback, createUtteranceId,
   createRecognition = () => new SpeechRecognition(), onChange = () => {}, onMetric = () => {},
-  setTimer = setTimeout, clearTimer = clearTimeout,
+  setTimer = setTimeout, clearTimer: clearHostTimer = clearTimeout,
 }) {
+  // The AIUI host throws on clearTimeout(null); unset timers are normal here.
+  const clearTimer = id => { if (id != null) clearHostTimer(id); };
   let active = null, disposed = false, failedSocket = null;
   let last = { state: "idle", utteranceId: null, outcome: null, error: null, text: "" };
   function snapshot() {
@@ -46,7 +48,7 @@ export function createRecognitionInput({
       } catch (error) { a.error = error.message; }
     }
     if (outcome === "discarded") misfire(a);
-    clearTimer(a.deadline); clearTimer(a.cleanup);
+    clearTimer(a.deadline); clearTimer(a.finalization); clearTimer(a.cleanup);
     last = { state: "idle", utteranceId: a.id, outcome, error: a.error, text: a.text };
     active = null;
     metric(a, outcome === "submitted" ? "input_submitted" : "input_discarded",
@@ -58,7 +60,7 @@ export function createRecognitionInput({
     a.cleanup = setTimer(() => {
       if (active !== a || a.ended) return;
       a.intent = "discard"; a.reason = "cleanup_timeout";
-      a.error = "Recognition cleanup not confirmed";
+      a.error ||= "Recognition cleanup not confirmed";
       a.state = "blocked";
       misfire(a);
       metric(a, "input_discarded", { reason: a.reason });
@@ -67,17 +69,27 @@ export function createRecognitionInput({
   }
   function stop(a) {
     if (!a.started || a.ended) { finish(a); return; }
-    waitForEnd(a);
     try {
-      if (a.intent === "discard") a.engine.abort();
-      else if (!a.stopCalled) { a.stopCalled = true; a.engine.stop(); }
+      if (a.intent === "discard") { waitForEnd(a); a.engine.abort(); }
+      else if (!a.stopCalled) {
+        a.stopCalled = true;
+        // stop() ends capture; remote finalization can outlast microphone cleanup.
+        a.finalization = setTimer(() => {
+          if (active !== a || a.ended || a.intent !== "submit") return;
+          a.error = "Recognition result timed out";
+          discard(a, "recognition_timeout");
+        }, 15000);
+        a.engine.stop();
+      }
     } catch (error) {
       a.error = error.message; a.intent = "discard";
+      clearTimer(a.finalization); waitForEnd(a);
       a.state = "blocked"; misfire(a); notify();
     }
   }
   function discard(a, reason) {
     if (active !== a) return false;
+    clearTimer(a.deadline); clearTimer(a.finalization);
     a.intent = "discard"; a.reason = reason; a.state = "stopping";
     misfire(a); stop(a); notify();
     return true;
@@ -92,7 +104,7 @@ export function createRecognitionInput({
       }
       const a = { id: createUtteranceId(), socket: c.socket, sessionId: c.sessionId,
         state: "starting", text: "", intent: "collect", error: null, open: false,
-        started: false, ended: false, cleanup: null, deadline: null };
+        started: false, ended: false, cleanup: null, deadline: null, finalization: null };
       if (typeof a.id !== "string" || !a.id || a.id.length > 128) throw new TypeError("Valid utterance ID required");
       active = a;
       metric(a, "input_start");
@@ -100,13 +112,14 @@ export function createRecognitionInput({
         stopPlayback(a.id);
         send(a, { type: "speech_start", client_utterance_id: a.id }); a.open = true;
         const engine = a.engine = createRecognition();
-        engine.lang = "ko-KR"; engine.continuous = true; engine.interimResults = true;
-        engine.onstart = () => {
+        // Only final segments are used; Studio may reject interim results.
+        engine.lang = "ko-KR"; engine.continuous = true; engine.interimResults = false;
+        engine.addEventListener("start", () => {
           if (active !== a || a.intent === "discard") return;
           a.state = a.intent === "submit" ? "stopping" : "recording";
           metric(a, "recognition_ready"); notify();
-        };
-        engine.onresult = event => {
+        });
+        engine.addEventListener("result", event => {
           if (active !== a || a.intent === "discard" || a.ended) return;
           if (!event?.results || !Number.isInteger(event.results.length) || event.results.length > 1000) {
             discard(a, "recognition_error"); return;
@@ -119,11 +132,15 @@ export function createRecognitionInput({
           a.text = finals.join(" ").trim();
           if (a.text.length > 1000) discard(a, "text_too_long");
           notify();
-        };
-        engine.onerror = () => {
-          if (active === a && !a.ended) { a.error = "Speech recognition failed"; discard(a, "recognition_error"); }
-        };
-        engine.onend = () => {
+        });
+        engine.addEventListener("error", event => {
+          if (active !== a || a.ended || a.intent === "discard") return;
+          const details = [event?.error, event?.message].filter(value => typeof value === "string" && value);
+          a.error = ["Speech recognition failed", ...details].join(": ");
+          console.error("[speech-recognition-error]", a.error);
+          discard(a, "recognition_error");
+        });
+        engine.addEventListener("end", () => {
           if (active !== a) return;
           a.ended = true;
           clearTimer(a.cleanup); a.cleanup = null;
@@ -132,7 +149,7 @@ export function createRecognitionInput({
             if (!a.text) { discard(a, "empty_result"); return; }
             a.state = "recognized"; notify();
           } else finish(a);
-        };
+        });
         a.deadline = setTimer(() => discard(a, "input_timeout"), 15000);
         notify();
         a.started = true;
@@ -153,6 +170,7 @@ export function createRecognitionInput({
       const a = active;
       if (!a || a.intent !== "collect" || disposed) return false;
       a.intent = "submit"; a.state = "stopping";
+      clearTimer(a.deadline); a.deadline = null;
       metric(a, "input_stop"); stop(a); notify(); return true;
     },
     cancel() { return active ? discard(active, "cancelled") : false; },
