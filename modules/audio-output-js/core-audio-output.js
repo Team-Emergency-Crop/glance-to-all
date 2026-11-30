@@ -246,6 +246,7 @@ export function createCoreAudioOutput({
       t.state = "cancelled";
       clear(t);
       report(t, { type: "playback_abort", turn_id: t.ref.turnId, outcome: "stopped", reason: "user_stop" });
+      metric(t, "output_cancelled", { reason: "user_stop", underrunCount: t.underruns });
       notify();
       return true;
     },
