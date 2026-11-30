@@ -1,5 +1,9 @@
 # AIUI 버튼 질문 입력
 
+AIUI 기본 STT 입력은 `recognition-input.js`로 제공한다. `speech_start → question_text` 계약과
+기존 PCM 입력의 비교 실행·성능 수집은 [안경 앱 안내](../../apps/glasses/README.md)를 따른다.
+아래는 기존 PCM 버튼 입력의 사용법이다.
+
 첫 탭으로 녹음을 시작하고 두 번째 탭으로 제출하는 **순수 JS 입력 모듈**이다. VAD·DOM·Android·ONNX·추가 패키지 없이 동작하며, AIUI `RecorderManager`와 앱의 공용 Core 연결을 주입한다. 기존 Web·Kotlin 모듈을 대체하거나 수정하지 않는다.
 
 현재 구현은 입력 수명·PCM 버퍼·기존 Core 입력 송신까지다. 답변용 [JS 출력 모듈](../audio-output-js/README.md)도 준비되어 있다. AIUI 앱/화면과 공용 연결에 두 모듈을 연결하는 작업은 남아 있다. PC 테스트 통과가 안경 실행 완료를 뜻하지 않는다.

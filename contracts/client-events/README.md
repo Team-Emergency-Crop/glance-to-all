@@ -11,26 +11,35 @@
 | `speech_start` | `client_utterance_id?` | 구현. 진행 중인 턴을 취소(`barge_in`)하고 사용자 턴을 시작 |
 | (binary) | 16kHz mono PCM16LE, 최대 15초 | 구현. `speech_start` 뒤 발화당 한 번 |
 | `speech_end` | `byte_length`, `client_utterance_id?` | 구현. 받은 PCM과 길이를 대조 후 STT·RAG·TTS |
+| `question_text` | `client_utterance_id`, `text` | 구현. 같은 ID의 열린 `speech_start`에 최종 전사를 한 번 제출. Core STT 없이 RAG·기존 TTS |
 | `speech_misfire` | `client_utterance_id` | 구현. 같은 발화의 턴을 `misfire`로 취소 |
 | `playback_end` | `turn_id` | 구현. 현재 자동 해설 턴이 끝까지 재생됐을 때만 `auto_done`에 반영 |
-| `candidate_start` | `client_utterance_id`, `held_turn_id?` | **정의만, 미처리** |
-| `candidate_end` | `client_utterance_id`, `byte_length` | **정의만, 미처리** |
-| `candidate_cancel` | `client_utterance_id` | **정의만, 미처리** |
+| `playback_abort` | `turn_id`, `outcome`(`stopped`\|`error`), `reason?` | 구현. 사용자가 중단하거나 재생이 실패한 턴 정리 |
+| `candidate_start` | `client_utterance_id`, `held_turn_id?` | `capabilities.candidate_input === true`일 때 구현 |
+| `candidate_end` | `client_utterance_id`, `byte_length` | 후보 PCM 길이 대조 후 의도 판정 |
+| `candidate_cancel` | `client_utterance_id` | 해당 후보를 폐기 |
+| `candidate_draft` | `client_utterance_id`, `byte_length` | `capabilities.early_stt === true`일 때 후보 STT 미리 시작 |
 
 `candidate_*`는 해설 턴을 유지한 채 후보 발화를 판별하기 위한 입력이다(설계: `docs/audio-intent-handoff.md`).
-형식은 검증되지만 Core는 아직 처리하지 않고 `error`(`UNSUPPORTED_EVENT`)로 거절하며 상태를 바꾸지 않는다.
-후보 PCM은 `candidate_start` 뒤 기존과 같은 binary 프레임으로 보낼 예정이며, 처리 시점에 확정한다.
+후보 PCM은 `candidate_start` 뒤 binary 프레임으로 보내며, `candidate_end`로 전체 길이를 알린다.
+자세한 동작과 설정은 [오디오–Core 연동](../../docs/audio-core-handoff.md)의 후보 발화 계약을 따른다.
 
 ## Core → Web
 
 연결 시 평문 이벤트(봉투 없음):
 
 ```json
-{"type":"session.created","session_id":"...","mode":"scaffold"}
+{"type":"session.created","session_id":"...","mode":"scaffold","capabilities":{"text_input":true,"candidate_input":true}}
 ```
 
-선택 필드 `capabilities`(예: `{"candidate_input": true}`)는 모델만 정의돼 있고 Core는 아직 보내지 않는다.
-없으면 모든 선택 기능을 미지원으로 본다.
+`session.created.capabilities.text_input === true`일 때 `question_text`를 사용한다. 없으면 미지원이다.
+현재 서버는 `text_input: true`와 후보 입력 지원 여부를 알린다. 기존 PCM/WAV 계약은 유지한다.
+
+`question_text.text`는 앞뒤 공백 제거 후 1~1,000자이고, 전체 이벤트는 UTF-8 4KiB 이하다.
+한 발화에 PCM과 텍스트를 섞으면 `INPUT_MODE_MISMATCH`로 해당 입력을 정리한다.
+현재 발화와 다른 ID의 늦은 텍스트와 이미 제출한 동일 발화의 재전송은 재실행하지 않는다.
+빈 인식 결과·취소는 텍스트를 보내지 않고 `speech_misfire`로 닫는다.
+텍스트 입력도 TTS를 위해 Core Voice 설정이 필요하며, `stt_ms`를 0으로 만들지 않고 생략한다.
 
 `ping` 응답 `pong`(평문): `session_id`, `request_id`.
 
@@ -43,7 +52,7 @@
 | `turn_end` | `turn_id`, `total_chunks`, `timings?` | 구현. 서버 전송 완료이며 재생 완료가 아님 |
 | `turn_cancel` | `turn_id`, `reason`(`barge_in`\|`misfire`\|`input_error`\|`artwork_changed`) | 구현 |
 | `error` | `code`, `message`, `turn_id?`, `client_utterance_id?`, `retryable`, `stage?`, `artwork_id?`, `timings?` | 구현. 지원하지 않는 이벤트는 `UNSUPPORTED_EVENT` |
-| `candidate_result` | `client_utterance_id`, `held_turn_id?`, `result`(`request`\|`ignore`\|`uncertain`\|`error`), `reason?`, `timings?` | **정의만, 미전송** |
+| `candidate_result` | `client_utterance_id`, `held_turn_id?`, `result`(`request`\|`ignore`\|`uncertain`\|`error`), `reason?`, `timings?` | 후보 판정 완료 시 전송 |
 
 음성은 별도 binary 프레임이다: `[4바이트 헤더 길이(빅엔디안)][UTF-8 JSON 헤더][WAV]`. 헤더에는 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_hz`, `sample_count`, `duration_ms`, `timings?`가 있다.
 

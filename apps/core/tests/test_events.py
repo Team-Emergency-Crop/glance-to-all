@@ -62,6 +62,14 @@ class ServerCandidateEventTest(unittest.TestCase):
 
 
 class SessionCreatedTest(unittest.TestCase):
+    def test_question_text_requires_nonblank_bounded_text_and_utterance(self):
+        import json
+        event = {"type": "question_text", "client_utterance_id": "u1", "text": "  질문  "}
+        self.assertEqual(client_event_adapter.validate_json(json.dumps(event)).text, "질문")
+        for changes in ({"text": " "}, {"text": "x" * 1001}, {"client_utterance_id": ""}, {"text": 1}):
+            with self.subTest(changes=changes), self.assertRaises(ValidationError):
+                client_event_adapter.validate_json(json.dumps({**event, **changes}))
+
     def test_default_wire_form_is_unchanged(self):
         self.assertEqual(
             SessionCreatedEvent(session_id="s1").to_wire(),

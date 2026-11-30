@@ -24,7 +24,7 @@ export function toArrayBuffer(data) {
  */
 export function createCoreSession({
   url, output, createSocket = address => new WebSocket(address),
-  onChange = () => {}, onTranscript = () => {}, onError = () => {}, onLog = () => {},
+  onChange = () => {}, onTranscript = () => {}, onError = () => {}, onLog = () => {}, onMetric = () => {},
   setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   if (typeof url !== "string" || !url) throw new TypeError("Core WebSocket URL is required");
@@ -52,8 +52,13 @@ export function createCoreSession({
   function log(message) {
     try { onLog(message); } catch { /* Logging must not break the receive branch. */ }
   }
+  function metric(type, extra = {}) {
+    try { onMetric({ type, sessionId, turnId: ref?.turnId, ...extra }); }
+    catch { console.error("Core metric listener failed"); }
+  }
 
   function close(nextState, message) {
+    metric("session_disconnected");
     const closing = socket;
     if (timer !== null) clearTimer(timer);
     timer = null;
@@ -123,16 +128,19 @@ export function createCoreSession({
       const next = { sessionId, turnId: payload.turn_id, artworkContextVersion: 0 };
       if (!output.activate(next)) return;
       ref = next;
+      metric("turn_start", { utteranceId, trigger: payload.trigger ?? (utteranceId == null ? "auto_commentary" : "user_speech"), artworkId: payload.artwork_id });
       if (utteranceId == null) utterance = null;
       log(`turn_start ${utteranceId == null ? "auto_commentary" : "user_speech"} ${ref.turnId}`);
       notify();
     } else if (event.type === "transcript") {
       if (!current(payload.turn_id)) return;
       if (typeof payload.text !== "string") throw new Error("Invalid Core transcript");
+      metric("transcript", { server: payload.timings, text: payload.text });
       try { onTranscript(payload.text, payload.turn_id); } catch { console.error("Transcript listener failed"); }
     } else if (event.type === "turn_end") {
       if (!current(payload.turn_id)) return;
       if (!integer(payload.total_chunks)) throw new Error("Invalid Core chunk count");
+      metric("turn_end", { server: payload.timings });
       log(`turn_end ${payload.turn_id} chunks=${payload.total_chunks}`);
       // The question is answered; the next Core turn may start. Playback completion is the output's decision.
       utterance = null;
@@ -147,6 +155,7 @@ export function createCoreSession({
       notify();
     } else if (event.type === "turn_cancel") {
       if (!current(payload.turn_id)) return;
+      metric("turn_cancel", { reason: payload.reason });
       log(`turn_cancel ${payload.turn_id} ${typeof payload.reason === "string" ? payload.reason : "unknown"}`);
       output.cancel(ref);
       ref = null;
@@ -159,6 +168,7 @@ export function createCoreSession({
       if (payload.client_utterance_id
         && (!utterance || payload.client_utterance_id !== utterance.id || utterance.state === "discarded")) return;
       if (typeof payload.code !== "string" || typeof payload.message !== "string") throw new Error("Invalid Core error");
+      metric("turn_error", { reason: payload.code, server: payload.timings, utteranceId: payload.client_utterance_id });
       if (payload.turn_id || payload.client_utterance_id) {
         ref = null;
         output.stop();

@@ -1,5 +1,9 @@
 # AIUI 오디오 Probe 도구
 
+실제 Core와 연결하는 안경 앱의 패키징·성능 수집은 [apps/glasses 안내](../../apps/glasses/README.md)를 따른다.
+`build-stt-agent.mjs`로 앱을 묶고, `collect-turn-metrics.mjs`로 종료 기록을 저장하며,
+`turn-metrics.mjs`로 p50/p95·성공률·선택적 CER/WER를 계산한다. 아래는 기존 audio probe 로그 분석 절차다.
+
 안경 실기기 실험(GTA Audio Probe 1)의 결과를 읽는 도구다. Probe 페이지와 흉내 서버는 아직 저장소에 없고 노션 "AIUI 오디오 Probe 실기기 확인 요청" 페이지의 키트로 전달한다.
 
 ## 결과 분석

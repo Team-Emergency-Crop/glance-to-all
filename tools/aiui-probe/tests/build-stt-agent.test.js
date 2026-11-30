@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtemp, readFile, rm, access } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildAgent } from "../build-stt-agent.mjs";
+
+test("packages a complete agent, keeps local imports inside it, and refuses overwrite", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "glance-agent-")), target = join(dir, "agent");
+  try {
+    await buildAgent(target, "ws://localhost/ws/session", "http://localhost:8788/metrics");
+    const page = await readFile(join(target, "pages/index/index.ink"), "utf8");
+    const config = await readFile(join(target, "config.js"), "utf8");
+    assert.match(config, /INCLUDE_TRANSCRIPT = false/);
+    await access(join(target, "lib/recognition-input.js"));
+    await access(join(target, "lib/audio-frame.js"));
+    await access(join(target, "lib/turn-metrics.js"));
+    const lib = await import(pathToFileURL(join(target, "lib/aiui-voice-client.js")));
+    assert.equal(typeof lib.createAiuiVoiceClient, "function");
+    const appDir = fileURLToPath(new URL("../../../apps/glasses/", import.meta.url));
+    for (const name of ["audio-frame.js", "button-speech-input.js", "core-audio-output.js", "core-session.js",
+      "recognition-input.js", "aiui-voice-client.js", "turn-metrics.js"]) {
+      assert.equal(await readFile(join(target, "lib", name), "utf8"), await readFile(join(appDir, "lib", name), "utf8"),
+        `${name}: run build-stt-agent.mjs --sync-lib after editing modules`);
+    }
+    assert.match(page, /from '..\/..\/lib\/aiui-voice-client.js'/);
+    assert.deepEqual(JSON.parse(await readFile(join(target, "app.json"), "utf8")).permissions, ["RECORD_AUDIO", "INTERNET"]);
+    await assert.rejects(buildAgent(target, "ws://localhost/ws/session"), /EEXIST/);
+    await assert.rejects(buildAgent(join(dir, "bad"), "https://localhost"));
+    const script = page.match(/<script setup>([\s\S]*?)<\/script>/)[1]
+      .replace(/^import .*;$/gm, "").replace("export default", "return");
+    let taps = 0, disconnected = 0, connects = 0, callbacks;
+    const factory = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", script);
+    const screen = factory({}, options => {
+      callbacks = options;
+      return { connect() { connects++; }, session: { snapshot: () => ({ state: "ready" }) },
+        prepare() {}, tap() { taps++; }, disconnect() { disconnected++; } };
+    }, "ws://localhost", "", "aiui_stt", false);
+    screen.setData = values => Object.assign(screen.data, values);
+    screen.onLoad();
+    callbacks.onChange({ part: "input", state: "recording" });
+    callbacks.onChange({ part: "output", state: "receiving" });
+    callbacks.onChange({ part: "session", state: "ready", sessionId: "s1" });
+    assert.equal(screen.data.inputStatus, "듣는 중 · 다시 탭해 제출");
+    assert.equal(screen.data.outputStatus, "답변 받는 중");
+    assert.equal(screen.data.status, "연결됨");
+    screen.onKeyDown({ code: "Enter", repeat: false, preventDefault() {} });
+    screen.onKeyUp({ code: "Enter", preventDefault() {} });
+    screen.onKeyDown({ code: "Enter", repeat: true, preventDefault() {} });
+    screen.onHide();
+    assert.equal(taps, 1); assert.equal(connects, 1); assert.equal(disconnected, 1);
+  } finally {
+    assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
+    await rm(dir, { recursive: true });
+  }
+});

@@ -1,0 +1,51 @@
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+// AIUI Studio packages a single app directory, so vendor the shared runtime into lib/.
+export async function syncRuntime(appDir) {
+  const lib = resolve(appDir, "lib");
+  await mkdir(lib, { recursive: true });
+  const files = {
+    "audio-input-js": ["button-speech-input.js", "recognition-input.js"],
+    "audio-output-js": ["audio-frame.js", "core-audio-output.js"],
+    "core-session-js": ["aiui-voice-client.js", "core-session.js", "turn-metrics.js"],
+  };
+  for (const [module, names] of Object.entries(files)) {
+    for (const name of names) {
+      const source = await readFile(resolve(root, "modules", module, name), "utf8");
+      await writeFile(resolve(lib, name), source.replaceAll("../audio-input-js/", "./").replaceAll("../audio-output-js/", "./"));
+    }
+  }
+}
+
+export async function buildAgent(output, coreWs, metricsUrl = "", inputMode = "aiui_stt", includeTranscript = false) {
+  const ws = new URL(coreWs);
+  if (!["ws:", "wss:"].includes(ws.protocol) || ws.username || ws.password) throw new Error("Core must be a ws/wss URL without credentials");
+  if (metricsUrl) {
+    const url = new URL(metricsUrl);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid metric collector URL");
+  }
+  if (!["aiui_stt", "core_stt"].includes(inputMode)) throw new Error("Unknown input mode");
+  await mkdir(dirname(output), { recursive: true });
+  await mkdir(output); // Refuse to overwrite a previously edited/deployed agent.
+  await cp(resolve(root, "apps/glasses"), output, { recursive: true });
+  await syncRuntime(output);
+  await writeFile(resolve(output, "config.js"), `export const CORE_WS = ${JSON.stringify(coreWs)};\nexport const METRICS_URL = ${JSON.stringify(metricsUrl)};\nexport const INPUT_MODE = ${JSON.stringify(inputMode)};\nexport const INCLUDE_TRANSCRIPT = ${Boolean(includeTranscript)};\n`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2), include = args.includes("--include-transcript");
+  const [ws, collector = "", out = ".runtime/aiui-stt-agent", mode = "aiui_stt"] = args.filter(s => s !== "--include-transcript");
+  try {
+    if (args.length === 1 && args[0] === "--sync-lib") {
+      await syncRuntime(resolve(root, "apps/glasses"));
+      console.log("apps/glasses/lib updated from modules");
+      process.exit(0);
+    }
+    if (!ws) throw new Error("Usage: node tools/aiui-probe/build-stt-agent.mjs CORE_WS [METRICS_URL] [NEW_OUTPUT_DIR] [aiui_stt|core_stt] [--include-transcript]");
+    await buildAgent(resolve(out), ws, collector, mode, include);
+    console.log(resolve(out));
+  } catch (error) { console.error(error.message); process.exitCode = 1; }
+}

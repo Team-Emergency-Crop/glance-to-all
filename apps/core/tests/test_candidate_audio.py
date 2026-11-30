@@ -523,11 +523,11 @@ class CandidateSocketTest(unittest.TestCase):
 
     def test_capability_advertised_by_default(self):
         self.open()
-        self.assertEqual(self.created["capabilities"], {"candidate_input": True})
+        self.assertEqual(self.created["capabilities"], {"text_input": True, "candidate_input": True})
 
     def test_capability_off_advertises_false_and_rejects_candidate_events(self):
         self.open("0")
-        self.assertEqual(self.created["capabilities"], {"candidate_input": False})
+        self.assertEqual(self.created["capabilities"], {"text_input": True, "candidate_input": False})
         for message in (
             {"type": "candidate_start", "client_utterance_id": "C1", "held_turn_id": None},
             {"type": "candidate_end", "client_utterance_id": "C1", "byte_length": 320},
