@@ -104,7 +104,7 @@ export function createRecognitionInput({
       }
       const a = { id: createUtteranceId(), socket: c.socket, sessionId: c.sessionId,
         state: "starting", text: "", intent: "collect", error: null, open: false,
-        started: false, ended: false, cleanup: null, deadline: null, finalization: null };
+        started: false, running: false, ended: false, cleanup: null, deadline: null, finalization: null };
       if (typeof a.id !== "string" || !a.id || a.id.length > 128) throw new TypeError("Valid utterance ID required");
       active = a;
       metric(a, "input_start");
@@ -115,6 +115,7 @@ export function createRecognitionInput({
         // Only final segments are used; Studio may reject interim results.
         engine.lang = "ko-KR"; engine.continuous = true; engine.interimResults = false;
         engine.addEventListener("start", () => {
+          a.running = true;
           if (active !== a || a.intent === "discard") return;
           a.state = a.intent === "submit" ? "stopping" : "recording";
           metric(a, "recognition_ready"); notify();
@@ -161,7 +162,9 @@ export function createRecognitionInput({
         return active === a || last.outcome === "submitted";
       } catch (error) {
         a.error = error?.message || "Speech recognition could not start";
-        a.ended = !a.started;
+        // A start that fails before the host's start event never runs and never emits end; waiting for
+        // that end would block every later tap. A recognition that did start still waits for its end.
+        a.ended = !a.started || !a.running;
         discard(a, "start_error");
         return false;
       }

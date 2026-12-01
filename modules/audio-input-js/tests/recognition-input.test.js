@@ -273,3 +273,37 @@ test(`a host whose clearTimeout rejects null still leaves stopping after end (${
   assert.equal(await input.start(), true);
 });
 }
+
+for (const mode of ["throws", "rejects"]) {
+test(`a recognition start that ${mode} before any start event releases input for the next tap`, async () => {
+  const events = [], timers = new Map();
+  let failNext = true, next = 0;
+  const connection = { sessionId: "s1", socket: { readyState: 1, send: wire => events.push(JSON.parse(wire)) } };
+  const input = createRecognitionInput({
+    getConnection: () => connection, isSupported: () => true,
+    stopPlayback() {}, createUtteranceId: () => `u${++next}`,
+    createRecognition() {
+      return { addEventListener(type, listener) { this[`on${type}`] = listener; },
+        start() {
+          if (!failNext) { this.onstart(); return; }
+          failNext = false;
+          // A busy or denied host fails before recognition runs, so it never emits end.
+          const failure = new Error("Recognition is not allowed");
+          if (mode === "throws") throw failure;
+          return Promise.reject(failure);
+        },
+        stop() {}, abort() {} };
+    },
+    setTimer(fn, ms) { const key = {}; timers.set(key, { fn, ms }); return key; },
+    clearTimer(key) { timers.delete(key); },
+  });
+  assert.equal(await input.start(), false);
+  assert.equal(input.snapshot().state, "idle");
+  assert.equal(input.snapshot().outcome, "discarded");
+  assert.equal(input.snapshot().error, "Recognition is not allowed");
+  assert.deepEqual(events.map(e => e.type), ["speech_start", "speech_misfire"]);
+  assert.equal(timers.size, 0);
+  assert.equal(await input.start(), true);
+  assert.equal(input.snapshot().state, "recording");
+});
+}

@@ -29,6 +29,11 @@ export default {
       recorder: INPUT_MODE === 'core_stt' ? wx.media.getRecorderManager() : undefined,
       createUtteranceId: createUuid,
       onChange: state => {
+        // Device verification log: state transitions and errors only, never question text.
+        console.log('[gta-state]', JSON.stringify({ at: Date.now(), part: state.part, state: state.state,
+          outcome: state.outcome, error: state.error, session: state.part === 'session' ? state.sessionId : undefined,
+          playback: state.playbackState, received: state.receivedCount, completed: state.completedCount,
+          total: state.totalChunks, notification: state.notificationError }));
         const update = {};
         const label = labels[state.state] || state.state;
         if (state.part === 'session') {
@@ -42,7 +47,10 @@ export default {
         this.setData(update);
       },
       onTranscript: text => this.setData({ transcript: text.slice(0, 70) }),
-      onError: () => this.setData({ status: '연결 또는 응답 오류 · 다시 연결해 주세요' }),
+      onError: message => {
+        console.log('[gta-error]', JSON.stringify({ at: Date.now(), message }));
+        this.setData({ status: '연결 또는 응답 오류 · 다시 연결해 주세요' });
+      },
       onRecord: record => {
         console.log('[audio-metric]', JSON.stringify(record));
         this.setData({ records: this.client.metrics.records().filter(r => r.status !== 'pending').length });
