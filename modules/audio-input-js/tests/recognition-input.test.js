@@ -10,7 +10,8 @@ function fixture(pendingStart = false) {
     getConnection: () => connected ? connection : null, isSupported: () => true,
     stopPlayback() {}, createUtteranceId: () => `u${++next}`,
     createRecognition() {
-      const r = { start() {
+      const r = { addEventListener(type, listener) { this[`on${type}`] = listener; }, start() {
+        if (this.interimResults) throw new DOMException("Host does not support interimResults", "NotSupportedError");
         if (pendingStart) return new Promise(resolve => { this.resolveStart = resolve; });
         this.onstart();
       }, stop() {}, abort() { this.onend(); } };
@@ -26,7 +27,7 @@ function fixture(pendingStart = false) {
   return { input, events, engines, timers, result, disconnect() { connected = false; input.disconnect(); } };
 }
 
-test("two taps submit final text once after end, never PCM or an interim result", async () => {
+test("a final-only host accepts two taps and submits final text once, never PCM or interim text", async () => {
   const f = fixture();
   assert.equal(await f.input.start(), true);
   f.result("중간", false);
@@ -42,6 +43,39 @@ test("two taps submit final text once after end, never PCM or an interim result"
   assert.equal(f.events.length, 2);
   assert.equal(f.input.snapshot().outcome, "submitted");
 });
+
+for (const text of ["이 작품은 무엇인가요?", ""]) {
+test(`EventTarget dispatch handles ${text ? "final results" : "end without results"} without on-property support`, async () => {
+  const events = [], states = [];
+  const engine = new EventTarget();
+  engine.start = () => engine.dispatchEvent(new Event("start"));
+  engine.stop = () => {};
+  engine.abort = () => engine.dispatchEvent(new Event("end"));
+  const connection = { sessionId: "s", socket: { readyState: 1,
+    send: wire => events.push(JSON.parse(wire)) } };
+  const input = createRecognitionInput({
+    getConnection: () => connection, isSupported: () => true,
+    stopPlayback() {}, createUtteranceId: () => "u", createRecognition: () => engine,
+    onChange: state => states.push(state),
+  });
+  try {
+    await input.start();
+    assert.equal(input.snapshot().state, "recording");
+    input.submit();
+    if (text) {
+      const segment = [{ transcript: text }]; segment.isFinal = true;
+      engine.dispatchEvent(Object.assign(new Event("result"), { results: [segment] }));
+    }
+    assert.equal(input.snapshot().text, text);
+    assert.equal(events.length, 1);
+    engine.dispatchEvent(new Event("end"));
+    engine.dispatchEvent(new Event("end"));
+    assert.deepEqual(events.map(event => event.type), ["speech_start", text ? "question_text" : "speech_misfire"]);
+    assert.equal(states.at(-1).outcome, text ? "submitted" : "discarded");
+    assert.equal(input.snapshot().state, "idle");
+  } finally { input.dispose(); }
+});
+}
 
 test("recognition ending itself waits for the second tap", async () => {
   const f = fixture(); await f.input.start();
@@ -77,6 +111,66 @@ test("missing end after abort blocks reuse until cleanup is confirmed", async ()
   assert.equal(f.input.snapshot().state, "idle");
 });
 
+test("submission allows remote finalization beyond cleanup time and the capture deadline", async () => {
+  const f = fixture(); await f.input.start();
+  const captureDeadline = [...f.timers.keys()][0];
+  f.input.submit();
+  assert.equal(f.timers.has(captureDeadline), false);
+  assert.equal([...f.timers.values()].some(timer => timer.ms === 3000), false);
+  assert.equal([...f.timers.values()].some(timer => timer.ms === 15000), true);
+  assert.equal(f.input.snapshot().state, "stopping");
+  f.result("최종 결과가 늦게 도착한 질문");
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start"]);
+  f.engines[0].onend();
+  assert.equal(f.input.snapshot().outcome, "submitted");
+  assert.equal(f.events.filter(e => e.type === "question_text").length, 1);
+  assert.equal(f.timers.size, 0);
+});
+
+test("finalization timeout aborts once and blocks reuse until actual end", async () => {
+  const f = fixture(); await f.input.start();
+  let aborts = 0;
+  f.engines[0].abort = () => { aborts++; };
+  f.input.submit();
+  for (const { fn, ms } of [...f.timers.values()]) if (ms === 15000) fn();
+  assert.equal(aborts, 1);
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start", "speech_misfire"]);
+  assert.equal(f.input.snapshot().error, "Recognition result timed out");
+  for (const { fn, ms } of [...f.timers.values()]) if (ms === 3000) fn();
+  assert.equal(f.input.snapshot().state, "blocked");
+  assert.equal(f.input.snapshot().error, "Recognition result timed out");
+  assert.equal(await f.input.start(), false);
+  f.result("폐기 후 늦은 질문"); f.engines[0].onend();
+  assert.equal(f.events.some(event => event.type === "question_text"), false);
+  assert.equal(f.input.snapshot().outcome, "discarded");
+  assert.equal(f.timers.size, 0);
+  assert.equal(await f.input.start(), true);
+  f.input.cancel();
+});
+
+test("cancelling during finalization clears the result deadline and never submits", async () => {
+  const f = fixture(); await f.input.start();
+  f.input.submit(); f.input.cancel();
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.input.snapshot().outcome, "discarded");
+  f.result("늦은 결과"); f.engines[0].onend();
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start", "speech_misfire"]);
+});
+
+test("a stop exception preserves its cause and never confirms cleanup by time alone", async () => {
+  const f = fixture(); await f.input.start();
+  f.engines[0].stop = () => { throw new Error("Native stop rejected"); };
+  f.input.submit();
+  assert.equal(f.input.snapshot().state, "blocked");
+  assert.equal([...f.timers.values()].some(timer => timer.ms === 15000), false);
+  for (const { fn, ms } of [...f.timers.values()]) if (ms === 3000) fn();
+  assert.equal(f.input.snapshot().error, "Native stop rejected");
+  assert.equal(await f.input.start(), false);
+  f.engines[0].onend();
+  assert.equal(f.input.snapshot().outcome, "discarded");
+  assert.equal(f.timers.size, 0);
+});
+
 test("cumulative final results are joined once and malformed results are discarded", async () => {
   const f = fixture(); await f.input.start();
   const a = [{ transcript: "이 작품은" }], b = [{ transcript: "누가 만들었어?" }]; a.isFinal = b.isFinal = true;
@@ -101,3 +195,115 @@ test("a never-resolving start is aborted at the wall deadline", async () => {
   f.engines[0].resolveStart();
   assert.equal(await start, false);
 });
+
+test("native recognition error details survive abort errors and stale callbacks", async t => {
+  const logs = [];
+  t.mock.method(console, "error", (...args) => logs.push(args));
+  const f = fixture(); await f.input.start();
+  const engine = f.engines[0], lateError = engine.onerror;
+  let aborts = 0;
+  engine.abort = function () {
+    aborts++;
+    if (aborts === 1) this.onerror({ error: "aborted", message: "Recognition aborted" });
+    this.onend();
+  };
+  engine.onerror({ error: "audio-capture", message: "No microphone available" });
+  assert.equal(aborts, 1);
+  assert.equal(f.input.snapshot().error, "Speech recognition failed: audio-capture: No microphone available");
+  assert.equal(f.input.snapshot().outcome, "discarded");
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start", "speech_misfire"]);
+  assert.deepEqual(logs, [["[speech-recognition-error]", "Speech recognition failed: audio-capture: No microphone available"]]);
+  await f.input.start();
+  lateError({ error: "network", message: "Old failure" });
+  assert.equal(f.input.snapshot().error, null);
+  assert.equal(logs.length, 1);
+  f.input.cancel();
+});
+
+test("intentional cancellation does not become an error when abort emits aborted", async () => {
+  const f = fixture(); await f.input.start();
+  let aborts = 0;
+  f.engines[0].abort = function () {
+    aborts++;
+    if (aborts === 1) this.onerror({ error: "aborted", message: "User cancelled recognition" });
+    this.onend();
+  };
+  f.input.cancel();
+  assert.equal(aborts, 1);
+  assert.equal(f.input.snapshot().outcome, "discarded");
+  assert.equal(f.input.snapshot().error, null);
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start", "speech_misfire"]);
+});
+
+test("recognition errors without native details keep a useful fallback", async t => {
+  t.mock.method(console, "error", () => {});
+  const f = fixture(); await f.input.start();
+  f.engines[0].onerror();
+  assert.equal(f.input.snapshot().error, "Speech recognition failed");
+  assert.equal(f.input.snapshot().outcome, "discarded");
+});
+
+for (const text of ["누가 만들었나요?", ""]) {
+test(`a host whose clearTimeout rejects null still leaves stopping after end (${text ? "submit" : "empty"})`, async () => {
+  const events = [], timers = new Set();
+  const engine = new EventTarget();
+  engine.start = () => engine.dispatchEvent(new Event("start"));
+  engine.stop = () => {
+    if (text) {
+      const segment = [{ transcript: text }]; segment.isFinal = true;
+      engine.dispatchEvent(Object.assign(new Event("result"), { results: [segment] }));
+    }
+    engine.dispatchEvent(new Event("end"));
+  };
+  engine.abort = () => engine.dispatchEvent(new Event("end"));
+  const connection = { sessionId: "s", socket: { readyState: 1, send: wire => events.push(JSON.parse(wire)) } };
+  const input = createRecognitionInput({
+    getConnection: () => connection, isSupported: () => true,
+    stopPlayback() {}, createUtteranceId: () => "u", createRecognition: () => engine,
+    setTimer() { const id = {}; timers.add(id); return id; },
+    clearTimer(id) { if (id == null) throw new TypeError("invalid timer id"); timers.delete(id); },
+  });
+  assert.equal(await input.start(), true);
+  input.submit();
+  const s = input.snapshot();
+  assert.equal(s.state, "idle");
+  assert.equal(s.outcome, text ? "submitted" : "discarded");
+  assert.deepEqual(events.map(e => e.type), ["speech_start", text ? "question_text" : "speech_misfire"]);
+  assert.equal(timers.size, 0);
+  assert.equal(await input.start(), true);
+});
+}
+
+for (const mode of ["throws", "rejects"]) {
+test(`a recognition start that ${mode} before any start event releases input for the next tap`, async () => {
+  const events = [], timers = new Map();
+  let failNext = true, next = 0;
+  const connection = { sessionId: "s1", socket: { readyState: 1, send: wire => events.push(JSON.parse(wire)) } };
+  const input = createRecognitionInput({
+    getConnection: () => connection, isSupported: () => true,
+    stopPlayback() {}, createUtteranceId: () => `u${++next}`,
+    createRecognition() {
+      return { addEventListener(type, listener) { this[`on${type}`] = listener; },
+        start() {
+          if (!failNext) { this.onstart(); return; }
+          failNext = false;
+          // A busy or denied host fails before recognition runs, so it never emits end.
+          const failure = new Error("Recognition is not allowed");
+          if (mode === "throws") throw failure;
+          return Promise.reject(failure);
+        },
+        stop() {}, abort() {} };
+    },
+    setTimer(fn, ms) { const key = {}; timers.set(key, { fn, ms }); return key; },
+    clearTimer(key) { timers.delete(key); },
+  });
+  assert.equal(await input.start(), false);
+  assert.equal(input.snapshot().state, "idle");
+  assert.equal(input.snapshot().outcome, "discarded");
+  assert.equal(input.snapshot().error, "Recognition is not allowed");
+  assert.deepEqual(events.map(e => e.type), ["speech_start", "speech_misfire"]);
+  assert.equal(timers.size, 0);
+  assert.equal(await input.start(), true);
+  assert.equal(input.snapshot().state, "recording");
+});
+}

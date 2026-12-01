@@ -69,12 +69,16 @@ export function createCoreSession({
     utterance = null;
     ref = null;
     if (closing) {
-      closing.onmessage = closing.onerror = closing.onclose = null;
+      // The AIUI host may throw when a handler is set to null; live() already ignores this socket.
+      for (const name of ["onmessage", "onerror", "onclose"]) {
+        try { closing[name] = null; } catch { /* Stale callbacks are ignored by live(). */ }
+      }
       try { closing.close(); } catch { /* Already closed. */ }
     }
     // getConnection() is already null, so input cancellation cannot send on a replaced connection.
-    if (input) input.disconnect();
-    output.disconnect();
+    // One failing part must not leave the other half-cleaned.
+    try { if (input) input.disconnect(); } catch { console.error("Input cleanup failed"); }
+    try { output.disconnect(); } catch { console.error("Output cleanup failed"); }
     state = nextState;
     error = message;
     notify();

@@ -11,7 +11,8 @@ test("real input/session/output modules produce a correlated completed metric an
     onRecord: r => records.push(r), createUtteranceId: () => `u${engines.length + 1}`,
     createContext: () => ctx, createSocket: () => socket,
     createRecognition: () => {
-      const r = { start() { this.onstart(); }, stop() {}, abort() { this.onend(); } };
+      const r = { addEventListener(type, listener) { this[`on${type}`] = listener; },
+        start() { this.onstart(); }, stop() {}, abort() { this.onend(); } };
       engines.push(r); return r;
     },
   });
@@ -35,3 +36,37 @@ test("real input/session/output modules produce a correlated completed metric an
   assert.equal(sent.at(-1).type, "speech_start");
   await c.dispose();
 });
+
+for (const finished of [false, true]) {
+  test(`user stop finalizes one cancelled metric ${finished ? "after" : "before"} turn_end`, async () => {
+    const sent = [], records = [], ctx = fakeContext();
+    const socket = { readyState: 1, send: wire => sent.push(JSON.parse(wire)), close() {} };
+    const c = createAiuiVoiceClient({ url: "ws://test/ws/session", onRecord: r => records.push(r),
+      createContext: () => ctx, createSocket: () => socket,
+    });
+    const event = (seq, type, payload) => socket.onmessage({ data: JSON.stringify({ session_id: "s1", seq, type, payload }) });
+    try {
+      c.connect();
+      socket.onmessage({ data: JSON.stringify({ type: "session.created", session_id: "s1", capabilities: { text_input: true } }) });
+      event(0, "turn_start", { turn_id: "t1", trigger: "auto_commentary", artwork_id: "a1" });
+      socket.onmessage({ data: frame(0) });
+      if (finished) event(1, "turn_end", { turn_id: "t1", total_chunks: 1 });
+      const lateEnded = ctx.sources[0].onended;
+      assert.equal(c.stop(), true);
+      assert.equal(c.output.snapshot().state, "cancelled");
+      assert.equal(c.metrics.records()[0].status, "cancelled");
+      assert.equal(records.length, 1);
+      assert.equal(records[0].reason, "user_stop");
+      assert.equal(records[0].received_count, 1);
+      assert.equal(records[0].underrun_count, 0);
+      assert.equal(JSON.parse(c.exportMetrics().trim()).status, "cancelled");
+      assert.equal(c.stop(), false);
+      lateEnded();
+      if (!finished) event(1, "turn_end", { turn_id: "t1", total_chunks: 1 });
+      c.disconnect();
+      assert.equal(records.length, 1);
+      assert.equal(c.metrics.records()[0].status, "cancelled");
+      assert.deepEqual(sent, [{ type: "playback_abort", turn_id: "t1", outcome: "stopped", reason: "user_stop" }]);
+    } finally { await c.dispose(); }
+  });
+}

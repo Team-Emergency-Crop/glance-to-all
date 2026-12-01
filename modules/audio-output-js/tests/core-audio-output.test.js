@@ -290,3 +290,69 @@ test("button input interrupts output locally, then shares the speech contract wi
   assert.equal(events[0].event.turn_id, "answer");
   await output.dispose();
 });
+
+// AIUI-like host: events only via addEventListener, on* never dispatched, and setting on* to null throws.
+function strictTarget(target) {
+  const listeners = {};
+  target.addEventListener = (type, fn) => { (listeners[type] ||= new Set()).add(fn); };
+  target.removeEventListener = (type, fn) => { listeners[type]?.delete(fn); };
+  target.dispatch = type => { for (const fn of [...(listeners[type] || [])]) fn({ type }); };
+  target.listenerCount = type => listeners[type]?.size ?? 0;
+  for (const name of ["onended", "onstatechange"]) {
+    Object.defineProperty(target, name, { get: () => undefined,
+      set(value) { if (value == null) throw new TypeError(`host rejects ${name} = null`); } });
+  }
+  return target;
+}
+function strictContext() {
+  const context = strictTarget(fakeContext());
+  const create = context.createBufferSource.bind(context);
+  context.createBufferSource = () => {
+    const source = strictTarget(create());
+    source.stop = function () { this.stopped = true; this.dispatch("ended"); };
+    source.end = function () { this.dispatch("ended"); };
+    return source;
+  };
+  context.resume = async function () { this.state = "running"; this.dispatch("statechange"); };
+  return context;
+}
+
+test("a strict AIUI-like host completes playback via ended listeners and reports playback_end once", () => {
+  const context = strictContext(), events = [];
+  const output = createCoreAudioOutput({ createContext: () => context, sendEvent: event => events.push(event) });
+  output.connect("s1"); output.activate(ref());
+  for (let i = 0; i < 2; i++) assert.equal(output.receive(frame(i)), true);
+  output.finish(ref(), 2);
+  for (const source of context.sources) source.end();
+  assert.equal(output.snapshot().state, "completed");
+  assert.deepEqual(events, [{ type: "playback_end", turn_id: "t1" }]);
+  assert.ok(context.sources.every(source => source.listenerCount("ended") === 0));
+});
+
+test("a strict AIUI-like host stops by user without throwing and reports playback_abort once", () => {
+  const context = strictContext(), events = [];
+  const output = createCoreAudioOutput({ createContext: () => context, sendEvent: event => events.push(event) });
+  output.connect("s1"); output.activate(ref());
+  assert.equal(output.receive(frame(0)), true);
+  assert.equal(output.stopByUser(), true);
+  assert.equal(output.snapshot().state, "cancelled");
+  assert.deepEqual(events, [{ type: "playback_abort", turn_id: "t1", outcome: "stopped", reason: "user_stop" }]);
+  context.sources[0].end();
+  assert.equal(events.length, 1);
+  output.activate(ref("t2"));
+  assert.equal(output.snapshot().state, "receiving");
+});
+
+test("a strict AIUI-like host resumes a suspended context through the statechange listener", async () => {
+  const context = strictContext(); context.state = "suspended";
+  const output = createCoreAudioOutput({ createContext: () => context, sendEvent: () => {} });
+  output.connect("s1"); output.activate(ref());
+  assert.equal(output.receive(frame(0)), true);
+  await settle();
+  assert.equal(context.listenerCount("statechange"), 1);
+  assert.equal(context.sources.length, 1);
+  await output.prepare();
+  assert.equal(context.listenerCount("statechange"), 1);
+  await output.dispose();
+  assert.equal(context.listenerCount("statechange"), 0);
+});

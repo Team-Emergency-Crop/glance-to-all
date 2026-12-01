@@ -6,8 +6,10 @@ export const RECORDING_OPTIONS = Object.freeze({
 /** AIUI RecorderManager + an already validated, shared Core connection. */
 export function createButtonSpeechInput({
   recorder, getConnection, stopPlayback, createUtteranceId,
-  onChange = () => {}, setTimer = setTimeout, clearTimer = clearTimeout,
+  onChange = () => {}, setTimer = setTimeout, clearTimer: clearHostTimer = clearTimeout,
 }) {
+  // The AIUI host throws on clearTimeout(null); a failed start can finish before the timer exists.
+  const clearTimer = id => { if (id != null) clearHostTimer(id); };
   for (const method of ["start", "stop", "onFrameRecorded", "onStop", "onError"]) {
     if (typeof recorder?.[method] !== "function") throw new TypeError(`RecorderManager.${method} is required`);
   }
@@ -16,7 +18,7 @@ export function createButtonSpeechInput({
   if (interruptible && typeof recorder.onInterruptionBegin !== "function") {
     throw new TypeError("RecorderManager.onInterruptionBegin must be a function when provided");
   }
-  for (const fn of [getConnection, stopPlayback, createUtteranceId, onChange, setTimer, clearTimer]) {
+  for (const fn of [getConnection, stopPlayback, createUtteranceId, onChange, setTimer, clearHostTimer]) {
     if (typeof fn !== "function") throw new TypeError("Audio input callbacks must be functions");
   }
 

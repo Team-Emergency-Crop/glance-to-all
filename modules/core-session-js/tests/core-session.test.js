@@ -285,3 +285,34 @@ test("disconnect and dispose cancel recording and block reconnection after dispo
   assert.equal(f.session.connect(), false);
   assert.equal(f.session.snapshot().state, "disposed");
 });
+
+test("closing on a host that rejects null socket handlers still cleans input and output", async () => {
+  const sockets = [];
+  const context = fakeContext();
+  let session;
+  const output = createCoreAudioOutput({ createContext: () => context, sendEvent: (event, ref) => session.sendEvent(event, ref) });
+  session = createCoreSession({ url: "ws://pc/ws/session", output,
+    createSocket: () => {
+      const socket = fakeSocket();
+      for (const name of ["onmessage", "onerror", "onclose"]) {
+        let value;
+        Object.defineProperty(socket, name, { get: () => value,
+          set(next) { if (next == null) throw new TypeError("host rejects null"); value = next; } });
+      }
+      sockets.push(socket); return socket;
+    },
+    setTimer: () => 1, clearTimer: () => {},
+  });
+  let inputDisconnected = false;
+  session.attachInput({ disconnect() { inputDisconnected = true; } });
+  session.connect();
+  sockets[0].emit(JSON.stringify({ type: "session.created", session_id: "s1", capabilities: {} }));
+  sockets[0].event(0, "turn_start", { turn_id: "t1", trigger: "auto_commentary" });
+  assert.equal(output.snapshot().state, "receiving");
+  session.disconnect();
+  assert.equal(sockets[0].closed, true);
+  assert.equal(inputDisconnected, true);
+  assert.equal(output.snapshot().state, "idle");
+  assert.equal(session.snapshot().state, "idle");
+  assert.equal(session.connect(), true);
+});
