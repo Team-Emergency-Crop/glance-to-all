@@ -4,6 +4,19 @@ const sameRef = (a, b) => a && b && a.sessionId === b.sessionId && a.turnId === 
   && a.artworkContextVersion === b.artworkContextVersion;
 const live = turn => turn && (turn.state === "receiving" || turn.state === "draining");
 
+/**
+ * AIUI host objects may not dispatch on* properties and may throw when one is set to null, so prefer
+ * addEventListener. Returns an idempotent remover that never throws; handlers still guard stale calls.
+ */
+function listen(target, type, handler) {
+  if (typeof target.addEventListener === "function") {
+    target.addEventListener(type, handler);
+    return () => { try { target.removeEventListener(type, handler); } catch { /* Host cleanup is best effort. */ } };
+  }
+  target[`on${type}`] = handler;
+  return () => { try { if (target[`on${type}`] === handler) target[`on${type}`] = null; } catch { /* Best effort. */ } };
+}
+
 /** Owns a dedicated output AudioContext. The app owns the socket and validated turn selection. */
 export function createCoreAudioOutput({
   sendEvent, createContext = () => new AudioContext(), onChange = () => {}, onMetric = () => {},
@@ -11,6 +24,7 @@ export function createCoreAudioOutput({
   if ([sendEvent, createContext, onChange].some(fn => typeof fn !== "function")) throw new TypeError("Output callbacks are required");
   let sessionId = null, contextVersion = -1, turn = null, context = null;
   let disposed = false, transportFailed = false, deviceError = null, control = 0;
+  let listenedContext = null, unlistenContext = () => {};
 
   function snapshot() {
     return { sessionId, ref: turn ? { ...turn.ref } : null,
@@ -38,7 +52,7 @@ export function createCoreAudioOutput({
     t.bytes = 0;
     t.next = 0;
     for (const entry of scheduled) {
-      entry.source.onended = null;
+      entry.unlisten();
       try { entry.source.stop(); } catch { /* A failed start can leave an unstarted source. */ }
       try { entry.source.disconnect(); } catch { /* Continue releasing the other sources. */ }
     }
@@ -77,7 +91,7 @@ export function createCoreAudioOutput({
     if (!current(t) || t.paused || context?.state !== "running") return;
     while (t.scheduled[0]?.ended) {
       const entry = t.scheduled.shift();
-      entry.source.onended = null;
+      entry.unlisten();
       try { entry.source.disconnect(); } catch { /* Already disconnected. */ }
       t.bytes -= entry.bytes;
       t.completed++;
@@ -103,19 +117,19 @@ export function createCoreAudioOutput({
           if (start > 0) t.underruns++;
           start = now + 0.03;
         }
-        const entry = { source, bytes, ended: false };
+        const entry = { source, bytes, ended: false, unlisten: () => {} };
         t.pending.shift();
         t.bytes += bytes - item.pcm.byteLength;
         t.scheduled.push(entry);
         source.buffer = buffer;
         source.connect(context.destination);
-        source.onended = () => {
+        entry.unlisten = listen(source, "ended", () => {
           if (!current(t) || entry.ended) return;
           entry.ended = true;
           drain(t);
           pump(t);
           notify();
-        };
+        });
         t.next = start + samples.length / context.sampleRate;
         source.start(start);
         if (!t.firstScheduled) {
@@ -139,13 +153,16 @@ export function createCoreAudioOutput({
     let resuming = false;
     try {
       if (!context || context.state === "closed") {
-        if (context) context.onstatechange = null;
+        unlistenContext(); unlistenContext = () => {}; listenedContext = null;
         context = createContext();
       }
       if (!context || !Number.isInteger(context.sampleRate) || context.sampleRate < 8000 || context.sampleRate > 96000) {
         throw new Error("Invalid output sample rate");
       }
-      context.onstatechange = contextChanged;
+      if (listenedContext !== context) {
+        unlistenContext = listen(context, "statechange", contextChanged);
+        listenedContext = context;
+      }
       deviceError = null;
       resuming = true;
       if (context.state !== "running") await context.resume();
@@ -274,7 +291,7 @@ export function createCoreAudioOutput({
       disconnect();
       disposed = true;
       if (context) {
-        context.onstatechange = null;
+        unlistenContext(); unlistenContext = () => {}; listenedContext = null;
         try { await context.close(); } catch { deviceError = "AudioContext cleanup failed"; }
       }
       notify();
