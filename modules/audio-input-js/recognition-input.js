@@ -39,9 +39,11 @@ export function createRecognitionInput({
   function finish(a) {
     if (active !== a || !a.ended || a.intent === "collect") return;
     let outcome = "discarded";
-    if (a.intent === "submit" && !a.error) {
+    // Submitting without speech is a normal discard, not an input error.
+    if (a.intent === "submit" && !a.error && !a.text.trim()) a.reason = "empty_result";
+    else if (a.intent === "submit" && !a.error) {
       try {
-        if (!a.text.trim() || a.text.length > 1000) throw new Error("Empty or oversized recognition result");
+        if (a.text.length > 1000) throw new Error("Recognition result exceeds 1000 characters");
         send(a, { type: "question_text", client_utterance_id: a.id, text: a.text.trim() });
         a.open = false;
         outcome = "submitted";
