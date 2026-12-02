@@ -9,7 +9,7 @@ export async function syncRuntime(appDir) {
   await mkdir(lib, { recursive: true });
   const files = {
     "audio-input-js": ["button-speech-input.js", "recognition-input.js"],
-    "audio-output-js": ["audio-frame.js", "core-audio-output.js"],
+    "audio-output-js": ["ack-cue.js", "audio-frame.js", "core-audio-output.js"],
     "core-session-js": ["aiui-voice-client.js", "core-session.js", "turn-metrics.js"],
   };
   for (const [module, names] of Object.entries(files)) {
@@ -32,7 +32,7 @@ export async function buildAgent(output, coreWs, metricsUrl = "", inputMode = "a
   await mkdir(output); // Refuse to overwrite a previously edited/deployed agent.
   await cp(resolve(root, "apps/glasses"), output, { recursive: true });
   await syncRuntime(output);
-  await writeFile(resolve(output, "config.js"), `export const CORE_WS = ${JSON.stringify(coreWs)};\nexport const METRICS_URL = ${JSON.stringify(metricsUrl)};\nexport const INPUT_MODE = ${JSON.stringify(inputMode)};\nexport const INCLUDE_TRANSCRIPT = ${Boolean(includeTranscript)};\n`);
+  await writeFile(resolve(output, "config.js"), `export const CORE_WS = ${JSON.stringify(coreWs)};\nexport const METRICS_URL = ${JSON.stringify(metricsUrl)};\nexport const INPUT_MODE = ${JSON.stringify(inputMode)};\nexport const INCLUDE_TRANSCRIPT = ${Boolean(includeTranscript)};\nexport const ACK_CUE = false;\nexport const EARLY_SUBMIT = true;\nexport const HOLD_FIRST_MS = 700;\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

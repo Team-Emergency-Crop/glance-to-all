@@ -17,14 +17,29 @@ function listen(target, type, handler) {
   return () => { try { if (target[`on${type}`] === handler) target[`on${type}`] = null; } catch { /* Best effort. */ } };
 }
 
-/** Owns a dedicated output AudioContext. The app owns the socket and validated turn selection. */
+/**
+ * Owns a dedicated output AudioContext. The app owns the socket and validated turn selection.
+ * holdFirstMs > 0 holds a turn's first chunk until the second arrives, the turn ends or holdFirstMs passes:
+ * streamed TTS often sends a very short first chunk long before the rest, which plays as "작- 품".
+ */
 export function createCoreAudioOutput({
   sendEvent, createContext = () => new AudioContext(), onChange = () => {}, onMetric = () => {},
+  holdFirstMs = 0, setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   if ([sendEvent, createContext, onChange].some(fn => typeof fn !== "function")) throw new TypeError("Output callbacks are required");
   let sessionId = null, contextVersion = -1, turn = null, context = null;
   let disposed = false, transportFailed = false, deviceError = null, control = 0;
   let listenedContext = null, unlistenContext = () => {};
+  // A local cue (e.g. "네,") outside any Core turn. Answer audio starts after it so the two never overlap.
+  let cue = null, cueEnd = 0;
+  function stopCue() {
+    const playing = cue;
+    cue = null; cueEnd = 0;
+    if (!playing) return;
+    playing.unlisten();
+    try { playing.source.stop(); } catch { /* Not started or already ended. */ }
+    try { playing.source.disconnect(); } catch { /* Already disconnected. */ }
+  }
 
   function snapshot() {
     return { sessionId, ref: turn ? { ...turn.ref } : null,
@@ -45,7 +60,13 @@ export function createCoreAudioOutput({
     catch { console.error("Output metric listener failed"); }
   }
 
+  function release(t) {
+    if (!t.held) return;
+    t.held = false;
+    if (t.holdTimer != null) { clearTimer(t.holdTimer); t.holdTimer = null; }
+  }
   function clear(t) {
+    release(t);
     const scheduled = t.scheduled;
     t.scheduled = [];
     t.pending = [];
@@ -99,7 +120,7 @@ export function createCoreAudioOutput({
     complete(t);
   }
   function pump(t) {
-    if (!current(t) || t.paused || context?.state !== "running") return;
+    if (!current(t) || t.held || t.paused || context?.state !== "running") return;
     try {
       while (t.pending.length && t.scheduled.length < OUTPUT_LIMITS.scheduled) {
         const item = t.pending[0];
@@ -115,7 +136,7 @@ export function createCoreAudioOutput({
         let start = t.next;
         if (start <= now) {
           if (start > 0) t.underruns++;
-          start = now + 0.03;
+          start = Math.max(now + 0.03, cue ? cueEnd : 0);
         }
         const entry = { source, bytes, ended: false, unlisten: () => {} };
         t.pending.shift();
@@ -179,6 +200,7 @@ export function createCoreAudioOutput({
     }
   }
   function stop() {
+    stopCue();
     if (!live(turn)) return false;
     metric(turn, "output_cancelled", { underrunCount: turn.underruns });
     turn.state = "cancelled";
@@ -189,6 +211,7 @@ export function createCoreAudioOutput({
   function disconnect() {
     control++;
     stop();
+    stopCue();
     sessionId = null;
     contextVersion = -1;
     turn = null;
@@ -237,6 +260,10 @@ export function createCoreAudioOutput({
         t.pending.push(item);
         t.bytes += item.pcm.byteLength;
         t.received++;
+        if (t.received === 1 && holdFirstMs > 0) {
+          t.held = true;
+          t.holdTimer = setTimer(() => { t.holdTimer = null; release(t); pump(t); notify(); }, holdFirstMs);
+        } else release(t);
         metric(t, "audio_received", { index: item.index, server: item.timings });
         pump(t);
         notify();
@@ -250,6 +277,8 @@ export function createCoreAudioOutput({
         || (t.total !== null && t.total !== total)) { fail(t, new Error("Core turn_end count mismatch")); return false; }
       t.total = total;
       t.state = "draining";
+      release(t);
+      pump(t);
       complete(t);
       notify();
       return true;
@@ -257,7 +286,39 @@ export function createCoreAudioOutput({
     cancel(ref) { return sameRef(turn?.ref, ref) ? stop() : false; },
     // Barge-in, server error/cancel and context invalidation do not send playback_abort.
     stop,
+    /**
+     * Plays a short PCM16LE mono cue now, outside any Core turn, and returns its lead in ms or null.
+     * Synchronous: plays only on an already running context (a question turn has prepared it). Never reports to Core.
+     */
+    playCue(pcm, sampleRate) {
+      if (disposed || !context || context.state !== "running" || !(pcm instanceof ArrayBuffer) || !pcm.byteLength) return null;
+      try {
+        stopCue();
+        const samples = resamplePcm16(pcm, sampleRate, context.sampleRate);
+        const buffer = context.createBuffer(1, samples.length, context.sampleRate);
+        buffer.getChannelData(0).set(samples);
+        const source = context.createBufferSource();
+        const start = context.currentTime + 0.03;
+        source.buffer = buffer;
+        source.connect(context.destination);
+        const playing = { source, unlisten: () => {} };
+        playing.unlisten = listen(source, "ended", () => {
+          if (cue !== playing) return;
+          playing.unlisten();
+          try { source.disconnect(); } catch { /* Already disconnected. */ }
+          cue = null; cueEnd = 0;
+        });
+        cue = playing;
+        cueEnd = start + samples.length / context.sampleRate;
+        source.start(start);
+        return (start - context.currentTime) * 1000;
+      } catch {
+        stopCue();
+        return null;
+      }
+    },
     stopByUser() {
+      stopCue();
       const t = turn;
       if (!live(t)) return false;
       t.state = "cancelled";

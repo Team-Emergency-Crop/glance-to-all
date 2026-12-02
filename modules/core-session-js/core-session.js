@@ -252,7 +252,7 @@ export function createCoreSession({
         if (/^[a-z0-9_]{1,48}$/.test(key) && Number.isFinite(value) && value >= 0) timings[key] = value;
       }
       const event = { type: "client_metrics", input_mode: record.input_mode, status: record.status, timings,
-        counts: { received_count: record.received_count, underrun_count: record.underrun_count } };
+        counts: { received_count: record.received_count, underrun_count: record.underrun_count, ...record.flags } };
       if (id(record.turn_id)) event.turn_id = record.turn_id;
       if (id(record.client_utterance_id)) event.client_utterance_id = record.client_utterance_id;
       if (typeof record.reason === "string" && record.reason) event.reason = record.reason.slice(0, 128);

@@ -5,6 +5,12 @@
 <script setup>
 import { createAiuiVoiceClient } from '../../lib/aiui-voice-client.js';
 import { CORE_WS, METRICS_URL, INPUT_MODE, INCLUDE_TRANSCRIPT } from '../../config.js';
+// Optional flags: an older config.js without them keeps the defaults (cue with the answer, early submit off).
+import * as config from '../../config.js';
+const ACK_CUE = config.ACK_CUE === undefined ? true : config.ACK_CUE;
+const EARLY_SUBMIT = config.EARLY_SUBMIT === true;
+const HOLD_FIRST_MS = Number.isFinite(config.HOLD_FIRST_MS) ? config.HOLD_FIRST_MS : 0;
+const STABLE_MS = Number.isFinite(config.STABLE_MS) ? config.STABLE_MS : 250;
 
 const labels = { connecting: '서버 연결 중', ready: '연결됨', error: '오류', idle: '대기 중',
   starting: '마이크 준비 중', recording: '듣는 중 · 다시 탭해 제출', recognized: '인식 완료 · 탭해 제출',
@@ -26,6 +32,7 @@ export default {
     if (!CORE_WS) { this.setData({ status: 'Core 주소를 설정해 주세요' }); return; }
     this.client = createAiuiVoiceClient({
       url: CORE_WS, inputMode: INPUT_MODE, includeTranscript: INCLUDE_TRANSCRIPT,
+      ackCue: ACK_CUE, earlySubmit: EARLY_SUBMIT && INPUT_MODE === 'aiui_stt', holdFirstMs: HOLD_FIRST_MS, stableMs: STABLE_MS,
       recorder: INPUT_MODE === 'core_stt' ? wx.media.getRecorderManager() : undefined,
       createUtteranceId: createUuid,
       onChange: state => {
