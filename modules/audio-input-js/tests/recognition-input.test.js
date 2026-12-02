@@ -235,6 +235,29 @@ test("intentional cancellation does not become an error when abort emits aborted
   assert.deepEqual(f.events.map(e => e.type), ["speech_start", "speech_misfire"]);
 });
 
+test("submitting without speech discards as empty_result without an error", async () => {
+  const metrics = [];
+  const events = [];
+  const engine = new EventTarget();
+  engine.start = () => engine.dispatchEvent(new Event("start"));
+  engine.stop = () => engine.dispatchEvent(new Event("end"));
+  engine.abort = () => engine.dispatchEvent(new Event("end"));
+  const connection = { sessionId: "s", socket: { readyState: 1, send: wire => events.push(JSON.parse(wire)) } };
+  const input = createRecognitionInput({
+    getConnection: () => connection, isSupported: () => true,
+    stopPlayback() {}, createUtteranceId: () => "u", createRecognition: () => engine,
+    onMetric: event => metrics.push(event),
+  });
+  await input.start();
+  input.submit();
+  const s = input.snapshot();
+  assert.equal(s.outcome, "discarded");
+  assert.equal(s.error, null);
+  assert.deepEqual(events.map(e => e.type), ["speech_start", "speech_misfire"]);
+  assert.equal(metrics.at(-1).type, "input_discarded");
+  assert.equal(metrics.at(-1).reason, "empty_result");
+});
+
 test("recognition errors without native details keep a useful fallback", async t => {
   t.mock.method(console, "error", () => {});
   const f = fixture(); await f.input.start();
