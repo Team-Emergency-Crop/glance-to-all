@@ -505,6 +505,8 @@ async def session_socket(websocket: WebSocket):
             await asyncio.gather(*candidate_tasks, return_exceptions=True)
         session.clear_candidates("disconnect")
         turn_task = session.turn_task
+        if session.auto is not None:
+            session.auto.close()
         session.auto = None
         session.cancel_turn("disconnect")
         if turn_task is not None:

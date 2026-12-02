@@ -7,6 +7,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from time import monotonic
 
 from glance.v1 import vision_pb2
 from pydantic import BaseModel
@@ -51,8 +52,13 @@ class AutoCommentary:
         get_voice: Callable[[], GeminiVoice | None],
         get_rag: Callable[[], RagAnswerer | None],
         get_recorder: Callable[[], TurnRecorder | None] = lambda: None,
+        clock: Callable[[], float] = monotonic,
     ) -> None:
         self.session = session
+        self._clock = clock
+        # 직전 재생이 끝나길 기다리느라 시작을 미룬 작품이 있는지. 재생이 끝나거나 대기가 만료되면 다시 판단한다.
+        self._deferred = False
+        self._wake: asyncio.TimerHandle | None = None
         self._get_recorder = get_recorder
         self._send_event = send_event
         self._send_binary = send_binary
@@ -78,12 +84,17 @@ class AutoCommentary:
     def on_playback_end(self, turn_id: str) -> None:
         """현재 자동해설 턴의 재생이 끝났을 때만 그 작품을 완료로 기록한다. 그 밖의 turn_id는 무시한다."""
         session = self.session
-        if not self._is_current_auto_turn(turn_id):
-            return
-        artwork_id = session.auto_turn_artwork_id
-        session.auto_turn_id = session.auto_turn_artwork_id = None
-        if artwork_id is not None:
-            session.auto_done.add(artwork_id)
+        released = session.clear_playback(turn_id)  # 사용자 턴의 재생 완료도 다음 자동해설을 풀어 준다.
+        try:
+            if not self._is_current_auto_turn(turn_id):
+                return
+            artwork_id = session.auto_turn_artwork_id
+            session.auto_turn_id = session.auto_turn_artwork_id = None
+            if artwork_id is not None:
+                session.auto_done.add(artwork_id)
+        finally:
+            if released:
+                self._schedule_resume()
 
     def on_playback_abort(self, turn_id: str, outcome: str, reason: str) -> bool:
         """Web 재생이 끝까지 가지 못했다는 통지. 처리했으면 True.
@@ -93,6 +104,14 @@ class AutoCommentary:
         작품별 오류 횟수(auto_attempts)에 한 번 반영한다. 이후 사용자 발화·후보 request가 와도
         이 턴 때문에 제공 처리되지 않도록 현재 자동해설 턴 상태를 비운다.
         """
+        session = self.session
+        released = session.clear_playback(turn_id)
+        handled = self._on_auto_playback_abort(turn_id, outcome, reason)
+        if released:
+            self._schedule_resume()
+        return handled
+
+    def _on_auto_playback_abort(self, turn_id: str, outcome: str, reason: str) -> bool:
         session = self.session
         if not self._is_current_auto_turn(turn_id):
             logger.info(
@@ -127,7 +146,57 @@ class AutoCommentary:
         if artwork_id is not None:
             session.auto_done.add(artwork_id)
 
+    def close(self) -> None:
+        """연결이 끝났다. 예약한 재개를 취소한다."""
+        self._deferred = False
+        if self._wake is not None:
+            self._wake.cancel()
+            self._wake = None
+
     # --- 내부 규칙 ------------------------------------------------------------------
+
+    def _playback_pending(self) -> bool:
+        """직전 턴의 재생 완료 신호를 아직 기다려야 하는지. 한계 시각이 지나면 대기를 끝낸다."""
+        session = self.session
+        if session.playback_turn_id is None:
+            return False
+        if self._clock() >= session.playback_deadline:
+            logger.warning(
+                "playback end timeout: session_id=%s turn_id=%s", session.session_id, session.playback_turn_id
+            )
+            session.playback_turn_id = None
+            return False
+        return True
+
+    def _defer(self) -> None:
+        """재생이 끝나거나 대기가 만료될 때 다시 시작을 판단하도록 예약한다."""
+        self._deferred = True
+        if self._wake is not None:
+            self._wake.cancel()
+        delay = max(0.0, self.session.playback_deadline - self._clock()) + 0.01
+        self._wake = asyncio.get_running_loop().call_later(delay, self._schedule_resume)
+
+    def _schedule_resume(self) -> None:
+        if not self._deferred:
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(self._resume())
+        except RuntimeError:
+            return
+        task.add_done_callback(_consume_task_result)
+
+    async def _resume(self) -> None:
+        async with self._lock:
+            if not self._deferred or self._playback_pending():
+                return
+            self._deferred = False
+            if self._wake is not None:
+                self._wake.cancel()
+                self._wake = None
+            try:
+                await self._on_confirmed()
+            except Exception:
+                logger.exception("자동해설 재개 실패: session_id=%s", self.session.session_id)
 
     def _is_current_auto_turn(self, turn_id: str) -> bool:
         session = self.session
@@ -170,6 +239,9 @@ class AutoCommentary:
             return
         if session.turn_active or self._get_voice() is None:
             return  # 사용자 턴을 끊지 않는다. 음성 설정이 없으면 시작하지 않는다.
+        if self._playback_pending():
+            self._defer()  # 직전 답변이 아직 재생 중일 수 있다. 끝나면 이 작품으로 다시 판단한다.
+            return
         await self._start_turn(artwork_id)
 
     async def _cancel_auto_turn(self) -> None:
@@ -187,8 +259,8 @@ class AutoCommentary:
     async def _maybe_notify_unknown(self) -> None:
         session = self.session
         voice = self._get_voice()
-        if session.unknown_notified or voice is None or session.turn_active:
-            return
+        if session.unknown_notified or voice is None or session.turn_active or self._playback_pending():
+            return  # 재생 중이면 시작하지 않는다. 프레임마다 다시 판단하므로 따로 예약하지 않는다.
         session.unknown_notified = True  # auto_done에는 넣지 않는다.
         await self._start_turn(None)
 

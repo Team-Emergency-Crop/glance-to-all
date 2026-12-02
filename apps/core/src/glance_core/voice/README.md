@@ -29,6 +29,8 @@ GEMINI_TTS_VOICE=Kore
 VOICE_TIMEOUT_SECONDS=30
 ```
 
+`PLAYBACK_END_GRACE_SECONDS`(선택, 기본 10, 0 초과 600 이하, 단위 초)는 턴 종료 후 Web의 재생 완료 신호(`playback_end`·`playback_abort`)를 기다리는 여유로, 남은 재생 길이에 더해 한계 시각을 정하며 이 시각까지 신호가 없으면 자동 해설이 다시 시작될 수 있다.
+
 저장소는 `.env`를 자동으로 읽지 않습니다. 아래 명령은 **프로젝트 루트 PowerShell**에서
 `--env-file`로 이 파일을 명시적으로 읽습니다. `GEMINI_API_KEY`를 직접 사용하며
 다른 용도의 `GOOGLE_API_KEY`나 Vertex AI 설정으로 자동 전환하지 않습니다.
