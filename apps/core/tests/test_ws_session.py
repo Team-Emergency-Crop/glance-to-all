@@ -19,7 +19,7 @@ class SessionSocketTest(unittest.TestCase):
         self.addCleanup(context.__exit__, None, None, None)
         created = self.ws.receive_json()
         self.assertEqual(set(created), {"type", "session_id", "mode", "capabilities"})
-        self.assertEqual(created["capabilities"], {"text_input": True, "candidate_input": True})
+        self.assertEqual(created["capabilities"], {"text_input": True, "candidate_input": True, "client_metrics": True})
         self.assertEqual(created["type"], "session.created")
 
     def expect_event(self, event_type):
@@ -63,6 +63,22 @@ class SessionSocketTest(unittest.TestCase):
         error = self.ws.receive_json()
         self.assertEqual(error["code"], "UNSUPPORTED_EVENT")
         self.assertIn("speech_start", error["message"])
+
+    def test_client_metrics_is_accepted_silently_and_recorded(self):
+        recorded = []
+        app.state.turn_recorder = type("Recorder", (), {"record": lambda _self, row: recorded.append(row)})()
+        self.addCleanup(setattr, app.state, "turn_recorder", None)
+        self.ws.send_json({
+            "type": "client_metrics", "turn_id": "T1", "client_utterance_id": "U1", "input_mode": "aiui_stt",
+            "status": "completed", "timings": {"stop_to_submit_ms": 640.25}, "counts": {"underrun_count": 0},
+        })
+        self.ping_ok()  # 응답 이벤트가 없으므로 다음 메시지가 바로 pong이다.
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual((recorded[0].turn_id, recorded[0].timings), ("T1", {"stop_to_submit_ms": 640.25}))
+        self.ws.send_json({"type": "client_metrics", "input_mode": "aiui_stt", "status": "completed",
+                           "timings": {"Bad-Key": 1}})
+        self.assertEqual(self.ws.receive_json()["code"], "UNSUPPORTED_EVENT")
+        self.assertEqual(len(recorded), 1)
 
     def test_speech_start_issues_turn_id(self):
         first = self.start("U1")

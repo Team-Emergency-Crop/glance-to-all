@@ -43,6 +43,19 @@ CREATE TABLE IF NOT EXISTS turn_records (
     timings TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_turn_records_turn ON turn_records (session_id, turn_id);
+CREATE TABLE IF NOT EXISTS client_metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    turn_id TEXT,
+    client_utterance_id TEXT,
+    input_mode TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    timings TEXT NOT NULL,
+    counts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_client_metrics_turn ON client_metrics (session_id, turn_id);
 """
 
 
@@ -59,6 +72,21 @@ class TurnRecord:
     reason: str | None = None  # 취소 사유(barge_in 등) 또는 오류 코드(INVALID_AUDIO 등)
     sources: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
+    ts: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+
+
+@dataclass
+class ClientMetricsRecord:
+    """클라이언트가 client_metrics로 보낸 한 턴의 측정(클라이언트 시계 기준 ms). turn_records와 (session_id, turn_id)로 잇는다."""
+
+    session_id: str
+    input_mode: str
+    status: str
+    turn_id: str | None = None
+    client_utterance_id: str | None = None
+    reason: str | None = None
+    timings: dict[str, float] = field(default_factory=dict)
+    counts: dict[str, int] = field(default_factory=dict)
     ts: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
 
 
@@ -87,7 +115,7 @@ class TurnRecorder:
         path = os.environ.get(ENV_NAME, "").strip()
         return cls(path) if path else None
 
-    def record(self, row: TurnRecord) -> None:
+    def record(self, row: TurnRecord | ClientMetricsRecord) -> None:
         """큐에 넣고 바로 돌아온다. 큐가 가득 찼거나 이미 닫혔으면 버리고 이유만 남긴다."""
         with self._lock:
             if self._closed:
@@ -160,7 +188,17 @@ class TurnRecorder:
                 logger.warning("turn record close failed: %s", type(error).__name__)
 
     @staticmethod
-    def _insert(db: sqlite3.Connection, row: TurnRecord) -> None:
+    def _insert(db: sqlite3.Connection, row: TurnRecord | ClientMetricsRecord) -> None:
+        if isinstance(row, ClientMetricsRecord):
+            db.execute(
+                "INSERT INTO client_metrics (ts, session_id, turn_id, client_utterance_id, input_mode, status,"
+                " reason, timings, counts) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    row.ts, row.session_id, row.turn_id, row.client_utterance_id, row.input_mode, row.status,
+                    row.reason, json.dumps(row.timings), json.dumps(row.counts),
+                ),
+            )
+            return
         db.execute(
             "INSERT INTO turn_records (ts, session_id, turn_id, trigger, artwork_id, context_version,"
             " question, answer, status, reason, sources, timings) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",

@@ -241,6 +241,28 @@ export function createCoreSession({
       }
       return true;
     },
+    /**
+     * Sends one finished turn-metrics record when Core advertises capabilities.client_metrics.
+     * Best effort: a failure keeps the session and the record stays in local history.
+     */
+    sendClientMetrics(record) {
+      if (!ready() || capabilities.client_metrics !== true || !record || record.session_id !== sessionId) return false;
+      const timings = {};
+      for (const [key, value] of Object.entries(record.client ?? {})) {
+        if (/^[a-z0-9_]{1,48}$/.test(key) && Number.isFinite(value) && value >= 0) timings[key] = value;
+      }
+      const event = { type: "client_metrics", input_mode: record.input_mode, status: record.status, timings,
+        counts: { received_count: record.received_count, underrun_count: record.underrun_count } };
+      if (id(record.turn_id)) event.turn_id = record.turn_id;
+      if (id(record.client_utterance_id)) event.client_utterance_id = record.client_utterance_id;
+      if (typeof record.reason === "string" && record.reason) event.reason = record.reason.slice(0, 128);
+      for (const key of Object.keys(event.counts)) if (!integer(event.counts[key])) delete event.counts[key];
+      try {
+        const pending = socket.bufferedAmount;
+        if (typeof pending === "number" && !(pending >= 0 && pending <= SESSION_LIMITS.sendBacklogBytes)) return false;
+        return socket.send(JSON.stringify(event)) !== false;
+      } catch { return false; }
+    },
     /** For audio-input-js stopPlayback(id): local only, sends nothing. */
     beginUtterance(utteranceId) {
       output.stop();

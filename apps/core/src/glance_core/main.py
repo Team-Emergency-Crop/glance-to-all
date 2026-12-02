@@ -19,6 +19,7 @@ from glance_core.api.events import (
     CandidateDraftEvent,
     CandidateEndEvent,
     CandidateStartEvent,
+    ClientMetricsEvent,
     ErrorPayload,
     PingEvent,
     PlaybackAbortEvent,
@@ -45,7 +46,7 @@ from glance_core.orchestration.candidate_audio import (
     early_stt_enabled,
 )
 from glance_core.orchestration.sessions import SessionStore
-from glance_core.orchestration.turn_record import TurnRecorder
+from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecorder
 from glance_core.orchestration.voice_turn import run_transcribed_turn, run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
 
@@ -75,7 +76,8 @@ def describe_failure(error: BaseException) -> str:
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_EVENT_BYTES = 4096
 UNSUPPORTED_EVENT_MESSAGE = (
-    "현재 ping, speech_start, speech_end, question_text, speech_misfire, playback_end, playback_abort를 지원합니다. "
+    "현재 ping, speech_start, speech_end, question_text, speech_misfire, playback_end, playback_abort, "
+    "client_metrics를 지원합니다. "
     "candidate_start, candidate_end, candidate_cancel은 session.created의 "
     "capabilities.candidate_input이 true일 때만 처리합니다."
 )
@@ -324,7 +326,10 @@ async def session_socket(websocket: WebSocket):
         await send_json(
             SessionCreatedEvent(
                 session_id=session.session_id,
-                capabilities=Capabilities(text_input=True, candidate_input=candidate_enabled, early_stt=True if early_stt else None),
+                capabilities=Capabilities(
+                    text_input=True, candidate_input=candidate_enabled,
+                    early_stt=True if early_stt else None, client_metrics=True,
+                ),
             ).to_wire()
         )
         while True:
@@ -410,6 +415,16 @@ async def session_socket(websocket: WebSocket):
                         ),
                     )
                 )
+            elif isinstance(event, ClientMetricsEvent):
+                # 측정 기록만 남기고 턴 상태는 바꾸지 않는다. 기록 DB가 없으면 버린다(응답 없음).
+                recorder = getattr(websocket.app.state, "turn_recorder", None)
+                if recorder is not None:
+                    recorder.record(ClientMetricsRecord(
+                        session_id=session.session_id, turn_id=event.turn_id,
+                        client_utterance_id=event.client_utterance_id, input_mode=event.input_mode,
+                        status=event.status, reason=event.reason, timings=dict(event.timings),
+                        counts=dict(event.counts),
+                    ))
             elif isinstance(event, PlaybackEndEvent):
                 session.auto.on_playback_end(event.turn_id)
             elif isinstance(event, PlaybackAbortEvent):

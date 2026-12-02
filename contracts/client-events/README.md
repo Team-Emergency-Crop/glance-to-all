@@ -19,6 +19,10 @@
 | `candidate_end` | `client_utterance_id`, `byte_length` | 후보 PCM 길이 대조 후 의도 판정 |
 | `candidate_cancel` | `client_utterance_id` | 해당 후보를 폐기 |
 | `candidate_draft` | `client_utterance_id`, `byte_length` | `capabilities.early_stt === true`일 때 후보 STT 미리 시작 |
+| `client_metrics` | `turn_id?`, `client_utterance_id?`, `input_mode`, `status`, `reason?`, `timings`, `counts?` | `capabilities.client_metrics === true`일 때 턴 측정이 끝나면 한 번. 턴 기록 DB에만 남기고 응답 없음 |
+
+`client_metrics.timings`는 클라이언트 시계로 잰 구간(ms, 키 16개 이하)이며 서버 시각과 빼지 않는다.
+턴 기록 화면·JSONL은 같은 `session_id`·`turn_id`의 서버 `timings` 옆에 `client_metrics`로 보여 준다.
 
 `candidate_*`는 해설 턴을 유지한 채 후보 발화를 판별하기 위한 입력이다(설계: `docs/audio-intent-handoff.md`).
 후보 PCM은 `candidate_start` 뒤 binary 프레임으로 보내며, `candidate_end`로 전체 길이를 알린다.
@@ -33,7 +37,7 @@
 ```
 
 `session.created.capabilities.text_input === true`일 때 `question_text`를 사용한다. 없으면 미지원이다.
-현재 서버는 `text_input: true`와 후보 입력 지원 여부를 알린다. 기존 PCM/WAV 계약은 유지한다.
+현재 서버는 `text_input: true`, `client_metrics: true`와 후보 입력 지원 여부를 알린다. 기존 PCM/WAV 계약은 유지한다.
 
 `question_text.text`는 앞뒤 공백 제거 후 1~1,000자이고, 전체 이벤트는 UTF-8 4KiB 이하다.
 한 발화에 PCM과 텍스트를 섞으면 `INPUT_MODE_MISMATCH`로 해당 입력을 정리한다.
