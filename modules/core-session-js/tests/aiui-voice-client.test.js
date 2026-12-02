@@ -70,3 +70,41 @@ for (const finished of [false, true]) {
     } finally { await c.dispose(); }
   });
 }
+
+test("a finished record is sent to Core as client_metrics only when Core advertises it", async () => {
+  const sent = [], ctx = fakeContext();
+  let clock = 0;
+  const socket = { readyState: 1, send: wire => sent.push(JSON.parse(wire)), close() {} };
+  const engines = [];
+  const c = createAiuiVoiceClient({ url: "ws://test/ws/session", now: () => clock, includeTranscript: true,
+    createUtteranceId: () => "u1", createContext: () => ctx, createSocket: () => socket,
+    createRecognition: () => {
+      const r = { addEventListener(type, listener) { this[`on${type}`] = listener; },
+        start() { this.onstart(); }, stop() {}, abort() { this.onend(); } };
+      engines.push(r); return r;
+    },
+  });
+  const event = (seq, type, payload) => socket.onmessage({ data: JSON.stringify({ session_id: "s1", seq, type, payload }) });
+  c.connect();
+  socket.onmessage({ data: JSON.stringify({ type: "session.created", session_id: "s1",
+    capabilities: { text_input: true, client_metrics: true } }) });
+  await c.tap();
+  event(0, "turn_start", { turn_id: "t1", client_utterance_id: "u1", trigger: "user_speech" });
+  clock = 100; c.tap();
+  const segment = [{ transcript: "비공개 질문" }]; segment.isFinal = true;
+  engines[0].onresult({ results: [segment] }); clock = 150; engines[0].onend();
+  clock = 200; socket.onmessage({ data: frame(0) });
+  event(1, "turn_end", { turn_id: "t1", total_chunks: 1 });
+  clock = 300; ctx.sources[0].end();
+  const metrics = sent.filter(e => e.type === "client_metrics");
+  assert.equal(metrics.length, 1);
+  assert.equal(metrics[0].turn_id, "t1");
+  assert.equal(metrics[0].client_utterance_id, "u1");
+  assert.equal(metrics[0].status, "completed");
+  assert.equal(metrics[0].input_mode, "aiui_stt");
+  assert.equal(metrics[0].timings.stop_to_submit_ms, 50);
+  assert.equal(metrics[0].timings.submit_to_first_audio_ms, 50);
+  assert.ok(!JSON.stringify(metrics[0]).includes("비공개 질문"));
+  assert.ok(new TextEncoder().encode(JSON.stringify(metrics[0])).length <= 4096);
+  await c.dispose();
+});

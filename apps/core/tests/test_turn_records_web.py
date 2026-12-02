@@ -2,15 +2,17 @@
 
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from glance_core.main import app
-from glance_core.orchestration.turn_record import TurnRecord, TurnRecorder
+from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecord, TurnRecorder
 
 PATH = "/team/turn-records"
 
@@ -92,6 +94,35 @@ class TurnRecordsWebTest(unittest.TestCase):
         self.assertEqual(rows[-1]["sources"], ["source"])
         self.assertEqual(rows[-1]["timings"], {"stt_ms": 10})
         self.assertNotIn("id", rows[-1])
+
+    def test_client_metrics_join_turn_in_page_and_download(self):
+        recorder = TurnRecorder(str(self.db_path))
+        try:
+            recorder.record(ClientMetricsRecord(
+                "session", "aiui_stt", "completed", turn_id="turn-25", client_utterance_id="u25",
+                timings={"stop_to_submit_ms": 812.5}, counts={"underrun_count": 0},
+            ))
+            recorder.record(ClientMetricsRecord("other", "aiui_stt", "completed", turn_id="turn-25"))
+        finally:
+            recorder.close()
+        page = self.client.get(PATH)
+        card = page.text.split('<section class="turn-card">', 1)[1].split("</section>", 1)[0]
+        self.assertIn("stop_to_submit_ms", card)
+        self.assertEqual(card.count("aiui_stt"), 1)  # 다른 세션의 같은 turn_id는 섞지 않는다.
+        rows = [json.loads(line) for line in self.client.get(PATH, params={"download": 1}).text.splitlines()]
+        self.assertEqual(rows[-1]["client_metrics"], [{
+            "input_mode": "aiui_stt", "status": "completed", "reason": None,
+            "timings": {"stop_to_submit_ms": 812.5}, "counts": {"underrun_count": 0},
+        }])
+        self.assertEqual(rows[0]["client_metrics"], [])
+
+    def test_database_without_client_metrics_table_still_renders(self):
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("DROP TABLE client_metrics")
+            db.commit()
+        self.assertEqual(self.client.get(PATH).status_code, 200)
+        rows = [json.loads(line) for line in self.client.get(PATH, params={"download": 1}).text.splitlines()]
+        self.assertEqual(rows[-1]["client_metrics"], [])
 
     def test_missing_database_is_not_created(self):
         missing = self.db_path.with_name("missing.db")

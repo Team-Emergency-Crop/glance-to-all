@@ -12,8 +12,13 @@ export function createAiuiVoiceClient({
   setTimer, clearTimer,
 }) {
   if (!["aiui_stt", "core_stt"].includes(inputMode)) throw new TypeError("Unknown input mode");
-  const metrics = createTurnMetrics({ now, inputMode, includeTranscript, onRecord });
   let session;
+  // Each finished record also goes to Core (turn records page) when the server supports it.
+  const record = r => {
+    if (session) session.sendClientMetrics(r);
+    if (onRecord) onRecord(r);
+  };
+  const metrics = createTurnMetrics({ now, inputMode, includeTranscript, onRecord: record });
   const observe = event => metrics.observe(event);
   const output = createCoreAudioOutput({ createContext, onMetric: observe,
     sendEvent: (event, ref) => session.sendEvent(event, ref),

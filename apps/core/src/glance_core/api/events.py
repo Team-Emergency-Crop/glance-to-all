@@ -96,6 +96,26 @@ class CandidateCancelEvent(BaseModel):
     client_utterance_id: str = Field(min_length=1, max_length=128)
 
 
+ClientMetricKey = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,48}$")]
+
+
+class ClientMetricsEvent(BaseModel):
+    """안경·Web이 한 턴(또는 버린 입력)의 측정을 끝냈을 때 한 번 보낸다. capabilities.client_metrics가 true일 때만 보낸다.
+
+    클라이언트 시계로 잰 구간(ms)이며 서버 시각과 빼지 않는다. 턴 기록 DB에만 남기고 응답은 없다.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["client_metrics"]
+    turn_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_utterance_id: str | None = Field(default=None, min_length=1, max_length=128)
+    input_mode: Literal["aiui_stt", "core_stt", "none"]
+    status: Literal["completed", "cancelled", "error", "discarded", "timed_out", "disconnected"]
+    reason: str | None = Field(default=None, min_length=1, max_length=128)
+    timings: dict[ClientMetricKey, Annotated[float, Field(ge=0, allow_inf_nan=False)]] = Field(max_length=16)
+    counts: dict[ClientMetricKey, Annotated[int, Field(ge=0)]] = Field(default_factory=dict, max_length=8)
+
+
 ClientEvent = Annotated[
     PingEvent
     | SpeechStartEvent
@@ -107,7 +127,8 @@ ClientEvent = Annotated[
     | CandidateStartEvent
     | CandidateEndEvent
     | CandidateDraftEvent
-    | CandidateCancelEvent,
+    | CandidateCancelEvent
+    | ClientMetricsEvent,
     Field(discriminator="type"),
 ]
 client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -162,6 +183,7 @@ class Capabilities(BaseModel):
     text_input: bool | None = None
     candidate_input: bool = False
     early_stt: bool | None = None  # 켠 연결만 true로 알린다. 꺼져 있으면 필드를 보내지 않는다(기존 wire와 같다).
+    client_metrics: bool | None = None  # client_metrics 이벤트를 받는 서버만 true. 없으면 클라이언트는 보내지 않는다.
 
 
 class SessionCreatedEvent(BaseModel):

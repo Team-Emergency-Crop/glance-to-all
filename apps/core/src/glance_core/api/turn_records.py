@@ -61,10 +61,36 @@ def _page(path: str, before: int | None, filters: dict[str, str]) -> list[sqlite
 
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with closing(_connect(path)) as db:
-        return db.execute(
+        rows = db.execute(
             f"SELECT {_COLUMNS} FROM turn_records{where} ORDER BY id DESC LIMIT ?",
             (*params, _PAGE_SIZE + 1),
         ).fetchall()
+        return rows, _client_metrics(db, rows[:_PAGE_SIZE])
+
+
+ClientMetrics = dict[tuple[str, str], list[dict]]
+
+
+def _client_metrics(db: sqlite3.Connection, rows: list[sqlite3.Row] | None = None) -> ClientMetrics:
+    """turn_records 행과 같은 (session_id, turn_id)의 클라이언트 측정. 표가 없는 이전 DB면 비어 있다."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'client_metrics'").fetchone() is None:
+        return {}
+    query = "SELECT session_id, turn_id, input_mode, status, reason, timings, counts FROM client_metrics"
+    params: list[str] = []
+    if rows is not None:
+        turn_ids = sorted({row["turn_id"] for row in rows})
+        if not turn_ids:
+            return {}
+        query += f" WHERE turn_id IN ({','.join('?' * len(turn_ids))})"
+        params = turn_ids
+    found: ClientMetrics = {}
+    for metric in db.execute(query + " ORDER BY id", params):
+        entry = {
+            "input_mode": metric["input_mode"], "status": metric["status"], "reason": metric["reason"],
+            "timings": json.loads(metric["timings"]), "counts": json.loads(metric["counts"]),
+        }
+        found.setdefault((metric["session_id"], metric["turn_id"]), []).append(entry)
+    return found
 
 
 def _download(path: str) -> StreamingResponse:
@@ -72,11 +98,13 @@ def _download(path: str) -> StreamingResponse:
     output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     try:
         with closing(_connect(path)) as db:
+            client = _client_metrics(db)
             for row in db.execute(f"SELECT {_COLUMNS} FROM turn_records ORDER BY id"):
                 record = dict(row)
                 del record["id"]
                 record["sources"] = json.loads(record["sources"])
                 record["timings"] = json.loads(record["timings"])
+                record["client_metrics"] = client.get((row["session_id"], row["turn_id"]), [])
                 output.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
         output.seek(0)
         return StreamingResponse(
@@ -94,8 +122,9 @@ def _text(value: object) -> str:
     return "—" if value is None or value == "" else escape(str(value))
 
 
-def _card(row: sqlite3.Row) -> str:
+def _card(row: sqlite3.Row, client: list[dict]) -> str:
     status = row["status"]
+    client_text = json.dumps(client, ensure_ascii=False) if client else None
     trigger = row["trigger"]
     recognition = "recognized" if row["artwork_id"] else "unrecognized"
     time = datetime.fromisoformat(row["ts"]).astimezone(_KST).strftime("%Y.%m.%d %H:%M:%S")
@@ -121,6 +150,7 @@ def _card(row: sqlite3.Row) -> str:
           <dt>턴 ID</dt><dd>{_text(row['turn_id'])}</dd>
           <dt>출처</dt><dd>{_text(row['sources'])}</dd>
           <dt>처리 시간</dt><dd>{_text(row['timings'])}</dd>
+          <dt>클라이언트 측정</dt><dd>{_text(client_text)}</dd>
         </dl>
       </details>
     </section>"""
@@ -144,10 +174,15 @@ def _page_url(filters: dict[str, str], before: int | None = None) -> str:
     return f"{_PATH}?{escape(urlencode(params))}" if params else _PATH
 
 
-def _render(rows: list[sqlite3.Row], before: int | None, filters: dict[str, str]) -> str:
+def _render(
+    page: tuple[list[sqlite3.Row], ClientMetrics], before: int | None, filters: dict[str, str]
+) -> str:
+    rows, client = page
     visible = rows[:_PAGE_SIZE]
     empty = "조건에 맞는 턴 기록이 없습니다." if filters else "표시할 턴 기록이 없습니다."
-    cards = "".join(_card(row) for row in visible) or f'<section class="empty">{empty}</section>'
+    cards = "".join(
+        _card(row, client.get((row["session_id"], row["turn_id"]), [])) for row in visible
+    ) or f'<section class="empty">{empty}</section>'
     selects = "".join(
         _filter_select(name, label, choices, filters.get(name, ""))
         for name, label, choices in (
