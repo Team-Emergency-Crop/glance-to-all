@@ -11,7 +11,7 @@ import httpx
 
 from glance.v1 import common_pb2
 
-from glance_core.rag import DisplaySummary, RagConfigurationError, SourcesFound, TextDelta, open_rag
+from glance_core.rag import ArtworkIdentificationRequired, DisplaySummary, RagConfigurationError, SourcesFound, TextDelta, open_rag
 from glance_core.rag.adapters import QdrantRoomScopeResolver
 from glance_core.rag.prompt import ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS
 from glance_core.rag.runtime import build_rag_service
@@ -616,11 +616,19 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertTrue(self.client.is_closed)
 
-    async def test_empty_and_unconfirmed_and_unmapped_are_distinct_generation_inputs(self):
+    async def test_unconfirmed_artwork_calls_only_jev_when_retrieval_is_required(self):
+        self.set_decision(search=True, rewrite=True)
+        async with self.open(retrieval_mode="dense", retrieval_policy="conditional", rewrite_mode="conditional",
+                             decision_api_key="decision-key") as service:
+            start = len(self.requests)
+            events = await self.collect(service, "UNKNOWN", include_display_summary=True, rerank_enabled=True)
+            self.assertEqual(events, [ArtworkIdentificationRequired()])
+            self.assertEqual([r.url.path for r in self.requests[start:]], ["/v1/systemone"])
+
+    async def test_empty_and_unmapped_are_distinct_generation_inputs(self):
         self.empty = True
-        async with self.open() as service:
+        async with self.open(retrieval_mode="dense") as service:
             for artwork, status, reason in (("art-1", "empty", None),
-                    ("UNKNOWN", "unavailable", "unconfirmed_artwork"),
                     ("unregistered", "unavailable", "unmapped_artwork")):
                 with self.subTest(artwork=artwork):
                     start = len(self.requests)

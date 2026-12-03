@@ -21,7 +21,11 @@ from .auto_commentary import PrecomputedIntro, PrecomputedIntroStore, load_preco
 from .config import RagConfigurationError, RagSettings, RetrievalPolicy, RewriteMode, SearchScope
 from .interfaces import AnswerGenerator, ArtworkResolver, DecisionModel, QueryRewriter, Retriever, RoomScopeResolver
 from .llm import close_stream
-from .schemas import AdditionalEvidenceScope, CoreRagEvent, Decision, DisplaySummary, Evidence, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalScope, RetrievalStatus, SourcesFound, TextDelta
+from .schemas import (
+    AdditionalEvidenceScope, ArtworkIdentificationRequired, CoreRagEvent, Decision, DisplaySummary,
+    Evidence, RagAdapterError, RagEvent, RagRequest, RetrievalResult, RetrievalScope, RetrievalStatus,
+    SourcesFound, TextDelta,
+)
 from .trace import TraceObserver, evidence_data, observe, observe_stage
 
 logger = logging.getLogger(__name__)
@@ -458,7 +462,7 @@ class RagService(RetrievalWorkflow):
         is_auto_commentary: bool = False,
         rerank_enabled: bool = False,
         include_display_summary: Literal[False] = False,
-    ) -> AsyncIterator[CoreRagEvent]: ...
+    ) -> AsyncIterator[CoreRagEvent | ArtworkIdentificationRequired]: ...
 
     @overload
     def stream_answer(
@@ -485,6 +489,7 @@ class RagService(RetrievalWorkflow):
         InsufficientEvidence는 Core에서 고정 안내문으로 대체되므로 발생시키지 않습니다.
         근거 부족도 LLM이 설명한 TextDelta로 반환합니다. 빈 질문은 무호출로 끝내고,
         CancelledError와 검색/생성 오류는 기존처럼 예외로 전파합니다.
+        검색이 필요하지만 작품이 미확정이면 ArtworkIdentificationRequired 한 건으로 종료합니다.
         사전 문안 미존재·언어/매핑 불일치는 기존 RAG로 돌아갑니다. JSONL 손상은 오류입니다.
         """
         if type(is_auto_commentary) is not bool:
@@ -515,6 +520,9 @@ class RagService(RetrievalWorkflow):
                 return
 
         retrieval = await self.retrieve(request, rerank_enabled=rerank_enabled)
+        if retrieval.status == RetrievalStatus.UNAVAILABLE and retrieval.reason == "unconfirmed_artwork":
+            yield ArtworkIdentificationRequired()
+            return
 
         # 검색 생략·근거 없음·검색 불가에서는 새로운 출처를 주장하지 않습니다.
         if retrieval.status == RetrievalStatus.FOUND:
