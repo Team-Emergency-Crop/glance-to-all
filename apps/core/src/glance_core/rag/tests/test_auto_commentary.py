@@ -13,7 +13,7 @@ from glance_core.rag.auto_commentary import PrecomputedIntroStore, load_precompu
 from glance_core.rag.catalog import CATALOG_ARTWORK_IDS
 from glance_core.rag.config import RagConfigurationError, RagSettings
 from glance_core.rag.retriever import StaticArtworkResolver
-from glance_core.rag.schemas import DisplaySummary, RetrievalStatus, SourcesFound, TextDelta
+from glance_core.rag.schemas import ArtworkIdentificationRequired, DisplaySummary, RetrievalStatus, SourcesFound, TextDelta
 from glance_core.rag.service import RagService
 from glance_core.rag.tests.fakes import (
     FakeDecisionModel, FakeGenerator, FakeRetriever, FakeRewriter, make_context, make_evidence,
@@ -178,12 +178,15 @@ class PrecomputedServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.generator.calls[-1][1].status, RetrievalStatus.FOUND)
         self.assertEqual(len(self.retriever.calls), 2)
 
-    async def test_unconfirmed_and_unmapped_preserve_existing_unavailable_behavior(self):
-        for artwork_id in ("", "UNKNOWN", "unmapped"):
+    async def test_intro_miss_distinguishes_unconfirmed_and_unmapped(self):
+        for artwork_id in ("", "UNKNOWN"):
             with self.subTest(artwork_id=artwork_id):
-                events = await self.collect(make_context(artwork_id), is_auto_commentary=True)
-                self.assertFalse(any(isinstance(event, SourcesFound) for event in events))
-                self.assertEqual(self.generator.calls[-1][1].status, RetrievalStatus.UNAVAILABLE)
+                events = await self.collect(make_context(artwork_id), is_auto_commentary=True, include_display_summary=True)
+                self.assertEqual(events, [ArtworkIdentificationRequired()])
+        self.assertEqual(self.generator.calls, [])
+        events = await self.collect(make_context("unmapped"), is_auto_commentary=True)
+        self.assertTrue(events and all(isinstance(event, TextDelta) for event in events))
+        self.assertEqual(self.generator.calls[0][1].reason, "unmapped_artwork")
         self.assertEqual(self.retriever.calls, [])
 
     async def test_changed_kb_mapping_does_not_serve_old_intro(self):

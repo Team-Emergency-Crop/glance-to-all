@@ -30,7 +30,15 @@ class DisplaySummary:
     summary: str
 
 
-RagEvent = CoreRagEvent | DisplaySummary
+@dataclass(frozen=True)
+class ArtworkIdentificationRequired:
+    """
+    검색에 필요한 작품이 미확정인 턴의 마지막 이벤트.
+    안내 문구는 Core에서 사용하는 문구를 사용하면 될 것 같습니다.
+    """
+
+
+RagEvent = CoreRagEvent | ArtworkIdentificationRequired | DisplaySummary
 
 
 class RagAdapterError(RuntimeError):

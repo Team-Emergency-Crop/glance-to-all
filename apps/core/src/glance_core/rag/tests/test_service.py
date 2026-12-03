@@ -8,7 +8,7 @@ from itertools import product
 
 from glance.v1 import common_pb2
 from glance_core.orchestration import rag_port
-from glance_core.rag import DisplaySummary, RagService, RagSettings
+from glance_core.rag import ArtworkIdentificationRequired, DisplaySummary, RagService, RagSettings
 from glance_core.rag.config import RagConfigurationError
 from glance_core.rag.llm import PromptAnswerGenerator, PromptQueryRewriter
 from glance_core.rag.retriever import StaticArtworkResolver
@@ -63,22 +63,44 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(texts, ["고려 시대의 ", "청자 기와입니다."])
         self.assertEqual(self.context.SerializeToString(), original)
 
-    async def test_missing_unknown_and_unmapped_artwork_use_llm_notice(self):
-        """검색 불가 사유를 LLM에 전달하고 검색/재작성/출처 표시는 생략한다."""
+    async def test_search_without_confirmed_artwork_only_yields_identification_event(self):
         rewriter = FakeRewriter()
-        service = self.service(self.baseline_settings(rewrite_mode="always"), rewriter=rewriter)
-        for artwork, reason in (("", "unconfirmed_artwork"), ("UNKNOWN", "unconfirmed_artwork"), ("missing", "unmapped_artwork")):
-            with self.subTest(artwork=artwork):
-                events = await collect(service.stream_answer(make_context(artwork), "설명해 주세요"))
-                self.assertTrue(events)
-                self.assertTrue(all(type(event) is rag_port.TextDelta for event in events))
-                result = self.generator.calls[-1][1]
-                self.assertEqual(result.status, RetrievalStatus.UNAVAILABLE)
-                self.assertEqual(result.reason, reason)
-                self.assertEqual(result.evidence, ())
+        decider = FakeDecisionModel(Decision(needs_retrieval=True, needs_rewrite=True))
+        service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="conditional"),
+                               decision_model=decider, rewriter=rewriter)
+        for artwork, display in product(("", "UNKNOWN", " unknown "), (False, True)):
+            with self.subTest(artwork=artwork, display=display):
+                context = make_context(artwork)
+                if not artwork:
+                    context.ClearField("artwork")
+                context.recent_dialogue.add(role=common_pb2.DIALOGUE_ROLE_ASSISTANT, text="이전에 보신 작품은 아테나상입니다.")
+                events = await collect(service.stream_answer(context, "지금 이 작품은 언제 만들었나요?",
+                                                             include_display_summary=display))
+                self.assertEqual(events, [ArtworkIdentificationRequired()])
+        self.assertEqual(len(decider.calls), 6)
         self.assertFalse(self.retriever.calls)
         self.assertFalse(rewriter.calls)
-        self.assertEqual(len(self.generator.calls), 3)
+        self.assertFalse(self.generator.calls)
+
+    async def test_unconfirmed_history_only_question_passes_history_to_generator(self):
+        context = make_context("")
+        context.ClearField("artwork")
+        previous = "아테나의 가슴 장식은 아이기스입니다."
+        context.recent_dialogue.add(role=common_pb2.DIALOGUE_ROLE_ASSISTANT, text=previous)
+        decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=True))
+        rewriter = FakeRewriter()
+        model = FakeTextModel(("가슴 장식은 아이기스입니다.",))
+        service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="conditional"),
+                               decision_model=decider, rewriter=rewriter, generator=PromptAnswerGenerator(model))
+        events = await collect(service.stream_answer(context, "방금 설명을 짧게 해줘."))
+        self.assertEqual(events, [rag_port.TextDelta("가슴 장식은 아이기스입니다.")])
+        self.assertEqual(len(decider.calls), 1)
+        self.assertEqual(len(model.calls), 1)
+        data = json.loads(model.calls[0][1])
+        self.assertEqual(data["retrieval"]["status"], "not_requested")
+        self.assertEqual(data["recent_dialogue"], [{"role": "assistant", "text": previous}])
+        self.assertFalse(rewriter.calls)
+        self.assertFalse(self.retriever.calls)
 
     async def test_display_summary_preserves_deltas_and_qualified_first_sentence(self):
         parts = ("높이는 3.", "5cm 정도였을 것으로 ", "추정됩니다.", " 다른 특징도 있습니다.")
@@ -325,7 +347,6 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             ("안녕하세요", "", (), RetrievalStatus.NOT_REQUESTED, None),
             ("요약해줘", "art-1", (), RetrievalStatus.NOT_REQUESTED, None),
-            ("언제 만들었나요?", "", (), RetrievalStatus.UNAVAILABLE, "unconfirmed_artwork"),
             ("언제 만들었나요?", "missing", (), RetrievalStatus.UNAVAILABLE, "unmapped_artwork"),
             ("언제 만들었나요?", "art-1", (), RetrievalStatus.EMPTY, None),
             ("어디에 썼나요?", "art-1", (make_evidence(),), RetrievalStatus.FOUND, None),
@@ -454,13 +475,16 @@ class RagServiceTests(unittest.IsolatedAsyncioTestCase):
         decider = FakeDecisionModel(Decision(needs_retrieval=False, needs_rewrite=True, retrieval_confidence=0.1, rewrite_confidence=0.1))
         service = self.service(self.baseline_settings(retrieval_policy="conditional", rewrite_mode="always"),
                                decision_model=decider, rewriter=rewriter)
-        for artwork in ("", "UNKNOWN", "missing"):
+        for artwork in ("", "UNKNOWN"):
             with self.subTest(artwork=artwork):
-                await collect(service.stream_answer(make_context(artwork), "질문"))
-                self.assertEqual(self.generator.calls[-1][1].status, RetrievalStatus.UNAVAILABLE)
+                events = await collect(service.stream_answer(make_context(artwork), "질문"))
+                self.assertEqual(events, [ArtworkIdentificationRequired()])
+        self.assertFalse(self.generator.calls)
+        await collect(service.stream_answer(make_context("missing"), "질문"))
+        self.assertEqual(len(self.generator.calls), 1)
+        self.assertEqual(self.generator.calls[0][1].reason, "unmapped_artwork")
         self.assertFalse(rewriter.calls)
         self.assertFalse(self.retriever.calls)
-        self.assertEqual(len(self.generator.calls), 3)
 
     async def test_unexpected_decider_bug_is_not_silently_recovered(self):
         """복구 대상 API 오류가 아닌 구현 버그를 정상 판단 실패로 숨기지 않는다."""
