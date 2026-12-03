@@ -2,7 +2,7 @@
 
 작품 문맥·질문·history를 받아 조건부 검색·질의 재작성의 필요 여부를 공통 판단자 Jev로 판단합니다.
 검색이 필요하면 Query Rewriting(Optional) → Retrieval → Reranking(Optional)을 수행하고,
-검색 여부와 관계없이 하나의 공통 LLM 생성기로 답변합니다. 설정별 실행 흐름은 구현되어 있으며,
+실시간 텍스트 답변은 공통 LLM 생성기가 작성합니다. 검색이 필요하지만 작품이 미확정이면 Core에 식별 필요 신호를 보냅니다.
 Qdrant·Embedding·Jev·Luna는 `adapters.py`의 비동기 HTTP 어댑터로 연결합니다.
 Core RAG 인스턴스는 `open_rag()`가 생성·종료하고, 실험실도 공통 조립 함수를 재사용합니다.
 `stream_answer(..., is_auto_commentary=True)`는 작품·언어가 일치하는 사전 해설을 먼저 사용합니다.
@@ -31,7 +31,15 @@ def stream_answer(
 - Core는 `await stream_answer(...)`가 아니라 반환된 이벤트 스트림을 순회합니다.
 - `question`은 현재 질문, `context.recent_dialogue`는 이전 대화입니다.
 - 입력 protobuf를 수정하지 않고 불변 `RagRequest`로 복사합니다. RAG는 세션·작품·턴 상태를 소유하지 않습니다.
-- 기본 호출은 Core 계약의 `TextDelta`, `SourcesFound`, `InsufficientEvidence`를 사용합니다.
+- `ArtworkIdentificationRequired`는 검색이 필요하나 작품 ID가 비었거나 `UNKNOWN`인 경우의 이벤트입니다.
+  `glance_core.rag`에서 import할 수 있으며 RAG는 이 이벤트 한 건으로 턴의 스트림을 종료합니다.
+  화면 요약을 요청한 경우에도 동일합니다. 이 분기에서는 재작성·KB 검색·답변 생성을 생략합니다.
+  조건부 정책의 Jev 판단은 앞서 수행되며, 검색 생략으로 판단한 이력 요약은 평소처럼 생성합니다.
+  `retrieval_policy=always`이면 작품 미확정 상태의 비어 있지 않은 질문은 모두 식별 필요 경로로 갑니다.
+- Core 연동 시 같은 이벤트 클래스를 입력 계약에 포함하고, 현재 질문 턴에서
+  `UNKNOWN_ARTWORK_MESSAGE`를 한 번 TTS로 전달합니다. 미식별 안내의 이력 처리는 Core가 담당합니다.
+  기존 `text_deltas()`는 이 신호를 무시하므로 RAG 변경과 Core 수신 처리를 함께 배포해야 음성 안내가 전달됩니다.
+- 텍스트와 출처는 Core 계약의 `TextDelta`, `SourcesFound`를 사용합니다.
   화면을 요청하는 호출자는 RAG 패키지의 `from glance_core.rag import DisplaySummary`로 화면 이벤트를 구분합니다.
 - `include_display_summary=True`이면 화면용 `DisplaySummary(title, summary)`를 턴당 최대 한 번 보냅니다.
   제목은 현재 작품명이며 누락된 경우 `None`입니다. 실시간 답변은 추가 모델 호출 없이 첫 문장을 사용합니다.
@@ -45,7 +53,7 @@ def stream_answer(
   RAG 실험실은 별도 HTTP 스트림으로 출처와 실제 검색 근거를 표시합니다.
 - `InsufficientEvidence` 타입은 기존 계약과의 호환성을 위해 export를 유지하지만, 이 서비스의
   정상 응답에서는 발생시키지 않습니다. Core가 이 이벤트를 고정 안내문으로 대체하고 종료하기 때문입니다.
-  근거 부족·작품 재확인·명확화도 공통 LLM이 생성한 `TextDelta`로 전달하므로 Core 수정이 필요 없습니다.
+  빈 검색 결과와 미매핑 작품에 대한 안내는 공통 LLM이 생성한 `TextDelta`로 전달합니다.
 - 빈 질문은 모델/검색 호출 없이 종료합니다. 이는 Core가 빈 STT를 건너뛰는 정책과 일치합니다.
 - `CancelledError`는 전파합니다. 검색·임베딩·재작성·생성 오류를 근거 부족으로 바꾸지 않습니다.
 
@@ -93,7 +101,8 @@ flowchart TD
     C -->|"검색 가능"| D["선택적 Query Rewriting"]
     D --> E["Retrieval + 선택적 Reranking"]
     E --> G
-    C -->|"작품 미확정·매핑 누락"| G
+    C -->|"매핑 누락"| G
+    C -->|"작품 미확정"| U["ArtworkIdentificationRequired → Core 안내"]
     G --> L["공통 LLM 생성기"]
     L --> T["TextDelta 스트림"]
 ```
@@ -123,7 +132,7 @@ flowchart TD
 직전 설명의 단순 반복과 억지 보충을 피하고, 관련 근거가 없는 경우에는 짧게 안내합니다.
 `empty`·`unavailable`·`not_requested`의 근거 사용 제한은 유지합니다.
 이전 답변의 표현 변경은 새로운 맥락을 추가하지 않고 1~2문장·100자 이내로 유도합니다.
-보완 설명이 필요 없는 단순 질문·작품 재확인도 더 짧게 답하며, 질문에 먼저 답하는 구어체 문단을 사용합니다.
+보완 설명이 필요 없는 단순 질문에는 더 짧게 답하며, 질문에 먼저 답하는 구어체 문단을 사용합니다.
 목록·마크다운·JSON·출처 ID/URL과 불필요한 서론·마무리는 발화 본문에서 제외합니다.
 이는 프롬프트상의 목표이며 코드가 강제하는 길이 제한은 아닙니다. 실제 모델의 길이 준수와
 TTS 재생 시간은 후속 API 연결 후 평가합니다. 일반 관람용 Core가 사용하는 `ANSWER_INSTRUCTIONS_FEW_SHOT`에는
@@ -136,7 +145,7 @@ Jev 어댑터의 `DecisionModel.decide(request)`는
 `needs_retrieval`은 새 사실을 답하거나 확인할 근거가 필요한지, `needs_rewrite`는 검색한다면
 질의의 생략·지칭 대상을 보완할 필요가 있는지 나타냅니다. 이는 정답이 Knowledge Base에 존재한다는 판단이 아닙니다.
 `RuleDecisionModel`과 키워드 기반 판단은 제거했습니다. 두 조건부 판단은 같은 Jev 결과를 공유하며,
-답변 생성은 항상 공통 생성기에 맡깁니다.
+텍스트 생성에 사용하는 질문·이력·근거는 아래 상태별로 구성합니다.
 
 각 `conditional` 판단은 자체 confidence를 `RAG_MIN_DECISION_CONFIDENCE`와 비교합니다.
 두 confidence의 최솟값으로 합치지 않습니다.
@@ -149,7 +158,7 @@ Jev 어댑터의 `DecisionModel.decide(request)`는
 
 고정 `always`/`off` 설정은 우선하며, 검색을 생략하면 재작성도 생략합니다.
 
-`AnswerGenerator.stream(request, retrieval)`은 `RetrievalResult`를 받습니다.
+`RagService.stream_answer()`는 `RetrievalResult`를 받아 미확정 안내 신호를 반환하거나 답변 생성기를 호출합니다.
 `llm.py`는 원질문·작품·언어·전체 `recent_dialogue`에 아래의 `retrieval` 상태와 `evidence`를
 추가한 JSON을 답변 생성 지침과 함께 전달합니다. 일반 관람에서는 few-shot을 사용하고,
 실험실에서는 실행별로 zero-shot(기본)과 few-shot을 선택합니다.
@@ -159,11 +168,10 @@ Jev 어댑터의 `DecisionModel.decide(request)`는
 | `not_requested` | 빈 목록 | 인사·history 요약 등 요청 처리. 새 전시품 사실을 임의로 보충하지 않음 |
 | `found` | 검색 근거 | 근거 기반 답변. 문서가 질문을 뒷받침하는지도 확인 |
 | `empty` | 빈 목록 | 검색했지만 근거를 찾지 못했음을 LLM이 안내 |
-| `unavailable` | 빈 목록 | 작품 미확정 또는 KB 매핑 누락을 LLM이 안내 |
+| `unavailable` | 빈 목록 | 작품 미확정은 `ArtworkIdentificationRequired`로 종료. 작품의 KB 매핑 누락은 LLM이 안내 |
 
 `unavailable`의 `retrieval.reason`은 `unconfirmed_artwork` 또는 `unmapped_artwork`입니다.
-이때는 검색·재작성을 호출하지 않습니다. UNKNOWN 작품의 새 해설을 만들지 않도록 프롬프트에서
-제한하며, 모델에는 재인식·자료 연결 부족 안내에 필요한 상태를 전달합니다.
+두 경우 모두 검색·재작성을 생략하고, 미매핑인 경우에만 자료 연결 부족 안내를 생성합니다.
 다른 상태의 reason은 `null`입니다. 잘못된 상태/근거 조합은 `RetrievalResult`가 거절합니다.
 DB/API 오류는 검색 결과 없음으로 바꾸지 않고 예외로 전파합니다.
 
@@ -283,7 +291,7 @@ Jev 어댑터를 연결하며, 실제 호출에는 유효한 키와 외부 서�
   API 어댑터는 공급자 SDK 오류를 `RagAdapterError`로 정규화합니다. 예상하지 못한 구현 오류와
   `CancelledError`는 전파하며, 검색·재작성·생성 단계의 장애를 이 fallback으로 숨기지 않습니다.
   confidence는 정답 확률이 아니며 임계값은 실제 질의로 평가해야 합니다.
-- 검색이 필요한데 작품이 없거나 `UNKNOWN`이면 검색 불가 상태를 전달해 LLM이 안내합니다.
+- 검색이 필요한데 작품이 없거나 `UNKNOWN`이면 작품 식별 필요 이벤트를 반환합니다.
   `StaticArtworkResolver`에 명시된 작품→KB `record_ids` 매핑이 없어도 검색 불가 상태를 전달합니다.
   Core `artwork_id`와 KB ID가 같다고 가정하지 않습니다.
 - 이전 답변의 표현 변경은 검색을 생략할 수 있지만, 기존 답변에 없는 사실을 추가하지 않도록 프롬프트로 제한합니다.
@@ -393,7 +401,7 @@ uv run --project apps/core --locked python -m unittest discover -s apps/core/src
 
 RAG 테스트는 정책 2×3 조합의 Jev 호출 수·두 판단값 적용·판단 실패 복구·폐기 설정 거절과,
 검색 모드별 호출·RRF·동일 전시실 필터·재정렬·입력 snapshot·Core 이벤트 타입 및
-인사·요약·근거 부족·작품 미확정 모두가 공통 LLM 경로를 거치는지 검사합니다.
+미확정 사실 질문의 생성 생략, 인사·이력 요약·근거 부족 안내의 생성 경로를 검사합니다.
 Core의 고정 안내 콜백이 호출되지 않는 것과 오류·취소·소비자 조기 종료도 검사합니다.
 기존 CI의 `apps/core/tests` 검색에는 이 디렉터리가
 포함되지 않으므로 RAG 테스트의 CI 연결은 후속 작업입니다.

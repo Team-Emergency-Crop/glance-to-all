@@ -4,11 +4,11 @@ import만으로 환경변수를 읽거나 외부 클라이언트를 생성하지
 """
 
 from .config import RagConfigurationError, RagSettings
-from .schemas import DisplaySummary, InsufficientEvidence, RagEvent, SourcesFound, TextDelta
+from .schemas import ArtworkIdentificationRequired, DisplaySummary, InsufficientEvidence, RagEvent, SourcesFound, TextDelta
 from .service import RagService
 from .runtime import open_rag
 
 __all__ = [
     "RagService", "RagSettings", "RagConfigurationError", "RagEvent",
-    "TextDelta", "SourcesFound", "InsufficientEvidence", "DisplaySummary", "open_rag",
+    "TextDelta", "SourcesFound", "InsufficientEvidence", "ArtworkIdentificationRequired", "DisplaySummary", "open_rag",
 ]
