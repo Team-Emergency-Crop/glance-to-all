@@ -30,7 +30,12 @@ class InsufficientEvidence:
     reason: str
 
 
-RagEvent = TextDelta | SourcesFound | InsufficientEvidence
+@dataclass(frozen=True)
+class ArtworkIdentificationRequired:
+    """검색이 필요한데 작품이 미확정인 턴의 마지막 이벤트. 안내 문구는 Core가 정한다."""
+
+
+RagEvent = TextDelta | SourcesFound | InsufficientEvidence | ArtworkIdentificationRequired
 
 
 class RagAnswerer(Protocol):
@@ -51,10 +56,12 @@ async def text_deltas(
     events: AsyncIterator[RagEvent],
     on_insufficient: Callable[[], str],
     on_sources: Callable[[list[str]], None] | None = None,
+    on_identification_required: Callable[[], str] | None = None,
 ) -> AsyncIterator[str]:
     """RagEvent 스트림에서 TextDelta 문자열만 내보낸다(iter_speech 입력용).
 
     InsufficientEvidence가 오면 on_insufficient()의 안내 문장을 한 번 내보내고 끝낸다.
+    ArtworkIdentificationRequired도 on_identification_required가 있으면 같은 방식으로 처리한다.
     SourcesFound는 on_sources가 있을 때만 그 콜백에 넘기고, 음성 출력에는 쓰지 않는다.
     """
     async for event in events:
@@ -65,4 +72,7 @@ async def text_deltas(
                 on_sources(list(event.sources))
         elif isinstance(event, InsufficientEvidence):
             yield on_insufficient()
+            return
+        elif isinstance(event, ArtworkIdentificationRequired) and on_identification_required is not None:
+            yield on_identification_required()
             return

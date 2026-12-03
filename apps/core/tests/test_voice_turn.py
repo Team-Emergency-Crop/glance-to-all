@@ -11,7 +11,10 @@ from glance.v1 import common_pb2
 from fake_rag import FakeRag
 from glance_core.orchestration.rag_port import TextDelta
 from glance_core.orchestration.sessions import SessionStore
-from glance_core.orchestration.voice_turn import INSUFFICIENT_EVIDENCE_MESSAGE, run_auto_turn, run_fixed_speech_turn, run_voice_turn
+from glance_core.orchestration.voice_turn import (
+    INSUFFICIENT_EVIDENCE_MESSAGE, UNKNOWN_ARTWORK_MESSAGE,
+    run_auto_turn, run_fixed_speech_turn, run_transcribed_turn, run_voice_turn,
+)
 from glance_core.voice import AudioFileResult, AudioPayload, PhraseSettings, TranscriptResult, VoiceError
 
 PCM = b"\x00\x00" * 160
@@ -259,6 +262,31 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(voice.synthesized), INSUFFICIENT_EVIDENCE_MESSAGE)
         self.assertEqual(self.out[-1][1]["type"], "turn_end")
         self.assertFalse(any(e["type"] == "error" for k, e in self.out if k == "event"))
+
+    async def test_identification_required_speaks_notice_and_keeps_it_out_of_history(self):
+        for kind in ("voice", "text"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.session.history.add_user("앞선 질문")
+                self.session.history.add_assistant("앞선 답")
+                turn_id = self.session.start_turn("U1")
+                voice = FakeVoice()
+                rag = FakeRag(unidentified=True)
+                if kind == "voice":
+                    await self.run_turn(voice, turn_id, rag)
+                else:
+                    await run_transcribed_turn(
+                        self.session, turn_id, voice.text, voice, rag, self.send_event, self.send_binary,
+                    )
+                self.assertEqual(voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE])
+                self.assertEqual([k for k, _ in self.out], ["event", "binary", "event"])
+                end = self.out[-1][1]
+                self.assertEqual(end["type"], "turn_end")
+                self.assertEqual(end["payload"]["total_chunks"], 1)
+                self.assertEqual(self.session.playback_turn_id, turn_id)
+                self.assertEqual(
+                    [m.text for m in self.session.history.snapshot()], ["앞선 질문", "앞선 답", voice.text]
+                )
 
     async def test_cancelled_turn_does_not_record_assistant(self):
         gate = asyncio.Event()

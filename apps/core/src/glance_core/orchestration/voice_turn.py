@@ -335,7 +335,7 @@ async def run_voice_turn(
     보내기 직전마다 현재 턴인지 확인해 취소·교체된 턴의 늦은 출력은 버린다.
     VoiceError와 그 밖의 예외는 error 이벤트로 바꾸며 재시도하지 않는다(그 밖의 예외는 INTERNAL_ERROR).
     CancelledError는 그대로 전파한다. 사용자 발화는 transcript 확정 시, 어시스턴트 답변은
-    turn_end까지 정상 완료했을 때만 session.history에 남긴다.
+    turn_end까지 정상 완료했을 때만 session.history에 남긴다(작품 미식별 안내는 남기지 않는다).
     """
 
     timings = _Timings()
@@ -442,15 +442,28 @@ async def _answer(
     trace.context_version = session.artwork.context_version
     session.history.add_user(question)
     timings.rag_started = monotonic()
+    unidentified = False
+
+    def identification_notice() -> str:
+        nonlocal unidentified
+        unidentified = True
+        session.unknown_notified = True  # 재생 뒤 UNKNOWN 프레임이 같은 안내를 다시 읽지 않게 한다.
+        # 미식별 안내로 끝나는 자동해설은 그 작품의 해설 제공으로 기록하지 않는다.
+        if session.auto_turn_id == turn_id:
+            session.auto_turn_artwork_id = None
+        return UNKNOWN_ARTWORK_MESSAGE
+
     deltas = text_deltas(
         rag.stream_answer(context, question, is_auto_commentary=is_auto_commentary),
         lambda: INSUFFICIENT_EVIDENCE_MESSAGE,
         lambda sources: trace.sources.extend(sources),
+        identification_notice,
     )
     answer = await _deliver(session, turn_id, deltas, voice, send_binary, emit, phrase_settings, timings, trace)
     if answer is None:
         return False
-    session.history.add_assistant(answer)
+    if not unidentified:
+        session.history.add_assistant(answer)
     return True
 
 

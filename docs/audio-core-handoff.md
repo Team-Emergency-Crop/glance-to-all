@@ -240,6 +240,7 @@ Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 - `playback_abort`의 `turn_id`가 현재 자동 해설 턴일 때만 처리한다. `stopped`는 그 작품을 `auto_done`에 넣고, `error`는 넣지 않고 `auto_attempts`만 1 늘린다.
 - 첫 인식이 UNKNOWN·UNCERTAIN(확정 작품 없음)이면 RAG 없이 고정 안내 "식별할 수 없습니다."를 TTS로 보낸다. NO_ARTWORK가 나오기 전까지 한 번만 보내며 `auto_done`에는 넣지 않는다.
   이 턴은 `trigger=auto_commentary`, `artwork_id=null`이다.
+- 질문 턴에서 RAG가 `ArtworkIdentificationRequired`를 보내면 같은 안내를 TTS로 보내고 `turn_end`로 정상 종료한다. 사용자 질문은 history에 남기고 안내는 넣지 않는다. 재생 대기는 다른 답변과 같다. 이 안내도 `NO_ARTWORK` 전까지의 미식별 안내 한 번으로 세어, 재생 뒤 UNKNOWN·UNCERTAIN 관측이 같은 문구를 다시 읽지 않는다.
 - 음성 설정(`GEMINI_API_KEY`)이 없으면 해설 턴을 시작하지 않는다.
 - 확정·해제 기준은 환경 변수 `ARTWORK_CONFIRM_FRAMES`(기본 1)와 `ARTWORK_CLEAR_FRAMES`(기본 5)로 바꾼다. 세션을 만들 때 읽는다.
 
