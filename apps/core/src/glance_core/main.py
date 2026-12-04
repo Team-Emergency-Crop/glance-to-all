@@ -46,8 +46,9 @@ from glance_core.orchestration.candidate_audio import (
     early_stt_enabled,
 )
 from glance_core.orchestration.sessions import SessionStore
+from glance_core.orchestration.tts_audio import TtsAudioWriter
 from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecorder
-from glance_core.orchestration.voice_turn import run_transcribed_turn, run_voice_turn
+from glance_core.orchestration.voice_turn import default_phrase_settings, run_transcribed_turn, run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
 
 # [RAG 실험실] 기존 음성 세션과 별도의 라우터·메모리 실행부입니다.
@@ -108,6 +109,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         voice = None
     app.state.voice = voice
+    default_phrase_settings()  # 구절 설정은 기동 때 한 번 읽어, 잘못된 값의 경고를 바로 남긴다.
     # TURN_RECORD_DB가 비면 기록하지 않는다. 열지 못해도 Core는 기록 없이 뜬다.
     try:
         # SQLite 연결과 쓰기는 전용 스레드가 맡는다. 시작 때의 열기만 스레드에서 기다린다.
@@ -115,6 +117,12 @@ async def lifespan(app: FastAPI):
     except Exception as error:
         logger.warning("턴 기록을 시작하지 못했습니다(%s). 기록 없이 기동합니다.", type(error).__name__)
         app.state.turn_recorder = None
+    # TTS_AUDIO_DIR가 비면 저장하지 않는다. 폴더를 만들지 못해도 Core는 저장 없이 뜬다.
+    try:
+        app.state.tts_audio = await asyncio.to_thread(TtsAudioWriter.from_env)
+    except Exception as error:
+        logger.warning("TTS 음성 저장을 시작하지 못했습니다(%s). 저장 없이 기동합니다.", type(error).__name__)
+        app.state.tts_audio = None
 
     # [RAG 실험실] 설정·DB 미준비는 실험실 상태에서 표시하며 Core 기동은 유지합니다.
     app.state.rag_lab = await LabRuntime.from_env()
@@ -135,6 +143,9 @@ async def lifespan(app: FastAPI):
         recorder, app.state.turn_recorder = app.state.turn_recorder, None
         if recorder is not None:
             await recorder.aclose()
+        tts_audio, app.state.tts_audio = app.state.tts_audio, None
+        if tts_audio is not None:
+            await tts_audio.aclose()
         app.state.rag = None
         await rag_stack.aclose()
 
@@ -256,6 +267,7 @@ async def session_socket(websocket: WebSocket):
     store = websocket.app.state.sessions
     session = store.create()
     session.get_recorder = lambda: getattr(websocket.app.state, "turn_recorder", None)
+    session.tts_audio = getattr(websocket.app.state, "tts_audio", None)
     utterance_open = False
     utterance_id: str | None = None
     pcm: bytes | None = None

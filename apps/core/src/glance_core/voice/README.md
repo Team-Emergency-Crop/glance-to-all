@@ -31,6 +31,8 @@ VOICE_TIMEOUT_SECONDS=30
 
 `PLAYBACK_END_GRACE_SECONDS`(선택, 기본 10, 0 초과 600 이하, 단위 초)는 턴 종료 후 Web의 재생 완료 신호(`playback_end`·`playback_abort`)를 기다리는 여유로, 남은 재생 길이에 더해 한계 시각을 정하며 이 시각까지 신호가 없으면 자동 해설이 다시 시작될 수 있다.
 
+`TTS_FIRST_PHRASE_MIN_CHARS`(선택, 1 이상 `max_chars`(120) 미만의 정수)는 Core가 턴마다 첫 구절에만 적용하는 최소 글자 수(`PhraseSettings.first_min_chars`)이며, 이후 구절은 `min_chars`를 씁니다. 설정하지 않거나 빈 값·공백만 있는 값이면 경고 없이 첫 구절도 `min_chars`를 씁니다. 숫자가 아닌 값·범위를 벗어난 값은 경고 로그를 남기고 적용하지 않으며 기동은 계속합니다. 프로세스에서 한 번 읽으므로 변경하면 Core를 다시 시작해야 합니다. 호출부가 `phrase_settings`를 직접 넘기면 그 설정이 우선합니다.
+
 저장소는 `.env`를 자동으로 읽지 않습니다. 아래 명령은 **프로젝트 루트 PowerShell**에서
 `--env-file`로 이 파일을 명시적으로 읽습니다. `GEMINI_API_KEY`를 직접 사용하며
 다른 용도의 `GOOGLE_API_KEY`나 Vertex AI 설정으로 자동 전환하지 않습니다.
@@ -115,6 +117,7 @@ STT 내용·첫음절/말끝, TTS 청취 품질과 지연은 별도로 측정합
 | `min_chars` | 20자 | 이 길이 이상인 문장부호 경계에서 구절 확정 |
 | `max_chars` | 120자 | 길이 상한. 공백·쉼표 등을 우선하고, 없으면 상한에서 분할 |
 | `max_wait_seconds` | 0.8초 | 미확정 텍스트의 대기 기한. 만료하면 짧은 구절도 확정 |
+| `first_min_chars` | 없음(`min_chars` 사용) | 첫 구절에만 적용하는 최소 길이. Core에서는 `TTS_FIRST_PHRASE_MIN_CHARS`로 지정 |
 
 이 값은 최적화 전 실험값입니다. 길이는 Python 문자열 문자 수 기준이며, 현재 TTS 입력 상한에 맞춰 최대 1,000자까지 설정합니다.
 구절 앞뒤 공백은 제거합니다. 소수점·연속 문장부호·닫는 따옴표를 확인하기 위해 문장 끝에서는 다음 조각을 기다릴 수 있습니다.

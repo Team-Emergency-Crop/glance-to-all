@@ -1,6 +1,7 @@
 """턴이 끝날 때 한 줄을 서버 SQLite에 남긴다(표준 라이브러리 sqlite3만 사용).
 
 TURN_RECORD_DB가 비어 있으면 기록하지 않는다. 오디오·영상·API 키는 받지도 저장하지도 않는다.
+(서버가 보낸 TTS 음성 저장은 TTS_AUDIO_DIR로 따로 켜며 tts_audio.py가 맡는다.)
 질문·답변 본문은 DB에만 쓰고 logger에는 내지 않는다.
 쓰기는 전용 writer 스레드 하나가 상한 있는 큐에서 꺼내 직렬화한다. record()는 큐에 넣고 바로 돌아오며
 (취소 중인 task의 finally에서도 await 없이 끝난다) SQLite 잠금 대기는 이벤트 루프에 닿지 않는다.

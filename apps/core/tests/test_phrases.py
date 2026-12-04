@@ -60,10 +60,65 @@ class PhraseSplitterTests(unittest.TestCase):
         for options in [
             {"min_chars": 0}, {"min_chars": True}, {"max_chars": 10},
             {"max_chars": 1001}, {"max_wait_seconds": 0},
+            {"first_min_chars": 0}, {"first_min_chars": -1}, {"first_min_chars": True},
+            {"first_min_chars": 10.0}, {"first_min_chars": 120}, {"first_min_chars": 121},
             {"max_wait_seconds": float("nan")}, {"max_wait_seconds": float("inf")},
         ]:
             with self.subTest(options=options), self.assertRaises(ValueError):
                 PhraseSettings(**options)
+
+    def test_omitted_first_min_chars_keeps_default_behavior(self):
+        self.assertEqual(PhraseSettings().min_chars, 20)
+        self.assertIsNone(PhraseSettings().first_min_chars)
+        # 생략한 경우에는 min_chars == max_chars 설정도 계속 허용한다.
+        PhraseSettings(min_chars=12, max_chars=12)
+        text = "이 작품은 청자입니다. 고려 시대의 것입니다. 끝"
+        expected = ["이 작품은 청자입니다. 고려 시대의 것입니다.", "끝"]
+        self.assertEqual(self.collect(list(text)), expected)
+        self.assertEqual(self.collect(list(text), PhraseSettings(first_min_chars=20)), expected)
+
+    def test_first_min_chars_shortens_only_the_first_phrase(self):
+        text = "이 작품은 청자입니다. 고려의 것입니다. 비색이 아주 아름답습니다. 끝"
+        expected = ["이 작품은 청자입니다.", "고려의 것입니다. 비색이 아주 아름답습니다.", "끝"]
+        settings = PhraseSettings(first_min_chars=10)
+        self.assertEqual(self.collect([text], settings), expected)
+        self.assertEqual(self.collect(list(text), settings), expected)
+
+    def test_first_min_chars_applies_to_length_limit_only_once(self):
+        settings = PhraseSettings(min_chars=10, max_chars=12, first_min_chars=3)
+        splitter = PhraseSplitter(settings)
+        # 두 입력 모두 공백은 3자 뒤에만 있다. 첫 구절만 그 공백에서 끊는다.
+        self.assertEqual(splitter.feed("청자를 " + "가" * 8), ["청자를"])
+        self.assertEqual(splitter.flush(), "가" * 8)
+        self.assertEqual(splitter.feed("백자도 " + "나" * 8), ["백자도 " + "나" * 8])
+
+    def test_only_a_non_empty_flush_consumes_the_first_phrase(self):
+        sentence = "이 작품은 청자입니다. "
+        settings = PhraseSettings(first_min_chars=10)
+
+        splitter = PhraseSplitter(settings)
+        splitter.feed("  ")
+        self.assertEqual(splitter.flush(), "")
+        self.assertEqual(splitter.feed(sentence), ["이 작품은 청자입니다."])
+
+        # 대기 만료로 확정한 구절도 첫 구절이므로 이후에는 min_chars를 쓴다.
+        splitter = PhraseSplitter(settings)
+        splitter.feed("음")
+        self.assertEqual(splitter.flush(), "음")
+        self.assertEqual(splitter.feed(sentence), [])
+
+    def test_first_phrase_keeps_decimals_and_quotes_across_delta_boundaries(self):
+        settings = PhraseSettings(first_min_chars=10)
+        cases = [
+            # "42."와 "1" 사이에서 조각이 나뉘어도 첫 구절을 확정하지 않는다.
+            ("이 작품의 높이는 42.1cm입니다. 끝", ["이 작품의 높이는 42.1cm입니다.", "끝"]),
+            ('"이 작품은 청자입니다." 끝', ['"이 작품은 청자입니다."', "끝"]),
+        ]
+        for text, expected in cases:
+            for index in range(len(text) + 1):
+                with self.subTest(text=text, index=index):
+                    self.assertEqual(self.collect([text[:index], text[index:]], settings), expected)
+            self.assertEqual(self.collect(list(text), settings), expected)
 
     def test_invalid_delta_does_not_erase_pending_text(self):
         splitter = PhraseSplitter()

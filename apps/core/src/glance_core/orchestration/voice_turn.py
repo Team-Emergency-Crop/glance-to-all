@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from time import monotonic
 
 from pydantic import BaseModel
@@ -21,6 +22,7 @@ from glance_core.api.events import (
 )
 from glance_core.orchestration.rag_port import RagAnswerer, text_deltas
 from glance_core.orchestration.sessions import Session
+from glance_core.orchestration.tts_audio import TurnAudio
 from glance_core.orchestration.turn_context import build_turn_context
 from glance_core.orchestration.turn_record import TurnRecord, TurnRecorder
 from glance_core.voice import (
@@ -59,6 +61,30 @@ def playback_end_grace() -> float:
         logger.warning("invalid %s=%r: using default %.1fs", PLAYBACK_END_GRACE_ENV, raw, DEFAULT_PLAYBACK_END_GRACE_S)
         return DEFAULT_PLAYBACK_END_GRACE_S
     return value
+
+
+# 첫 구절에만 적용하는 TTS 최소 글자 수. 미설정이면 PhraseSettings.min_chars를 그대로 쓴다.
+FIRST_PHRASE_MIN_CHARS_ENV = "TTS_FIRST_PHRASE_MIN_CHARS"
+
+
+@lru_cache(maxsize=1)
+def default_phrase_settings() -> PhraseSettings:
+    """환경 변수를 반영한 구절 설정. 처음 한 번만 읽고 이후 모든 세션·턴이 같은 값을 쓴다.
+
+    미설정·빈 값·공백이면 기본 설정, 1 이상 max_chars 미만의 정수가 아니면 경고 후 기본 설정.
+    """
+    defaults = PhraseSettings()
+    raw = os.environ.get(FIRST_PHRASE_MIN_CHARS_ENV)
+    if raw is None or not raw.strip():
+        return defaults
+    try:
+        return PhraseSettings(first_min_chars=int(raw.strip()))
+    except ValueError:
+        logger.warning(
+            "invalid %s=%r: expected an integer from 1 to %d, not applying a first phrase minimum",
+            FIRST_PHRASE_MIN_CHARS_ENV, raw, defaults.max_chars - 1,
+        )
+        return defaults
 
 
 @contextmanager
@@ -149,6 +175,16 @@ def _record_turn(
         )
     except Exception as error:
         logger.warning("turn record failed: turn_id=%s error=%s", turn_id, type(error).__name__)
+
+
+def _save_audio(session: Session, turn_id: str, trigger: str, chunks: list[bytes]) -> None:
+    """전송한 TTS 청크를 저장 writer에 넘긴다. 실패해도 턴에는 영향을 주지 않는다."""
+    if session.tts_audio is None or not chunks:
+        return
+    try:
+        session.tts_audio.save(TurnAudio(session.session_id, turn_id, trigger, chunks))
+    except Exception as error:
+        logger.warning("tts audio failed: turn_id=%s error=%s", turn_id, type(error).__name__)
 
 
 def pack_audio_frame(
@@ -294,19 +330,26 @@ async def _deliver(
     chunks = 0
     audio_ms = 0.0
     first_sent_at: float | None = None
-    speech = iter_streamed_speech(collected(), synthesize, phrase_settings)
-    async with aclosing(speech) as phrases:
-        async for phrase in phrases:
-            if not session.is_current(turn_id):
-                return None
-            # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
-            if chunks == 0:
-                timings.values["server_first_audio_ms"] = timings.elapsed()
-                first_sent_at = monotonic()
-            with _at_stage("send"):
-                await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
-            chunks += 1
-            audio_ms += phrase.audio.duration_ms
+    speech = iter_streamed_speech(collected(), synthesize, phrase_settings or default_phrase_settings())
+    sent_audio: list[bytes] = []  # TTS_AUDIO_DIR가 켜졌을 때만, 전송을 마친 청크를 모은다.
+    try:
+        async with aclosing(speech) as phrases:
+            async for phrase in phrases:
+                if not session.is_current(turn_id):
+                    return None
+                # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
+                if chunks == 0:
+                    timings.values["server_first_audio_ms"] = timings.elapsed()
+                    first_sent_at = monotonic()
+                with _at_stage("send"):
+                    await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
+                if session.tts_audio is not None:
+                    sent_audio.append(phrase.audio.data)
+                chunks += 1
+                audio_ms += phrase.audio.duration_ms
+    finally:
+        # 취소·오류로 중단돼도 그때까지 보낸 분량은 저장한다.
+        _save_audio(session, turn_id, trace.trigger, sent_audio)
     # turn_end는 서버 전송이 끝났다는 뜻이며 Web 재생 완료가 아니다.
     if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks, timings=timings.snapshot())):
         if chunks and first_sent_at is not None:
