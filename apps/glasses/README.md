@@ -41,13 +41,20 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
   끝나지 않으면 실패로 처리하고 카메라 인스턴스를 새로 만든다. `app.json`에는 `CAMERA` 권한이 있다.
 - `config.js`: `FRAMES_ENABLED`(기본 `false`), `FRAME_HTTP_URL`(비우면 `CORE_WS`의 `wss://host/ws/session`에서 `https://host`로 유도,
   `ws`는 `http`. 경로 접두사가 필요하면 직접 지정), `FRAME_INTERVAL_MS`(기본 1000, 최소 100).
-  패키징할 때는 `--frames`, `--frame-http-url=URL`, `--frame-interval-ms=N`을 덧붙인다.
+  `VISION_ATTENTION`(기본 `true`)이면 주시할 때만 촬영한다(아래). `false`면 `FRAME_INTERVAL_MS`마다 촬영한다.
+  패키징할 때는 `--frames`, `--frame-http-url=URL`, `--frame-interval-ms=N`, `--no-vision-attention`을 덧붙인다.
 - 질문과 같은 `session_id`로 `POST /api/sessions/{session_id}/frames?frame_seq=N`(`image/jpeg`, 4MiB 이하)을 보낸다.
   `frame_seq`는 세션마다 0부터 증가한다. 요청이나 촬영이 진행 중이면 건너뛰고, 세션이 바뀌면 진행 중 요청을 버린다.
-- 페이지 `onShow`에서 시작하고 `onHide`·`onUnload`에서 중지한 뒤 카메라를 끈다. 선명도·센서 선별은 하지 않는다.
+- 주시 촬영(`VISION_ATTENTION`): 자이로·가속도 센서(100Hz)로 주시를 판정해 주시하는 동안만 촬영한다.
+  3장(200ms 간격) → 1초 → 3초, 같은 작품이 두 번 확정되면 3초 간격, NO_ARTWORK가 2번 연속이면 이번 주시를 멈추고 카메라를 끈다.
+  시선을 떼면 촬영을 멈추고 2초 뒤 카메라가 꺼진다. 업로더는 그대로 쓰고, 응답 본문은 `recognitionFetch`가 읽는다.
+  마지막 줄에 `세션 8자 · 작품(RECOGNIZED만) · 비전 대기/촬영/멈춤`을 표시한다.
+  자세한 규칙은 [Vision 캡처 모듈](../../modules/vision-capture-js/README.md)을 따른다.
+- 페이지 `onShow`에서 시작하고 `onHide`·`onUnload`에서 센서와 촬영을 중지한 뒤 카메라를 끈다.
 - 오류(HTTP 거절, 네트워크 실패, 15초 시간 초과, 크기 초과, 촬영 실패)는 페이지 데이터 `frameStatus`와
   `[gta-frame]` 로그에만 남는다. 화면에는 표시하지 않는다.
-- 미확인: 이 앱에서의 실기기 촬영·음성 동시 동작, AIUI `fetch`의 바이너리 본문·`AbortController` 지원, 실제 Core 업로드.
+- 실기기 확인(2026-12-05, 운영 Core): 세션 연결, 음성 질문, 주시에 따른 대기·촬영·멈춤, 인쇄물 작품 확정 후 자동 해설.
+  안경 AIUI가 0.20 rc이면 `wss` 연결이 실패한다(https는 됨). Hi Rokid → 설정 → 개발자 → AIUI "안경 리소스 업데이트" 후 재부팅하면 된다.
 
 Core에는 `question_text`를 처리하는 이 브랜치의 서버와 RAG·TTS 설정이 필요하다. `text_input: true`를
 알리지 않는 서버에는 텍스트 질문을 보내지 않는다. RAG/LLM 키를 안경 코드에 넣지 않는다.

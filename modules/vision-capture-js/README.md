@@ -39,6 +39,30 @@ const jpeg = await camera.captureJpeg();
 camera.close();
 ```
 
+## 주시 촬영 루프
+
+`attention-frame-loop.js`는 고정 간격 촬영 루프 대신 쓴다. 업로더(`submit`·`snapshot`)와 `captureJpeg`·`closeCamera`를 받는다.
+
+| 파일 | 역할 |
+| --- | --- |
+| `attention-gate.js` | 걷기·둘러보기·주시 판정. Web `apps/web/src/capture/attention.ts`와 같은 규칙. Rokid 자이로 축(beta=x, gamma=y) |
+| `capture-schedule.js` | 한 번의 주시에서 3장(200ms) → 1초 → 3초, 같은 작품 2회 확정 뒤 3초, NO_ARTWORK 2회면 중단 |
+| `attention-frame-loop.js` | 주시 중에만 촬영·업로드. `recognitionFetch()`로 업로더의 fetch를 감싸 응답(outcome)을 읽는다 |
+
+```js
+const recognitions = recognitionFetch();
+const uploader = createFrameUploader({ baseUrl, fetch: recognitions.fetch });
+const loop = createAttentionFrameLoop({ uploader, captureJpeg, closeCamera, takeRecognition: recognitions.take,
+  onResult: r => { /* r.recognition.outcome, artworkId(RECOGNIZED만) */ } });
+loop.start();                                        // onShow
+gyroscope.onreading = () => loop.pushMotion(Date.now(), lastAccel, { x, y, z });
+loop.stop();                                         // onHide·onUnload
+```
+
+- 세션이 없으면 촬영하지 않고, 다음 센서 값에서 세션이 생기면 시작한다.
+- NO_ARTWORK 2회 또는 촬영 실패 뒤에는 같은 주시에서 다시 시작하지 않고 다음 주시를 기다린다.
+- 실기기(2026-12-05, Rokid Glasses·운영 Core)에서 대기·촬영·멈춤 전환과 인쇄물 확정 → 자동 해설을 확인했다.
+
 ## 확인
 
 ```sh
@@ -46,4 +70,4 @@ node --test modules/vision-capture-js/tests/*.test.js
 ```
 
 PC 테스트는 AIUI API를 가짜로 바꿔 넣는다. `createImageBlob`의 Blob에서 바이트를 꺼내는 단계(`arrayBuffer()`)는
-AIUI 문서에 있지만 실기기 확인은 따로 필요하다.
+AIUI 문서에 있고, 실기기에서 ArrayBuffer(약 150KB) 업로드로 확인했다(2026-12-04).

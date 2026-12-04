@@ -20,6 +20,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.match(config, /FRAMES_ENABLED = false/);
     assert.match(config, /FRAME_HTTP_URL = ""/);
     assert.match(config, /FRAME_INTERVAL_MS = 1000/);
+    assert.match(config, /VISION_ATTENTION = true/);
     await access(join(target, "lib/ack-cue.js"));
     await access(join(target, "camera.js"));
     await access(join(target, "lib/recognition-input.js"));
@@ -30,7 +31,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     const appDir = fileURLToPath(new URL("../../../apps/glasses/", import.meta.url));
     for (const name of ["ack-cue.js", "audio-frame.js", "button-speech-input.js", "core-audio-output.js", "core-session.js",
       "recognition-input.js", "aiui-voice-client.js", "turn-metrics.js", "frame-uploader.js", "frame-capture-loop.js",
-      "capture-jpeg.js", "glasses-camera.js"]) {
+      "capture-jpeg.js", "glasses-camera.js", "attention-frame-loop.js", "attention-gate.js", "capture-schedule.js"]) {
       assert.equal(await readFile(join(target, "lib", name), "utf8"), await readFile(join(appDir, "lib", name), "utf8"),
         `${name}: run build-stt-agent.mjs --sync-lib after editing modules`);
     }
@@ -72,10 +73,11 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
 
     // Enabled frames follow the shared session and the page lifecycle.
     const framesDir = join(dir, "frames");
-    await buildAgent(framesDir, "wss://host/ws/session", "", "aiui_stt", false, { framesEnabled: true, frameIntervalMs: 500 });
+    await buildAgent(framesDir, "wss://host/ws/session", "", "aiui_stt", false, { framesEnabled: true, frameIntervalMs: 500, visionAttention: false });
     const built = await import(pathToFileURL(join(framesDir, "config.js")));
     assert.equal(built.FRAMES_ENABLED, true);
     assert.equal(built.FRAME_INTERVAL_MS, 500);
+    assert.equal(built.VISION_ATTENTION, false);
     const log = [];
     let sessionId = null, change;
     const framed = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config",
@@ -96,6 +98,43 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     framed.onUnload();
     assert.deepEqual(log, ["https://host", "interval 500", "start", "session s1", "stop", "close camera", "session null",
       "disconnect", "stop", "close camera", "session null", "dispose"]);
+
+    // Vision attention (default): the gated loop shares the uploader, reads results through the wrapped fetch,
+    // starts with the page and stops it with the camera; the uploader keeps following the session.
+    const gatedDir = join(dir, "gated");
+    await buildAgent(gatedDir, "wss://host/ws/session", "", "aiui_stt", false, { framesEnabled: true });
+    const gatedConfig = await import(pathToFileURL(join(gatedDir, "config.js")));
+    assert.equal(gatedConfig.VISION_ATTENTION, true);
+    const gatedLog = [];
+    let gatedSession = null, gatedChange, loopOptions;
+    const gatedScript = (await readFile(join(gatedDir, "pages/index/index.ink"), "utf8")).match(/<script setup>([\s\S]*?)<\/script>/)[1]
+      .replace(/^import .*;$/gm, "").replace("export default", "return");
+    const gated = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config",
+      "createFrameUploader", "httpBaseFromCoreWs", "createFrameCaptureLoop", "captureJpeg", "closeCamera",
+      "createAttentionFrameLoop", "recognitionFetch", gatedScript)({}, options => {
+      gatedChange = options.onChange;
+      return { connect() {}, session: { snapshot: () => ({ state: "ready", sessionId: gatedSession }) },
+        disconnect() { gatedLog.push("disconnect"); }, dispose() { gatedLog.push("dispose"); } };
+    }, "wss://host/ws/session", "", "aiui_stt", false, gatedConfig,
+    options => { gatedLog.push(`fetch ${typeof options.fetch}`); return { setSession: id => gatedLog.push(`session ${id}`) }; },
+    (await import(pathToFileURL(join(gatedDir, "lib/frame-uploader.js")))).httpBaseFromCoreWs,
+    () => { throw new Error("fixed loop must not be used"); }, () => {}, () => gatedLog.push("close camera"),
+    options => { loopOptions = options; return { start: () => gatedLog.push("start"), stop: () => gatedLog.push("stop"), pushMotion() {} }; },
+    () => ({ fetch: () => {}, take: () => null }));
+    gated.setData = values => Object.assign(gated.data, values);
+    gated.onLoad();
+    gated.onShow();
+    gatedSession = "s2"; gatedChange({ part: "session", state: "ready", sessionId: gatedSession });
+    assert.equal(gated.data.sessionShort, "s2");
+    loopOptions.onResult({ seq: 0, status: "sent", recognition: { outcome: "UNCERTAIN", artworkId: null, title: null } });
+    assert.equal(gated.data.artwork, "");
+    loopOptions.onResult({ seq: 1, status: "sent", recognition: { outcome: "RECOGNIZED", artworkId: "756_27555", title: "아테나/미네르바" } });
+    assert.equal(gated.data.artwork, "아테나/미네르바");
+    loopOptions.onState({ state: "capturing" });
+    assert.equal(gated.data.visionStatus, "촬영");
+    gated.onHide();
+    assert.equal(typeof loopOptions.takeRecognition, "function");
+    assert.deepEqual(gatedLog, ["fetch function", "start", "session s2", "stop", "close camera", "session null", "disconnect"]);
     await assert.rejects(buildAgent(join(dir, "bad-url"), "wss://host/ws/session", "", "aiui_stt", false, { frameHttpUrl: "wss://host" }));
     await assert.rejects(buildAgent(join(dir, "bad-interval"), "wss://host/ws/session", "", "aiui_stt", false, { frameIntervalMs: 0 }));
   } finally {

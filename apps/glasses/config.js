@@ -15,4 +15,6 @@ export const STABLE_MS = 150;
 export const FRAMES_ENABLED = false;
 // Core HTTP address for frames; empty derives it from CORE_WS (wss://host/ws/session -> https://host).
 export const FRAME_HTTP_URL = "";
+// true: capture only while the wearer aims (IMU), burst 3 → 1 s → 3 s, stop after 2 NO_ARTWORK. false: every FRAME_INTERVAL_MS.
+export const VISION_ATTENTION = true;
 export const FRAME_INTERVAL_MS = 1000;
