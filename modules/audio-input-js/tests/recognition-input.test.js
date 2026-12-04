@@ -330,3 +330,140 @@ test(`a recognition start that ${mode} before any start event releases input for
   assert.equal(input.snapshot().state, "recording");
 });
 }
+
+function earlyFixture({ rejectInterim = false, earlySubmit = true } = {}) {
+  const events = [], metrics = [], engines = [], timers = new Map();
+  const connection = { sessionId: "s", socket: { readyState: 1, send: wire => events.push(JSON.parse(wire)) } };
+  const input = createRecognitionInput({
+    getConnection: () => connection, isSupported: () => true, stopPlayback() {}, createUtteranceId: () => "u",
+    interimResults: true, earlySubmit, onMetric: m => metrics.push(m),
+    setTimer(fn, ms) { const key = {}; timers.set(key, { fn, ms }); return key; },
+    clearTimer(key) { timers.delete(key); },
+    createRecognition() {
+      const r = { addEventListener(type, listener) { this[`on${type}`] = listener; },
+        start() {
+          if (this.interimResults && rejectInterim) throw new DOMException("no interim", "NotSupportedError");
+          this.onstart();
+        },
+        stop() { this.stopped = true; }, abort() { this.aborted = true; } };
+      engines.push(r); return r;
+    },
+  });
+  const result = (finals, interim) => {
+    const parts = finals.map(t => Object.assign([{ transcript: t }], { isFinal: true }));
+    if (interim) parts.push(Object.assign([{ transcript: interim }], { isFinal: false }));
+    engines.at(-1).onresult({ results: parts });
+  };
+  const fire = ms => {
+    for (const [key, timer] of [...timers]) if (timer.ms === ms) { timers.delete(key); timer.fn(); }
+  };
+  const fireStable = () => fire(250), fireCap = () => fire(600);
+  return { input, events, metrics, engines, result, timers, fireStable, fireCap };
+}
+
+test("early submit waits briefly for trailing words, then sends final+interim text and ignores late results", async () => {
+  const f = earlyFixture();
+  await f.input.start();
+  assert.equal(f.engines[0].interimResults, true);
+  f.result(["이 작품은"], "누가 만들었");
+  f.input.submit();
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start"], "settle wait before sending");
+  f.result(["이 작품은"], "누가 만들었나요");
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start"], "still interim: keep waiting");
+  f.fireStable();
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start", "question_text"]);
+  assert.equal(f.events[1].text, "이 작품은 누가 만들었나요");
+  assert.equal(f.engines[0].aborted, true);
+  f.result(["이 작품은 누가 만들었나요?"]);
+  f.engines[0].onend();
+  assert.equal(f.events.length, 2);
+  assert.equal(f.input.snapshot().outcome, "submitted");
+  assert.equal(f.metrics.filter(m => m.type === "input_submitted").length, 1);
+  assert.equal(await f.input.start(), true);
+});
+
+test("early submit without any text yet falls back to waiting for the final result", async () => {
+  const f = earlyFixture();
+  await f.input.start();
+  f.input.submit();
+  assert.equal(f.engines[0].stopped, true);
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start"]);
+  f.result(["작가가 누구예요?"]);
+  f.engines[0].onend();
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start", "question_text"]);
+});
+
+test("a host that rejects interim results retries final-only and reports it", async () => {
+  const f = earlyFixture({ rejectInterim: true });
+  assert.equal(await f.input.start(), true);
+  assert.equal(f.engines[0].interimResults, false);
+  assert.equal(f.input.snapshot().state, "recording");
+  assert.ok(f.metrics.some(m => m.type === "interim_unsupported"));
+});
+
+test("without early submit, an interim tail is still submitted after the final end", async () => {
+  const f = earlyFixture({ earlySubmit: false });
+  await f.input.start();
+  f.result(["이 그림의"], "제목이 뭐예요");
+  f.input.submit();
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start"]);
+  f.engines[0].onend();
+  assert.equal(f.events[1].text, "이 그림의 제목이 뭐예요");
+});
+
+test("early submit sends at once when a final result arrives during the settle wait", async () => {
+  const f = earlyFixture();
+  await f.input.start();
+  f.result(["이 그림의"], "제목이 뭐");
+  f.input.submit();
+  f.result(["이 그림의", "제목이 뭐예요?"]);
+  assert.equal(f.events[1].text, "이 그림의 제목이 뭐예요?");
+  assert.equal(f.engines[0].aborted, true);
+  f.fireStable(); f.fireCap();
+  f.engines[0].onend();
+  assert.equal(f.events.length, 2);
+  assert.equal(f.input.snapshot().outcome, "submitted");
+});
+
+test("early submit sends immediately when the recognized text is already final", async () => {
+  const f = earlyFixture();
+  await f.input.start();
+  f.result(["작가가 누구예요?"]);
+  f.input.submit();
+  assert.equal(f.events[1].text, "작가가 누구예요?");
+});
+
+test("recognition ending during the settle wait submits the final text once", async () => {
+  const f = earlyFixture();
+  await f.input.start();
+  f.result([], "언제 그려진");
+  f.input.submit();
+  f.result(["언제 그려진 작품인가요"], "");
+  f.engines[0].onend();
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start", "question_text"]);
+  assert.equal(f.events[1].text, "언제 그려진 작품인가요");
+});
+
+test("Han characters in an unsettled early text wait for the final result instead of being sent", async () => {
+  const f = earlyFixture();
+  await f.input.start();
+  f.result([], "我多 지료로 만들어");
+  f.input.submit();
+  f.fireStable();
+  assert.deepEqual(f.events.map(e => e.type), ["speech_start"], "Han text is not stable enough to send");
+  f.fireCap();
+  assert.equal(f.engines[0].stopped, true, "falls back to the normal final-result wait");
+  f.result(["어떤 재료로 만들었어요?"]);
+  f.engines[0].onend();
+  assert.equal(f.events[1].text, "어떤 재료로 만들었어요?");
+});
+
+test("an early text that settles without Han during the wait is sent at once", async () => {
+  const f = earlyFixture();
+  await f.input.start();
+  f.result([], "我多");
+  f.input.submit();
+  f.result(["어떤 재료로 만들었어요?"]);
+  assert.equal(f.events[1].text, "어떤 재료로 만들었어요?");
+  assert.equal(f.metrics.find(m => m.type === "input_submitted").settle, "final");
+});

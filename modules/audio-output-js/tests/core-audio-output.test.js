@@ -356,3 +356,74 @@ test("a strict AIUI-like host resumes a suspended context through the statechang
   await output.dispose();
   assert.equal(context.listenerCount("statechange"), 0);
 });
+
+test("a local cue plays without reporting to Core, answer audio waits for it, and stop silences it", async () => {
+  const { output, context, events } = fixture();
+  await settle();
+  const lead = output.playCue(new ArrayBuffer(4800), 24000); // 0.1 s
+  assert.equal(lead, 30);
+  const cue = context.sources[0];
+  assert.equal(cue.at, 0.03);
+  assert.ok(Math.abs(cue.buffer.duration - 0.1) < 0.001);
+  output.receive(frame(0));
+  assert.ok(Math.abs(context.sources[1].at - 0.13) < 0.001, "answer starts after the cue");
+  assert.equal(output.snapshot().underrunCount, 0);
+  output.stop();
+  assert.equal(cue.stopped, true);
+  assert.deepEqual(events, []);
+});
+
+test("a cue is not played without a running context and never replaces turn state", () => {
+  const context = fakeContext();
+  const output = createCoreAudioOutput({ createContext: () => context, sendEvent: () => true });
+  assert.equal(output.playCue(new ArrayBuffer(480), 24000), null);
+  assert.equal(context.sources.length, 0);
+  assert.equal(output.snapshot().state, "idle");
+});
+
+function holdFixture() {
+  const timers = new Map();
+  const f = fixture({ holdFirstMs: 700,
+    setTimer(fn, ms) { const key = {}; timers.set(key, { fn, ms }); return key; },
+    clearTimer(key) { timers.delete(key); } });
+  const fire = () => { for (const [key, t] of [...timers]) { timers.delete(key); t.fn(); } };
+  return { ...f, timers, fire };
+}
+
+test("hold keeps the first chunk until the second arrives, then plays both back to back", async () => {
+  const { output, context, timers } = holdFixture();
+  await settle();
+  output.receive(frame(0));
+  assert.equal(context.sources.length, 0, "first chunk held");
+  assert.equal(timers.size, 1);
+  output.receive(frame(1));
+  assert.equal(timers.size, 0);
+  assert.equal(context.sources.length, 2);
+  assert.ok(Math.abs(context.sources[1].at - (context.sources[0].at + 0.01)) < 1e-9, "adjacent, no gap");
+  assert.equal(output.snapshot().underrunCount, 0);
+});
+
+test("hold releases at its limit or when the turn ends with a single chunk", async () => {
+  const a = holdFixture();
+  await settle();
+  a.output.receive(frame(0));
+  a.fire();
+  assert.equal(a.context.sources.length, 1, "released after holdFirstMs");
+  const b = holdFixture();
+  await settle();
+  b.output.receive(frame(0));
+  b.output.finish(ref(), 1);
+  assert.equal(b.context.sources.length, 1, "released by turn_end");
+  assert.equal(b.timers.size, 0);
+  b.context.sources[0].end();
+  assert.equal(b.output.snapshot().state, "completed");
+});
+
+test("stopping a held turn clears the hold timer and plays nothing", async () => {
+  const { output, context, timers } = holdFixture();
+  await settle();
+  output.receive(frame(0));
+  output.stop();
+  assert.equal(timers.size, 0);
+  assert.equal(context.sources.length, 0);
+});
