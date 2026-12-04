@@ -18,6 +18,8 @@ class PhraseSettings:
     min_chars: int = 20
     max_chars: int = 120
     max_wait_seconds: float = 0.8
+    # 첫 구절에만 적용하는 최소 길이. None이면 min_chars를 쓴다.
+    first_min_chars: int | None = None
 
     def __post_init__(self):
         if (
@@ -26,6 +28,11 @@ class PhraseSettings:
             or not 1 <= self.min_chars <= self.max_chars <= 1000
         ):
             raise ValueError("구절 길이는 1 <= min_chars <= max_chars <= 1000이어야 합니다.")
+        if self.first_min_chars is not None and (
+            type(self.first_min_chars) is not int
+            or not 1 <= self.first_min_chars < self.max_chars
+        ):
+            raise ValueError("첫 구절 길이는 1 <= first_min_chars < max_chars이어야 합니다.")
         if (
             type(self.max_wait_seconds) not in (int, float)
             or not math.isfinite(self.max_wait_seconds)
@@ -40,6 +47,13 @@ class PhraseSplitter:
     def __init__(self, settings: PhraseSettings | None = None):
         self.settings = settings or PhraseSettings()
         self._buffer = ""
+        self._first_emitted = False
+
+    @property
+    def _min_chars(self) -> int:
+        if self._first_emitted or self.settings.first_min_chars is None:
+            return self.settings.min_chars
+        return self.settings.first_min_chars
 
     @property
     def buffered_chars(self) -> int:
@@ -66,15 +80,15 @@ class PhraseSplitter:
                 # 다음 조각의 마침표·닫는 따옴표까지 확인한다. EOF/timeout은 flush한다.
                 if end == len(self._buffer):
                     continue
-            if len(self._buffer[:end].strip()) >= self.settings.min_chars:
+            if len(self._buffer[:end].strip()) >= self._min_chars:
                 return end
         return None
 
     def _length_end(self) -> int:
-        for index in range(self.settings.max_chars - 1, self.settings.min_chars - 2, -1):
+        for index in range(self.settings.max_chars - 1, self._min_chars - 2, -1):
             char = self._buffer[index]
             if char.isspace() or char in _SOFT_BREAKS:
-                if len(self._buffer[:index + 1].strip()) >= self.settings.min_chars:
+                if len(self._buffer[:index + 1].strip()) >= self._min_chars:
                     return index + 1
         return self.settings.max_chars
 
@@ -93,12 +107,15 @@ class PhraseSplitter:
             self._buffer = self._buffer[end:]
             if phrase:
                 phrases.append(phrase)
+                self._first_emitted = True
         return phrases
 
     def flush(self) -> str:
         """정상 종료 또는 대기 시간 만료 시 남은 구절을 확정한다."""
         phrase = self._buffer.strip()
         self._buffer = ""
+        if phrase:
+            self._first_emitted = True
         return phrase
 
 
