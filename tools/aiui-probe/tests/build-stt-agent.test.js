@@ -13,13 +13,17 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     const page = await readFile(join(target, "pages/index/index.ink"), "utf8");
     const config = await readFile(join(target, "config.js"), "utf8");
     assert.match(config, /INCLUDE_TRANSCRIPT = false/);
+    assert.match(config, /ACK_CUE = false/);
+    assert.match(config, /EARLY_SUBMIT = true/);
+    assert.match(config, /HOLD_FIRST_MS = 700/);
+    assert.match(config, /STABLE_MS = 150/);
     await access(join(target, "lib/recognition-input.js"));
     await access(join(target, "lib/audio-frame.js"));
     await access(join(target, "lib/turn-metrics.js"));
     const lib = await import(pathToFileURL(join(target, "lib/aiui-voice-client.js")));
     assert.equal(typeof lib.createAiuiVoiceClient, "function");
     const appDir = fileURLToPath(new URL("../../../apps/glasses/", import.meta.url));
-    for (const name of ["audio-frame.js", "button-speech-input.js", "core-audio-output.js", "core-session.js",
+    for (const name of ["ack-cue.js", "audio-frame.js", "button-speech-input.js", "core-audio-output.js", "core-session.js",
       "recognition-input.js", "aiui-voice-client.js", "turn-metrics.js"]) {
       assert.equal(await readFile(join(target, "lib", name), "utf8"), await readFile(join(appDir, "lib", name), "utf8"),
         `${name}: run build-stt-agent.mjs --sync-lib after editing modules`);
@@ -31,14 +35,19 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     const script = page.match(/<script setup>([\s\S]*?)<\/script>/)[1]
       .replace(/^import .*;$/gm, "").replace("export default", "return");
     let taps = 0, disconnected = 0, connects = 0, callbacks;
-    const factory = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", script);
+    const factory = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config", script);
     const screen = factory({}, options => {
       callbacks = options;
       return { connect() { connects++; }, session: { snapshot: () => ({ state: "ready" }) },
         prepare() {}, tap() { taps++; }, disconnect() { disconnected++; } };
-    }, "ws://localhost", "", "aiui_stt", false);
+    }, "ws://localhost", "", "aiui_stt", false, {});
     screen.setData = values => Object.assign(screen.data, values);
     screen.onLoad();
+    // An older config.js without the flags uses the measured final setting.
+    assert.equal(callbacks.ackCue, false);
+    assert.equal(callbacks.earlySubmit, true);
+    assert.equal(callbacks.holdFirstMs, 700);
+    assert.equal(callbacks.stableMs, 150);
     callbacks.onChange({ part: "input", state: "recording" });
     callbacks.onChange({ part: "output", state: "receiving" });
     callbacks.onChange({ part: "session", state: "ready", sessionId: "s1" });

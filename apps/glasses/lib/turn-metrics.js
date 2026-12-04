@@ -6,7 +6,7 @@ const copy = value => JSON.parse(JSON.stringify(value));
 /** One clock for client intervals; server durations are copied, never subtracted from client time. */
 export function createTurnMetrics({
   now, inputMode = "aiui_stt",
-  includeTranscript = false, onRecord = () => {}, limit = 200,
+  includeTranscript = false, onRecord = () => {}, limit = 200, flags = {},
 } = {}) {
   if (!Number.isInteger(limit) || limit < 1) throw new TypeError("Positive history limit required");
   const clientClock = now ? "injected_ms" : typeof globalThis.performance?.now === "function" ? "performance.now" : "Date.now";
@@ -27,7 +27,8 @@ export function createTurnMetrics({
       input_mode: e.trigger === "auto_commentary" ? "none" : inputMode,
       trigger: e.trigger ?? "user_speech", artwork_id: e.artworkId ?? null,
       status: "pending", reason: null, client: {}, server: {}, marks: { started: at },
-      received_count: 0, underrun_count: 0, history_evicted_before: evicted, client_clock: clientClock };
+      received_count: 0, underrun_count: 0, history_evicted_before: evicted, client_clock: clientClock,
+      flags: { ...flags } };
     if (includeTranscript) r.transcript = "";
     history.push(r); return r;
   }
@@ -43,6 +44,7 @@ export function createTurnMetrics({
     interval("submit_to_first_audio_ms", "submitted", "firstAudio");
     interval("submit_to_first_schedule_ms", "submitted", "firstSchedule");
     interval("receive_to_first_schedule_ms", "firstAudio", "firstSchedule");
+    interval("stop_to_cue_ms", "stopped", "cue");
     interval("turn_to_first_audio_ms", "started", "firstAudio");
     interval("total_ms", "started", "ended");
     try { onRecord(copy(r)); } catch { console.error("Turn metric sink failed; record retained in history"); }
@@ -78,6 +80,7 @@ export function createTurnMetrics({
         r.marks.lastAudio = at; r.received_count++;
       }
       if (e.type === "audio_scheduled" && finite(e.leadMs)) r.marks.firstSchedule ??= at + e.leadMs;
+      if (e.type === "cue_scheduled" && finite(e.leadMs)) r.marks.cue ??= at + e.leadMs;
       if (finite(e.underrunCount)) r.underrun_count = e.underrunCount;
       if (e.type === "input_discarded") {
         r.marks.ended = at;

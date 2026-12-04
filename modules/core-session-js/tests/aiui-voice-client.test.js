@@ -108,3 +108,97 @@ test("a finished record is sent to Core as client_metrics only when Core adverti
   assert.ok(new TextEncoder().encode(JSON.stringify(metrics[0])).length <= 4096);
   await c.dispose();
 });
+
+for (const spoken of [true, false]) {
+test(`ack cue ${spoken ? "plays at the submitting tap" : "is skipped for an empty question"}`, async () => {
+  const sent = [], records = [], engines = [], ctx = fakeContext();
+  let clock = 0;
+  const socket = { readyState: 1, send: wire => sent.push(JSON.parse(wire)), close() {} };
+  const c = createAiuiVoiceClient({ url: "ws://test/ws/session", now: () => clock, ackCue: "tap",
+    onRecord: r => records.push(r), createUtteranceId: () => "u1", createContext: () => ctx, createSocket: () => socket,
+    createRecognition: () => {
+      const r = { addEventListener(type, listener) { this[`on${type}`] = listener; },
+        start() { this.onstart(); }, stop() {}, abort() { this.onend(); } };
+      engines.push(r); return r;
+    },
+  });
+  const event = (seq, type, payload) => socket.onmessage({ data: JSON.stringify({ session_id: "s1", seq, type, payload }) });
+  c.connect(); socket.onmessage({ data: JSON.stringify({ type: "session.created", session_id: "s1", capabilities: { text_input: true } }) });
+  await c.tap();
+  event(0, "turn_start", { turn_id: "t1", client_utterance_id: "u1", trigger: "user_speech" });
+  await new Promise(resolve => setImmediate(resolve));
+  if (spoken) {
+    const segment = [{ transcript: "질문" }]; segment.isFinal = true;
+    engines[0].onresult({ results: [segment] });
+  }
+  clock = 100; c.tap();
+  assert.equal(ctx.sources.length, spoken ? 1 : 0, "cue at the tap only when speech was recognized");
+  clock = 150; engines[0].onend();
+  assert.equal(ctx.sources.length, spoken ? 1 : 0, "no second cue at the final result");
+  if (spoken) {
+    clock = 200; socket.onmessage({ data: frame(0) });
+    assert.ok(ctx.sources[1].at >= ctx.sources[0].at + ctx.sources[0].buffer.duration - 1e-9, "answer after the cue");
+    event(1, "turn_end", { turn_id: "t1", total_chunks: 1 });
+    clock = 300; ctx.sources[1].end();
+    assert.equal(records[0].client.stop_to_cue_ms, 30);
+  }
+  await c.dispose();
+});
+}
+
+test("answer-mode cue plays when the first answer audio arrives and the answer follows it", async () => {
+  const sent = [], records = [], engines = [], ctx = fakeContext();
+  let clock = 0;
+  const socket = { readyState: 1, send: wire => sent.push(JSON.parse(wire)), close() {} };
+  const c = createAiuiVoiceClient({ url: "ws://test/ws/session", now: () => clock, ackCue: true,
+    onRecord: r => records.push(r), createUtteranceId: () => "u1", createContext: () => ctx, createSocket: () => socket,
+    createRecognition: () => {
+      const r = { addEventListener(type, listener) { this[`on${type}`] = listener; },
+        start() { this.onstart(); }, stop() {}, abort() { this.onend(); } };
+      engines.push(r); return r;
+    },
+  });
+  const event = (seq, type, payload) => socket.onmessage({ data: JSON.stringify({ session_id: "s1", seq, type, payload }) });
+  c.connect(); socket.onmessage({ data: JSON.stringify({ type: "session.created", session_id: "s1", capabilities: { text_input: true } }) });
+  await c.tap();
+  event(0, "turn_start", { turn_id: "t1", client_utterance_id: "u1", trigger: "user_speech" });
+  await new Promise(resolve => setImmediate(resolve));
+  const segment = [{ transcript: "질문" }]; segment.isFinal = true;
+  engines[0].onresult({ results: [segment] });
+  clock = 100; c.tap(); clock = 150; engines[0].onend();
+  assert.equal(ctx.sources.length, 0, "no cue at the tap in answer mode");
+  clock = 2000; socket.onmessage({ data: frame(0) });
+  assert.equal(ctx.sources.length, 2, "cue and first answer chunk");
+  const [cue, answer] = ctx.sources;
+  assert.ok(answer.at >= cue.at + cue.buffer.duration - 1e-9, "answer starts after the cue");
+  socket.onmessage({ data: frame(1) });
+  assert.equal(c.output.snapshot().underrunCount, 0);
+  event(1, "turn_end", { turn_id: "t1", total_chunks: 2 });
+  clock = 3000; ctx.sources[1].end(); ctx.sources[2].end();
+  assert.equal(records[0].status, "completed");
+  assert.equal(records[0].client.stop_to_cue_ms, 1930);
+  // An auto commentary turn gets no cue.
+  event(2, "turn_start", { turn_id: "t2", trigger: "auto_commentary" });
+  await new Promise(resolve => setImmediate(resolve));
+  const before = ctx.sources.length;
+  socket.onmessage({ data: frame(0, { turn_id: "t2" }) });
+  assert.equal(ctx.sources.length, before + 1);
+  await c.dispose();
+});
+
+test("experiment flags travel with client_metrics counts", async () => {
+  const sent = [], ctx = fakeContext();
+  const socket = { readyState: 1, send: wire => sent.push(JSON.parse(wire)), close() {} };
+  const c = createAiuiVoiceClient({ url: "ws://test/ws/session", now: () => 0, earlySubmit: true, holdFirstMs: 700,
+    createUtteranceId: () => "u1", createContext: () => ctx, createSocket: () => socket,
+    createRecognition: () => ({ addEventListener(type, listener) { this[`on${type}`] = listener; },
+      start() { this.onstart(); }, stop() {}, abort() { this.onend(); } }),
+  });
+  c.connect();
+  socket.onmessage({ data: JSON.stringify({ type: "session.created", session_id: "s1", capabilities: { text_input: true, client_metrics: true } }) });
+  await c.tap();
+  c.input.cancel();
+  const metric = sent.find(e => e.type === "client_metrics");
+  assert.deepEqual(metric.counts, { received_count: 0, underrun_count: 0, early_submit: 1, ack_cue: 0, hold_first_ms: 700, stable_ms: 250 });
+  await c.dispose();
+});

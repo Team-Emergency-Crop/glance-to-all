@@ -1,16 +1,28 @@
-/** Tap start / tap submit, using AIUI SpeechRecognition instead of uploading PCM. */
+/**
+ * Tap start / tap submit, using AIUI SpeechRecognition instead of uploading PCM.
+ * interimResults also keeps the latest non-final text; a host that rejects it falls back to final-only.
+ * earlySubmit sends final+interim text shortly after the second tap and aborts recognition instead of waiting
+ * for its end. Recognition trails speech, so an unsettled text (interim tail or Han characters, which the
+ * Korean recognizer emits only before it settles) waits until it is final, or unchanged for stableMs; at
+ * settleCapMs a still-unsettled text falls back to the normal final-result wait.
+ */
 export function createRecognitionInput({
   getConnection, isSupported, stopPlayback, createUtteranceId,
   createRecognition = () => new SpeechRecognition(), onChange = () => {}, onMetric = () => {},
   setTimer = setTimeout, clearTimer: clearHostTimer = clearTimeout,
+  interimResults = false, earlySubmit = false, stableMs = 250, settleCapMs = 600,
 }) {
   // The AIUI host throws on clearTimeout(null); unset timers are normal here.
   const clearTimer = id => { if (id != null) clearHostTimer(id); };
   let active = null, disposed = false, failedSocket = null;
   let last = { state: "idle", utteranceId: null, outcome: null, error: null, text: "" };
+  // Final segments plus the latest interim tail (empty unless interim results arrive).
+  const live = a => [a.text, a.interim].filter(Boolean).join(" ").trim();
+  const HAN = /[\u3400-\u9fff\uf900-\ufaff]/;
+  const clearSettle = a => { clearTimer(a.settle); clearTimer(a.stable); a.settle = a.stable = null; };
   function snapshot() {
     return { ...(active ? { state: active.state, utteranceId: active.id, outcome: null,
-      error: active.error, text: active.text } : last), ...(disposed ? { state: "disposed" } : {}) };
+      error: active.error, text: live(active) } : last), ...(disposed ? { state: "disposed" } : {}) };
   }
   function notify() { try { onChange(snapshot()); } catch { console.error("Recognition state listener failed"); } }
   function metric(a, type, extra = {}) {
@@ -36,25 +48,51 @@ export function createRecognitionInput({
     try { if (connected(a)) send(a, { type: "speech_misfire", client_utterance_id: a.id }); }
     catch { failedSocket = a.socket; a.error = "Input cancellation failed; reconnect Core"; }
   }
+  function submitText(a, text) {
+    if (text.length > 1000) throw new Error("Recognition result exceeds 1000 characters");
+    send(a, { type: "question_text", client_utterance_id: a.id, text });
+    a.open = false;
+    a.submittedText = text;
+  }
+  // Early submit after the tap: why is "final" (no interim tail), "stable" (unchanged) or "cap" (time limit).
+  function sendEarly(a, why) {
+    if (active !== a || a.intent !== "settle") return;
+    const text = live(a);
+    const unsettled = !text || HAN.test(text);
+    if (unsettled && why !== "cap") return;
+    clearSettle(a);
+    // Still unsettled at the limit: wait for the recognizer's final result as without early submit.
+    if (unsettled) { a.intent = "submit"; stop(a); notify(); return; }
+    try { submitText(a, text); }
+    catch (error) { a.error = error.message; discard(a, "input_error"); return; }
+    a.intent = "early";
+    metric(a, "input_submitted", { text, early: true, settle: why });
+    stop(a); notify();
+  }
+  function restartStable(a) {
+    clearTimer(a.stable);
+    a.stable = setTimer(() => sendEarly(a, "stable"), stableMs);
+  }
   function finish(a) {
     if (active !== a || !a.ended || a.intent === "collect") return;
     let outcome = "discarded";
-    // Submitting without speech is a normal discard, not an input error.
-    if (a.intent === "submit" && !a.error && !a.text.trim()) a.reason = "empty_result";
-    else if (a.intent === "submit" && !a.error) {
-      try {
-        if (a.text.length > 1000) throw new Error("Recognition result exceeds 1000 characters");
-        send(a, { type: "question_text", client_utterance_id: a.id, text: a.text.trim() });
-        a.open = false;
-        outcome = "submitted";
-      } catch (error) { a.error = error.message; }
+    const text = live(a);
+    if (a.intent === "early") {
+      // The question was already sent at the tap; this end only closes the recognizer.
+      if (a.submittedText) outcome = "submitted";
+    } else if (a.intent === "submit" && !a.error && !text) {
+      a.reason = "empty_result"; // Submitting without speech is a normal discard, not an input error.
+    } else if (a.intent === "submit" && !a.error) {
+      try { submitText(a, text); outcome = "submitted"; } catch (error) { a.error = error.message; }
     }
     if (outcome === "discarded") misfire(a);
-    clearTimer(a.deadline); clearTimer(a.finalization); clearTimer(a.cleanup);
-    last = { state: "idle", utteranceId: a.id, outcome, error: a.error, text: a.text };
+    clearTimer(a.deadline); clearTimer(a.finalization); clearTimer(a.cleanup); clearSettle(a);
+    last = { state: "idle", utteranceId: a.id, outcome, error: a.error, text: a.submittedText ?? text };
     active = null;
-    metric(a, outcome === "submitted" ? "input_submitted" : "input_discarded",
-      { reason: a.reason || (a.error ? "input_error" : null), text: outcome === "submitted" ? a.text.trim() : "" });
+    if (!(a.intent === "early" && outcome === "submitted")) {
+      metric(a, outcome === "submitted" ? "input_submitted" : "input_discarded",
+        { reason: a.reason || (a.error ? "input_error" : null), text: outcome === "submitted" ? a.submittedText : "" });
+    }
     notify();
   }
   function waitForEnd(a) {
@@ -72,7 +110,7 @@ export function createRecognitionInput({
   function stop(a) {
     if (!a.started || a.ended) { finish(a); return; }
     try {
-      if (a.intent === "discard") { waitForEnd(a); a.engine.abort(); }
+      if (a.intent === "discard" || a.intent === "early") { waitForEnd(a); a.engine.abort(); }
       else if (!a.stopCalled) {
         a.stopCalled = true;
         // stop() ends capture; remote finalization can outlast microphone cleanup.
@@ -91,7 +129,7 @@ export function createRecognitionInput({
   }
   function discard(a, reason) {
     if (active !== a) return false;
-    clearTimer(a.deadline); clearTimer(a.finalization);
+    clearTimer(a.deadline); clearTimer(a.finalization); clearSettle(a);
     a.intent = "discard"; a.reason = reason; a.state = "stopping";
     misfire(a); stop(a); notify();
     return true;
@@ -114,8 +152,8 @@ export function createRecognitionInput({
         stopPlayback(a.id);
         send(a, { type: "speech_start", client_utterance_id: a.id }); a.open = true;
         const engine = a.engine = createRecognition();
-        // Only final segments are used; Studio may reject interim results.
-        engine.lang = "ko-KR"; engine.continuous = true; engine.interimResults = false;
+        // Studio may reject interim results; start() below falls back to final-only once.
+        engine.lang = "ko-KR"; engine.continuous = true; engine.interimResults = interimResults;
         engine.addEventListener("start", () => {
           a.running = true;
           if (active !== a || a.intent === "discard") return;
@@ -123,21 +161,28 @@ export function createRecognitionInput({
           metric(a, "recognition_ready"); notify();
         });
         engine.addEventListener("result", event => {
-          if (active !== a || a.intent === "discard" || a.ended) return;
+          if (active !== a || a.intent === "discard" || a.intent === "early" || a.ended) return;
           if (!event?.results || !Number.isInteger(event.results.length) || event.results.length > 1000) {
             discard(a, "recognition_error"); return;
           }
-          const finals = [];
+          const finals = [], interims = [];
           for (let i = 0; i < event.results.length; i++) {
             const part = event.results[i];
-            if (part?.isFinal && typeof part[0]?.transcript === "string") finals.push(part[0].transcript);
+            if (typeof part?.[0]?.transcript !== "string") continue;
+            (part.isFinal ? finals : interims).push(part[0].transcript);
           }
           a.text = finals.join(" ").trim();
-          if (a.text.length > 1000) discard(a, "text_too_long");
+          a.interim = interims.join(" ").trim();
+          if (a.interim && !a.interimSeen) { a.interimSeen = true; metric(a, "interim_result"); }
+          if (live(a).length > 1000) { discard(a, "text_too_long"); return; }
           notify();
+          if (a.intent === "settle") {
+            if (!a.interim && !HAN.test(live(a))) sendEarly(a, "final");
+            else restartStable(a);
+          }
         });
         engine.addEventListener("error", event => {
-          if (active !== a || a.ended || a.intent === "discard") return;
+          if (active !== a || a.ended || a.intent === "discard" || a.intent === "early") return;
           const details = [event?.error, event?.message].filter(value => typeof value === "string" && value);
           a.error = ["Speech recognition failed", ...details].join(": ");
           console.error("[speech-recognition-error]", a.error);
@@ -149,14 +194,25 @@ export function createRecognitionInput({
           clearTimer(a.cleanup); a.cleanup = null;
           metric(a, "recognition_end");
           if (a.intent === "collect") {
-            if (!a.text) { discard(a, "empty_result"); return; }
+            if (!live(a)) { discard(a, "empty_result"); return; }
             a.state = "recognized"; notify();
-          } else finish(a);
+            return;
+          }
+          // Ended during the settle wait: submit the final text the normal way.
+          if (a.intent === "settle") { clearSettle(a); a.intent = "submit"; }
+          finish(a);
         });
         a.deadline = setTimer(() => discard(a, "input_timeout"), 15000);
         notify();
         a.started = true;
-        await engine.start();
+        try { await engine.start(); }
+        catch (error) {
+          // A host that rejects interim results never started; retry once final-only.
+          if (!engine.interimResults || a.running || active !== a) throw error;
+          engine.interimResults = false;
+          metric(a, "interim_unsupported");
+          await engine.start();
+        }
         if (active === a && a.intent !== "collect") stop(a);
         else if (active !== a && a.intent === "discard") {
           try { engine.abort(); } catch { /* Only this old recognition instance can be affected. */ }
@@ -174,9 +230,20 @@ export function createRecognitionInput({
     submit() {
       const a = active;
       if (!a || a.intent !== "collect" || disposed) return false;
-      a.intent = "submit"; a.state = "stopping";
       clearTimer(a.deadline); a.deadline = null;
-      metric(a, "input_stop"); stop(a); notify(); return true;
+      metric(a, "input_stop");
+      const text = live(a);
+      if (earlySubmit && text && a.running && !a.ended) {
+        a.intent = "settle"; a.state = "stopping";
+        if (!a.interim && !HAN.test(text)) { sendEarly(a, "final"); return true; }
+        // Recognition trails speech; give the last words a moment to arrive.
+        a.settle = setTimer(() => sendEarly(a, "cap"), settleCapMs);
+        restartStable(a);
+        notify();
+        return true;
+      }
+      a.intent = "submit"; a.state = "stopping";
+      stop(a); notify(); return true;
     },
     cancel() { return active ? discard(active, "cancelled") : false; },
     disconnect() { if (active) discard(active, "disconnected"); },
