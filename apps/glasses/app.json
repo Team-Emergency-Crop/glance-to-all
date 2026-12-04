@@ -5,5 +5,5 @@
   "window": {
     "navigationBarTitleText": "glasses"
   },
-  "permissions": ["RECORD_AUDIO", "INTERNET"]
+  "permissions": ["RECORD_AUDIO", "INTERNET", "CAMERA"]
 }

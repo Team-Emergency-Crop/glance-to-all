@@ -11,6 +11,7 @@ export async function syncRuntime(appDir) {
     "audio-input-js": ["button-speech-input.js", "recognition-input.js"],
     "audio-output-js": ["ack-cue.js", "audio-frame.js", "core-audio-output.js"],
     "core-session-js": ["aiui-voice-client.js", "core-session.js", "frame-capture-loop.js", "frame-uploader.js", "turn-metrics.js"],
+    "vision-capture-js": ["capture-jpeg.js", "glasses-camera.js"],
   };
   for (const [module, names] of Object.entries(files)) {
     for (const name of names) {

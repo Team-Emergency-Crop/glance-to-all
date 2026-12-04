@@ -30,24 +30,24 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
 - 안경 AIUI 페이지의 `onHide`에서 연결을 닫고 `onShow`에서 재연결한다. 새 세션에서는 기존 대화·자동 제공 기록이 복원되지 않는다.
   Hi Rokid 앱을 여는 행위가 안경 AIUI 페이지의 `onHide`를 발생시킨다고 가정하지 않는다.
 
-**카메라 촬영과 작품 인식 UI는 이 에이전트에 포함하지 않는다. 프레임 업로드만 있다.**
-`captureJpeg`는 통합 앱이 주입하며, AIUI 카메라 API는 확인되지 않았다. 아래 [프레임 업로드](#프레임-업로드)를 따른다.
+**작품 인식 UI는 이 에이전트에 포함하지 않는다. 카메라 촬영과 프레임 업로드만 있다.**
+업로드는 기본으로 꺼져 있다. 아래 [프레임 업로드](#프레임-업로드)를 따른다.
 다른 연결의 세션으로 프레임을 보내면 현재 질문의 작품 문맥이 생기지 않는다. UNKNOWN 해설 생성 정책을 우회하지 않는다.
 자동 해설 WAV 수신·재생은 같은 출력 경로를 사용한다.
 
 ## 프레임 업로드
 
-- 주입 자리는 `camera.js`의 `captureJpeg`다. `() => Promise<Uint8Array|ArrayBuffer>`로 JPEG 한 장을 돌려주는 함수로 바꾼다.
-  기본값(`undefined`)에서는 촬영 루프가 아무것도 하지 않는다. 카메라에 필요한 `app.json` 권한도 통합 앱에서 확인해 추가한다.
+- `camera.js`가 [AIUI 카메라 촬영 모듈](../../modules/vision-capture-js/README.md)을 연결한다. 한 번의 촬영이 10초 안에
+  끝나지 않으면 실패로 처리하고 카메라 인스턴스를 새로 만든다. `app.json`에는 `CAMERA` 권한이 있다.
 - `config.js`: `FRAMES_ENABLED`(기본 `false`), `FRAME_HTTP_URL`(비우면 `CORE_WS`의 `wss://host/ws/session`에서 `https://host`로 유도,
   `ws`는 `http`. 경로 접두사가 필요하면 직접 지정), `FRAME_INTERVAL_MS`(기본 1000, 최소 100).
   패키징할 때는 `--frames`, `--frame-http-url=URL`, `--frame-interval-ms=N`을 덧붙인다.
 - 질문과 같은 `session_id`로 `POST /api/sessions/{session_id}/frames?frame_seq=N`(`image/jpeg`, 4MiB 이하)을 보낸다.
   `frame_seq`는 세션마다 0부터 증가한다. 요청이나 촬영이 진행 중이면 건너뛰고, 세션이 바뀌면 진행 중 요청을 버린다.
-- 페이지 `onShow`에서 시작하고 `onHide`·`onUnload`에서 중지한다. 선명도·센서 선별은 하지 않는다.
+- 페이지 `onShow`에서 시작하고 `onHide`·`onUnload`에서 중지한 뒤 카메라를 끈다. 선명도·센서 선별은 하지 않는다.
 - 오류(HTTP 거절, 네트워크 실패, 15초 시간 초과, 크기 초과, 촬영 실패)는 페이지 데이터 `frameStatus`와
-  `[gta-frame]` 로그에만 남는다. 화면에는 표시하지 않는다. `captureJpeg`의 Promise가 끝나지 않으면 다음 촬영도 하지 않는다.
-- 미확인: AIUI 카메라 API, AIUI `fetch`의 바이너리 본문·`AbortController` 지원, 실기기·실제 Core 업로드.
+  `[gta-frame]` 로그에만 남는다. 화면에는 표시하지 않는다.
+- 미확인: 이 앱에서의 실기기 촬영·음성 동시 동작, AIUI `fetch`의 바이너리 본문·`AbortController` 지원, 실제 Core 업로드.
 
 Core에는 `question_text`를 처리하는 이 브랜치의 서버와 RAG·TTS 설정이 필요하다. `text_input: true`를
 알리지 않는 서버에는 텍스트 질문을 보내지 않는다. RAG/LLM 키를 안경 코드에 넣지 않는다.
@@ -74,7 +74,7 @@ Core 담당자가 올린 RAG·TTS 코드를 별도 서버로 다시 띄우거나
 3. 안경에서 접근 가능한 `/ws/session` 주소를 설정한다. Compose 프록시를 통하면 보통 8080,
    Core를 직접 열면 기본 8000이다. Compose의 기본 localhost 바인딩은 안경에서 접근할 수 없으므로
    기존 외부 WSS 접속 경로나 개발 PC의 명시적인 공개 바인딩을 사용한다.
-4. **같은 `session_id`로 작품 인식 프레임을 보낸다.** `captureJpeg`를 주입하고 업로드를 켜지 않으면,
+4. **같은 `session_id`로 작품 인식 프레임을 보낸다.** 프레임 업로드를 켜지 않으면,
    새 세션에서 질문만 하면 `식별할 수 없습니다.` 안내가 나온다. 작품 확정 전 RAG 해설을 만들지 않는 기존 정책이다.
 
 `GET /api/health`의 `features.rag`·`features.voice`로 초기화 상태를 볼 수 있고, 실제 외부 호출 성공은
@@ -168,7 +168,7 @@ WER는 공백 단위 어절로 계산하며 문장부호는 유지한다. 한국
 ## 확인
 
 ```sh
-node --test modules/audio-input-js/tests/*.test.js modules/audio-output-js/tests/*.test.js modules/core-session-js/tests/*.test.js tools/aiui-probe/tests/*.test.js
+node --test modules/audio-input-js/tests/*.test.js modules/audio-output-js/tests/*.test.js modules/core-session-js/tests/*.test.js modules/vision-capture-js/tests/*.test.js tools/aiui-probe/tests/*.test.js
 uv run --project apps/core --locked python -m unittest discover -s apps/core/tests -v
 ```
 

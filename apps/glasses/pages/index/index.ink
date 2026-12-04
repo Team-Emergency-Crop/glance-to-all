@@ -6,7 +6,7 @@
 import { createAiuiVoiceClient } from '../../lib/aiui-voice-client.js';
 import { createFrameUploader, httpBaseFromCoreWs } from '../../lib/frame-uploader.js';
 import { createFrameCaptureLoop } from '../../lib/frame-capture-loop.js';
-import { captureJpeg } from '../../camera.js';
+import { captureJpeg, closeCamera } from '../../camera.js';
 import { CORE_WS, METRICS_URL, INPUT_MODE, INCLUDE_TRANSCRIPT } from '../../config.js';
 // Optional flags: an older config.js without them uses the measured final setting (no cue, early submit, hold 700 ms, stable 150 ms).
 import * as config from '../../config.js';
@@ -128,11 +128,13 @@ export default {
   onVoiceWakeup(event) { if (event && event.keyword === 'assistant') event.preventDefault(); },
   onHide() {
     if (this.frameLoop) this.frameLoop.stop();
+    closeCamera();
     if (this.frames) this.frames.setSession(null);
     if (this.client) this.client.disconnect();
   },
   onUnload() {
     if (this.frameLoop) this.frameLoop.stop();
+    closeCamera();
     if (this.frames) this.frames.setSession(null);
     if (this.client) void this.client.dispose();
   },
