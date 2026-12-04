@@ -34,6 +34,7 @@ jobs:
       - run: node --test modules/audio-input-js/tests/*.test.js
       - run: node --test modules/audio-output-js/tests/*.test.js
       - run: node --test modules/core-session-js/tests/*.test.js
+      - run: node --test modules/vision-capture-js/tests/*.test.js
       - run: npm --prefix apps/web ci
       - run: npm --prefix apps/web test
       - run: npm --prefix apps/web run build
