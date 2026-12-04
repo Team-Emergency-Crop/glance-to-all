@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from glance_core.orchestration.artwork_state import ArtworkTracker, tracker_from_env
+from glance_core.orchestration.tts_audio import TtsAudioWriter
 from glance_core.orchestration.turn_context import DialogueHistory
 from glance_core.orchestration.turn_record import TurnRecord, TurnRecorder
 
@@ -119,6 +120,8 @@ class Session:
     pending_decision: Candidate | None = field(default=None, repr=False)
     # 연결이 붙이는 기록기 접근자. task가 시작되기 전에 끝난 턴을 Session이 직접 기록할 때 쓴다.
     get_recorder: Callable[[], TurnRecorder | None] = field(default=lambda: None, repr=False)
+    # 연결이 붙이는 TTS 음성 저장 writer. TTS_AUDIO_DIR가 꺼져 있으면 None이다.
+    tts_audio: TtsAudioWriter | None = field(default=None, repr=False)
 
     def next_event_seq(self) -> int:
         """서버 이벤트 seq. 세션 안에서 0부터 하나씩 늘린다."""

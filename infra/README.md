@@ -71,6 +71,21 @@ Core의 턴 기록(SQLite)은 `core-data` 볼륨의 `/data/turns.db`에 쌓입�
 메인의 턴 기록 링크(`/team/turn-records`)에서 최신 기록을 열람하고 전체 JSONL을 내려받을 수 있습니다.
 서비스 방문자는 로그인 없이 질문·답변 본문을 볼 수 있습니다.
 
+### TTS 음성 저장(선택)
+
+기본은 꺼짐이며 오디오를 저장하지 않습니다. `TTS_AUDIO_DIR=/data/tts`를 설정하면 Core가 Web으로 보낸 TTS 음성을
+`core-data` 볼륨에 턴마다 WAV(24kHz mono PCM16) 하나로 저장합니다. 사용자 마이크 음성은 저장하지 않습니다.
+
+- 켜기: 서버는 GitHub Variable `TTS_AUDIO_DIR`에 `/data/tts`를 등록하고 CD를 `check_only=false`로 실행합니다.
+  로컬 Compose는 `apps/core/.env`에 설정하고 `docker compose up -d`로 갱신합니다.
+- 끄기: 서버의 `apps/core/.env`에서 `TTS_AUDIO_DIR` 값을 비우고 GitHub Variable을 삭제한 뒤 CD를 다시 실행합니다.
+  **GitHub Variable을 삭제하기만 하면 서버에 기록된 값이 남아 계속 저장합니다.**
+- 파일 이름: `{UTC시각}_{session_id}_{turn_id}_{trigger}.wav`. 시각은 전송을 마치고 저장을 요청한 때입니다.
+- 끼어들기·취소·오류로 중단된 턴은 서버가 보낸 분량까지만 저장합니다. 보낸 음성이 없으면 파일도 없습니다.
+  Web에서 실제로 재생한 분량과는 다를 수 있습니다.
+- 가져오기: HTTP 다운로드는 없으며 서버에서 `docker compose cp core:/data/tts ./tts`로 꺼냅니다.
+- 자동 삭제·용량 제한이 없으므로 필요한 기간만 켜고 오래된 파일은 직접 지웁니다. 저장에 실패하면 경고 로그만 남습니다.
+
 캐시된 빌드의 이미지 식별자를 유지하려고 빌드는 `--provenance=false`를 사용합니다. 빌드 메타데이터의
 시간만 바뀌어 변경 없는 컨테이너까지 재시작하는 일을 막습니다. Compose 파일의 `provenance: false`가
 무시되는 [Docker Compose 버그](https://github.com/docker/compose/issues/14111)도 있어 CLI 옵션을 명시합니다.
