@@ -16,6 +16,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.match(config, /ACK_CUE = false/);
     assert.match(config, /EARLY_SUBMIT = true/);
     assert.match(config, /HOLD_FIRST_MS = 700/);
+    assert.match(config, /STABLE_MS = 150/);
     await access(join(target, "lib/recognition-input.js"));
     await access(join(target, "lib/audio-frame.js"));
     await access(join(target, "lib/turn-metrics.js"));
@@ -42,8 +43,11 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     }, "ws://localhost", "", "aiui_stt", false, {});
     screen.setData = values => Object.assign(screen.data, values);
     screen.onLoad();
-    assert.equal(callbacks.ackCue, true); // An older config.js without the flags keeps the defaults.
-    assert.equal(callbacks.earlySubmit, false);
+    // An older config.js without the flags uses the measured final setting.
+    assert.equal(callbacks.ackCue, false);
+    assert.equal(callbacks.earlySubmit, true);
+    assert.equal(callbacks.holdFirstMs, 700);
+    assert.equal(callbacks.stableMs, 150);
     callbacks.onChange({ part: "input", state: "recording" });
     callbacks.onChange({ part: "output", state: "receiving" });
     callbacks.onChange({ part: "session", state: "ready", sessionId: "s1" });
