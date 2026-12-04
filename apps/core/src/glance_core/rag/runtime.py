@@ -9,6 +9,7 @@ Core는 open_rag()의 블록 안에서 서비스를 사용합니다. 실험실�
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 
@@ -22,6 +23,7 @@ from .lexical import create_warmed_kiwi_processor
 from .prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT
 from .retriever import ConfigurableRetriever, StaticArtworkResolver
 from .service import RagService, RetrievalWorkflow
+from .schemas import RagAdapterError
 from .trace import TraceObserver
 
 
@@ -100,7 +102,10 @@ def _retrieval_components(
             OpenAITextModel(
                 settings,
                 client,
-                model=settings.rewrite_model
+                model=settings.rewrite_model,
+                service_tier=settings.rewrite_service_tier,
+                observer=observer,
+                response_event="rewrite_response",
             ),
             observer=observer,
         ) if settings.rewrite_mode != RewriteMode.OFF else None,
@@ -159,7 +164,7 @@ def build_rag_service(
             reranker=reranker
         ),
         generator=PromptAnswerGenerator(
-            OpenAITextModel(settings, client),
+            OpenAITextModel.for_answer(settings, client, answer_instructions, observer=observer),
             answer_instructions=answer_instructions,
             observer=observer
         ),
@@ -180,7 +185,7 @@ async def open_rag(
     - Dense·BM25·Hybrid 검색 방식, always/conditional 검색 정책과 off/always/conditional 재작성을 조합합니다.
     - 조건부 정책이 하나라도 있으면 Jev 판단과 RAG_DECISION_API_KEY가 필요합니다.
     - 작품을 검색하는 턴에는 현재 작품의 상설전시 설명을 고정하고 final_k개의 추가 근거를 검색합니다.
-    - 시작 시 기존 collection만 조회하며, 모델 호출·색인 생성은 하지 않습니다. 초기화 실패와 취소도 그대로 전파합니다.
+    - 시작 시 기존 collection을 검사한 후 설정에 따라 공통 해설 지침을 한 번 예열합니다.
     - 반환 스트림과 진행 중인 Core 턴은 이 블록을 나가기 전에 정리해야 합니다.
     """
     if settings is None:
@@ -210,4 +215,11 @@ async def open_rag(
             if settings.retrieval_mode in (RetrievalMode.BM25, RetrievalMode.HYBRID):
                 await QdrantBM25Store(settings, client, lexical_processor=processor).check_collection()
                 
+        if settings.generation_prewarm:
+            try:
+                model = OpenAITextModel.for_answer(settings, client, ANSWER_INSTRUCTIONS_FEW_SHOT)
+                async with asyncio.timeout(settings.timeout_seconds):
+                    await model.prewarm()
+            except (RagAdapterError, TimeoutError) as error:
+                logging.getLogger(__name__).warning("답변 프롬프트 예열 실패: %s", error)
         yield service

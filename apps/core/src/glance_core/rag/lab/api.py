@@ -46,12 +46,15 @@ class RunInput(BaseModel):
     run_id: UUID
     kind: Literal["intro", "question"]
     question: str = Field(default="", max_length=2000)
-    preset: Literal["baseline", "conditional"] = "conditional"
+    preset: Literal["baseline", "conditional", "always_rewrite"] = "conditional"
+    rewrite_service_tier: Literal["default", "fast"] | None = None
+    generation_service_tier: Literal["default", "fast"] | None = None
     retrieval_mode: Literal["dense", "bm25", "hybrid"] = "dense"
     search_scope: Literal["room", "corpus"] | None = None
     rerank_enabled: bool = Field(default=False, strict=True)
     pin_artwork_description: bool = Field(default=False, strict=True)
     include_display_summary: bool = Field(default=False, strict=True)
+    unconfirmed_artwork: bool = Field(default=False, strict=True)
     prompt_mode: Literal["zero_shot", "few_shot"] = "zero_shot"
     final_k: int | None = Field(default=None, ge=1, strict=True)
 
@@ -59,6 +62,12 @@ class RunInput(BaseModel):
 class CancelInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_id: UUID
+
+
+class PrewarmInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    prompt_mode: Literal["zero_shot", "few_shot"]
+    generation_service_tier: Literal["default", "fast"] | None = None
 
 
 def runtime(request: Request) -> LabRuntime:
@@ -80,6 +89,14 @@ async def status(request: Request):
 @router.get("/exhibits")
 async def exhibits():
     return {"exhibits": SCENARIOS}
+
+
+@router.post("/prewarm")
+async def prewarm(body: PrewarmInput, request: Request):
+    try:
+        return await runtime(request).prewarm(body.prompt_mode, body.generation_service_tier)
+    except LabError as error:
+        raise http_error(error) from error
 
 
 @router.get("/exhibits/{artwork_id}/documents")
@@ -116,12 +133,23 @@ async def cancel(session_id: UUID, body: CancelInput, request: Request):
 async def run(session_id: UUID, body: RunInput, request: Request):
     lab = runtime(request)
     try:
-        current = lab.start_run(str(session_id), run_id=str(body.run_id), kind=body.kind,
-                                question=body.question, preset=body.preset, retrieval_mode=body.retrieval_mode,
-                                search_scope=body.search_scope, rerank_enabled=body.rerank_enabled,
-                                prompt_mode=body.prompt_mode, final_k=body.final_k,
-                                pin_artwork_description=body.pin_artwork_description,
-                                include_display_summary=body.include_display_summary)
+        current = lab.start_run(
+            str(session_id),
+            run_id=str(body.run_id),
+            kind=body.kind,
+            question=body.question,
+            preset=body.preset,
+            rewrite_service_tier=body.rewrite_service_tier,
+            generation_service_tier=body.generation_service_tier,
+            retrieval_mode=body.retrieval_mode,
+            search_scope=body.search_scope,
+            rerank_enabled=body.rerank_enabled,
+            prompt_mode=body.prompt_mode,
+            final_k=body.final_k,
+            pin_artwork_description=body.pin_artwork_description,
+            include_display_summary=body.include_display_summary,
+            unconfirmed_artwork=body.unconfirmed_artwork
+        )
     except LabError as error:
         raise http_error(error) from error
 

@@ -16,14 +16,15 @@ import httpx
 from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
+from glance_core.orchestration.voice_turn import UNKNOWN_ARTWORK_MESSAGE
 from .. import cohere
-from ..adapters import QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
+from ..adapters import OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
 from ..prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS, answer_instructions_for_turn
 from ..retriever import StaticArtworkResolver
 from ..runtime import build_rag_service
-from ..schemas import DisplaySummary, RagAdapterError, SourcesFound, TextDelta
+from ..schemas import ArtworkIdentificationRequired, DisplaySummary, RagAdapterError, SourcesFound, TextDelta
 from ..service import RagService
 from ..trace import TraceObserver
 from .scenarios import BY_ID, INTRO_QUESTION_TEMPLATE
@@ -68,6 +69,7 @@ class LabRun:
     timings: dict[str, dict] = field(default_factory=dict)
     pin_artwork_description: bool = False
     include_display_summary: bool = False
+    unconfirmed_artwork: bool = False
 
     def event(self, kind: str, data: dict) -> dict:
         elapsed_ms = round((time.monotonic() - self.started) * 1000, 1)
@@ -129,6 +131,7 @@ class LabRuntime:
             lexical_processor=None
         ):
         self.settings, self.client, self.error = settings, client, error
+        self._prewarming = False
         self.limits = limits or LabLimits()
         self.sessions: dict[str, LabSession] = {}
         self.store = store if store is not None else (
@@ -241,6 +244,27 @@ class LabRuntime:
             await self._cancel(run)
         return {"cancelled": cancelled}
 
+    async def prewarm(self, prompt_mode: str, generation_service_tier: str | None) -> dict:
+        s = self.settings
+        if self._closed or self.client is None or s is None or not s.cache_answers or not s.llm_api_key:
+            raise LabError(503, "답변 프롬프트 캐시 설정과 생성 키를 확인하세요.")
+        if self._prewarming:
+            raise LabError(409, "프롬프트 예열이 진행 중입니다.")
+        if generation_service_tier is not None:
+            s = replace(s, generation_service_tier=generation_service_tier)
+        model = OpenAITextModel.for_answer(s, self.client, ANSWER_PROMPTS[prompt_mode])
+        self._prewarming = True
+        try:
+            async with asyncio.timeout(s.timeout_seconds):
+                usage = await model.prewarm()
+            return {"prompt_mode": prompt_mode, "requested_service_tier": s.generation_service_tier or None, **usage}
+        except RagAdapterError as error:
+            raise LabError(502, str(error)) from error
+        except TimeoutError as error:
+            raise LabError(504, "프롬프트 예열 시간이 초과됐습니다.") from error
+        finally:
+            self._prewarming = False
+
     def public_settings(self, settings: RagSettings | None = None) -> dict:
         s = settings or self.settings
         if s is None:
@@ -249,7 +273,10 @@ class LabRuntime:
             "embedding_model": s.embedding_model,
             "embedding_dimensions": s.embedding_dimensions,
             "llm_model": s.llm_model,
+            "generation_service_tier": s.generation_service_tier or None,
+            "generation_prompt_cache": s.cache_answers,
             "rewrite_model": s.rewrite_model,
+            "rewrite_service_tier": s.rewrite_service_tier or None,
             "decision_model": s.decision_model,
             "collection": s.qdrant_collection,
             "retrieval_policy": s.retrieval_policy.value,
@@ -384,6 +411,9 @@ class LabRuntime:
             final_k: int | None = None,
             pin_artwork_description: bool = False,
             include_display_summary: bool = False,
+            unconfirmed_artwork: bool = False,
+            rewrite_service_tier: str | None = None,
+            generation_service_tier: str | None = None,
         ) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
@@ -395,8 +425,12 @@ class LabRuntime:
         if sum(s.active is not None for s in self.sessions.values()) >= self.limits.max_active_runs:
             raise LabError(429, "동시 실행 한도에 도달했습니다. 잠시 후 다시 시도하세요.")
         
-        if kind not in ("intro", "question") or preset not in ("baseline", "conditional"):
+        rewrite_modes = {"baseline": "off", "conditional": "conditional", "always_rewrite": "always"}
+        if kind not in ("intro", "question") or preset not in rewrite_modes:
             raise LabError(422, "실행 종류 또는 프리셋이 올바르지 않습니다.")
+        
+        if kind == "intro" and unconfirmed_artwork:
+            raise LabError(422, "작품 미확정은 질문에서만 선택할 수 있습니다.")
         
         if prompt_mode not in ANSWER_PROMPTS:
             raise LabError(422, "답변 프롬프트는 zero_shot 또는 few_shot이어야 합니다.")
@@ -437,15 +471,22 @@ class LabRuntime:
         settings = replace(
             s,
             retrieval_policy="conditional" if conditional else "always",
-            rewrite_mode="conditional" if conditional else "off",
+            rewrite_mode=rewrite_modes[preset] if kind == "question" else "off",
+            rewrite_service_tier=s.rewrite_service_tier if rewrite_service_tier is None else rewrite_service_tier,
+            generation_service_tier=s.generation_service_tier if generation_service_tier is None else generation_service_tier,
             retrieval_mode=mode,
             search_scope=s.search_scope if scope is None else scope,
             rerank_enabled=rerank_enabled,
             reranker_model=s.reranker_model or cohere.DEFAULT_MODEL,
             final_k=final_k
         )
-        run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size),
-                     pin_artwork_description=pin_artwork_description, include_display_summary=include_display_summary)
+        run = LabRun(
+            run_id,
+            asyncio.Queue(maxsize=self.limits.queue_size),
+            pin_artwork_description=pin_artwork_description,
+            include_display_summary=include_display_summary,
+            unconfirmed_artwork=unconfirmed_artwork
+        )
         session.active = run
         run.task = asyncio.create_task(self._produce(session, run, settings, kind, question, prompt_mode))
         return run
@@ -486,18 +527,17 @@ class LabRuntime:
 
         try:
             async with asyncio.timeout(self.limits.run_timeout):
-                context = build_turn_context(session.session_id, run.run_id,
-                    common_pb2.ArtworkRef(artwork_id=session.artwork_id, title=BY_ID[session.artwork_id]["title"]),
-                    1, session.history)
+                artwork = None if run.unconfirmed_artwork else common_pb2.ArtworkRef(
+                    artwork_id=session.artwork_id,
+                    title=BY_ID[session.artwork_id]["title"],
+                )
+                context = build_turn_context(session.session_id, run.run_id, artwork, 1, session.history)
                 observer(
                     "run_started", {
                         "session_id": session.session_id,
                         "kind": kind,
                         "question": question,
-                        "artwork": {
-                            "id": session.artwork_id,
-                            "title": BY_ID[session.artwork_id]["title"]
-                        },
+                        "artwork": {"id": artwork.artwork_id, "title": artwork.title} if artwork is not None else None,
                         "history": history_data(session.history),
                         "settings": {
                             **self.public_settings(settings),
@@ -529,11 +569,16 @@ class LabRuntime:
                     resolver = QdrantRoomScopeResolver(settings, self.client)
                     service.load_pinned_descriptions = resolver.resolve_with_descriptions
                 
+                identification_required = False
                 async with aclosing(service.stream_answer(
                     context, question, is_auto_commentary=(kind == "intro"), rerank_enabled=settings.rerank_enabled,
                     include_display_summary=run.include_display_summary,
                 )) as stream:
                     async for event in stream:
+                        if isinstance(event, ArtworkIdentificationRequired):
+                            identification_required = True
+                            break
+
                         if isinstance(event, TextDelta):
                             length += len(event.text)
                             if length > self.limits.max_answer_chars:
@@ -550,13 +595,21 @@ class LabRuntime:
                             await run.queue.put(run.event("display_summary", asdict(event)))
                 
                 text = "".join(answer).strip()
-                if not text:
+                history = history_data(session.history)
+                if identification_required:
+                    text = ""
+                    result = {"outcome": "artwork_identification_required", "notice": UNKNOWN_ARTWORK_MESSAGE}
+                elif text:
+                    result = {}
+                    history = (history + [{"role": "assistant", "text": text}])[-8:]
+                else:
                     raise RagAdapterError("생성된 답변이 비어 있습니다.")
                 
                 terminal_kind, terminal_data = "run_finished", {
                     "status": "completed",
                     "answer": text,
-                    "history": (history_data(session.history) + [{"role": "assistant", "text": text}])[-8:],
+                    "history": history,
+                    **result,
                     "first_text_ms": first_text_ms
                 }
         except asyncio.CancelledError:
@@ -596,7 +649,7 @@ class LabRuntime:
                         yield outgoing(terminal)
                         # 소비자가 완료 이벤트를 전송한 다음에만 정상 답변을 이력에 반영합니다.
                         if run.terminal is terminal:
-                            if terminal["type"] == "run_finished":
+                            if terminal["type"] == "run_finished" and terminal["data"]["answer"]:
                                 for session in self.sessions.values():
                                     if session.active is run:
                                         session.history.add_assistant(terminal["data"]["answer"])

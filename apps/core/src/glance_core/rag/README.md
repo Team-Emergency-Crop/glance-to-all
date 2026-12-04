@@ -346,7 +346,8 @@ async with open_rag(artwork_to_record_ids) as rag:
 ```
 
 시작 시 선택 모드의 필수 키와 매핑을 검증하고 기존 collection의 Dense 또는 BM25 계약을
-조회합니다. BM25 단독 검색에는 임베딩 키가 필요하지 않습니다. 모델 호출·색인 생성은 하지 않습니다. 초기화 실패·본문 예외·취소 시에도
+조회합니다. BM25 단독 검색에는 임베딩 키가 필요하지 않습니다. `RAG_GENERATION_PREWARM=true`이면
+같은 모드와 생성 등급으로 고정 few-shot 프롬프트를 한 번 예열합니다. 초기화 실패·본문 예외·취소 시에도
 소유한 HTTP 클라이언트를 닫습니다. 진행 중인 턴과 반환 스트림은 Core가 블록 종료 전에 정리합니다.
 설정을 직접 준비하면 `open_rag(mapping, settings=settings)`로 전달할 수 있습니다.
 같은 설정·작품 문맥·질문을 주면 실험실과 같은 RAG workflow를 실행합니다. 실험실의

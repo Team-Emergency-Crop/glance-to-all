@@ -80,7 +80,7 @@ class VisitTrace:
         
         if kind == "retrieval_candidates":
             self.active["candidate_ids"] = [item["chunk_id"] for item in data["candidates"]]
-        elif kind in ("decision", "rewrite", "retrieval", "auto_commentary"):
+        elif kind in ("decision", "rewrite", "retrieval", "auto_commentary", "generation_first_text", "generation_response"):
             self.active[kind] = data
 
     def wrap(self, rag, rerank):
@@ -357,7 +357,9 @@ async def execute_visit(args):
             "rerank_enabled": args.rerank,
             "reranker_model": settings.reranker_model or DEFAULT_RERANKER_MODEL,
             "rerank_candidates": settings.rerank_candidates,
-            "llm_model": settings.llm_model
+            "llm_model": settings.llm_model,
+            "generation_service_tier": settings.generation_service_tier or None,
+            "generation_prompt_cache": settings.cache_answers,
         }
         write_row(
             output,

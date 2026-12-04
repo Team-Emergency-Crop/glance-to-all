@@ -2,8 +2,8 @@ import "./style.css";
 import "./rag-lab.css";
 import {
   LAB_API, RETRIEVAL_LABELS, SEARCH_SCOPE_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
-  requestJson, runRetrievalMode, runSearchScope, streamRun,
-  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type PromptMode, type RetrievalMode, type SearchScope,
+  identificationNotice, requestJson, runRetrievalMode, runSearchScope, streamRun,
+  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type PromptMode, type RetrievalMode, type SearchScope, type ServiceTier,
 } from "./rag-lab/client";
 import { RunClock, formatStageTiming } from "./rag-lab/timing";
 
@@ -21,12 +21,17 @@ const pinInput = element<HTMLSelectElement>("pin-description");
 const displaySummaryInput = element<HTMLSelectElement>("display-summary");
 const finalKInput = element<HTMLInputElement>("final-k");
 const promptInput = element<HTMLSelectElement>("prompt-mode");
+const rewriteTierInput = element<HTMLSelectElement>("rewrite-tier");
+const generationTierInput = element<HTMLSelectElement>("generation-tier");
 const scopeInput = element<HTMLSelectElement>("search-scope");
 const questionInput = element<HTMLTextAreaElement>("question");
+const questionArtwork = element<HTMLSelectElement>("question-artwork");
 const introButton = element<HTMLButtonElement>("generate-intro");
 const sendButton = element<HTMLButtonElement>("send-question");
 const cancelButton = element<HTMLButtonElement>("cancel-run");
 const newSessionButton = element<HTMLButtonElement>("new-session");
+const prewarmButton = element<HTMLButtonElement>("prewarm");
+let prewarming = false;
 const log = new RunLog();
 const runClock = new RunClock();
 let timingTimer: ReturnType<typeof setInterval> | null = null;
@@ -65,6 +70,10 @@ function notice(message: string, error = false): void {
 function currentExhibit(): Exhibit | undefined { return exhibits.find(item => item.id === artworkInput.value); }
 function selectedMode(): RetrievalMode { return modeInput.value as RetrievalMode; }
 function selectedScope(): SearchScope { return scopeInput.value as SearchScope; }
+function selectedTier(input: HTMLSelectElement): ServiceTier | undefined {
+  const value = input.value;
+  return value === "fast" || value === "default" ? value : undefined;
+}
 function runConfigurationLabel(run: LabRun): string {
   if (isPrecomputedIntro(run)) return "사전 해설 · 검색 미실행";
   const scope = runSearchScope(run);
@@ -74,9 +83,14 @@ function runConfigurationLabel(run: LabRun): string {
   const prompt = run.prompt_mode === "few_shot" ? "Few-shot" : "Zero-shot";
   const settings = object(latest(run, "run_started")?.data.settings);
   const finalK = settings.final_k ?? run.final_k;
+  const tiers = (["rewrite_service_tier", "generation_service_tier"] as const).map((key) => {
+    const tier = key in settings ? settings[key] : run[key];
+    if (tier === undefined) return "";
+    return ` · ${key === "rewrite_service_tier" ? "재작성" : "생성"} 요청 ${text(tier, "API 설정")}`;
+  }).join("");
   const pinned = settings.pin_artwork_description ?? run.pin_artwork_description;
   const limit = typeof finalK === "number" ? ` · ${pinned ? "추가 " : ""}근거 최대 ${finalK}개` : "";
-  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped} · ${prompt}${pinned ? " · 작품 설명 고정" : ""}${limit}`;
+  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped} · ${prompt}${pinned ? " · 작품 설명 고정" : ""}${limit}${tiers}`;
 }
 function renderModeStatus(): void {
   const ready = modeReadiness(status, selectedMode()), label = RETRIEVAL_LABELS[selectedMode()];
@@ -95,10 +109,11 @@ function renderModeStatus(): void {
 }
 function updateControls(): void {
   const ready = Boolean(session && !preparing && modeReadiness(status, selectedMode()).ready);
-  introButton.disabled = !ready || active !== null || closingRuns > 0;
-  sendButton.disabled = !ready || active !== null || closingRuns > 0 || !questionInput.value.trim()
+  introButton.disabled = !ready || prewarming || active !== null || closingRuns > 0;
+  sendButton.disabled = !ready || prewarming || active !== null || closingRuns > 0 || !questionInput.value.trim()
     || (presetInput.value === "conditional" && !status?.configured.decision);
   questionInput.disabled = !session || preparing;
+  questionArtwork.disabled = questionInput.disabled || active !== null || closingRuns > 0;
   cancelButton.disabled = active === null;
   presetInput.disabled = active !== null;
   modeInput.disabled = active !== null || closingRuns > 0;
@@ -107,7 +122,10 @@ function updateControls(): void {
   pinInput.disabled = scopeInput.disabled;
   displaySummaryInput.disabled = scopeInput.disabled;
   element("final-k-label").textContent = pinInput.value === "on" ? "추가 검색 근거 수" : "최종 근거 수";
-  promptInput.disabled = scopeInput.disabled;
+  promptInput.disabled = prewarming || scopeInput.disabled;
+  rewriteTierInput.disabled = scopeInput.disabled || presetInput.value === "baseline";
+  generationTierInput.disabled = prewarming || scopeInput.disabled;
+  prewarmButton.disabled = prewarming || active !== null || !status?.configured.llm || !status.settings.generation_prompt_cache;
   const cohereOption = rerankInput.options[1];
   cohereOption.disabled = !status?.configured.reranker;
   cohereOption.textContent = status && cohereOption.disabled ? "Cohere · 키 미설정" : "Cohere 사용";
@@ -165,11 +183,18 @@ function renderConversation(): void {
     const select = node("button", "", "turn-select");
     select.type = "button";
     select.setAttribute("aria-pressed", String(run.run_id === selectedRunId));
-    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${runConfigurationLabel(run)}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
+    select.append(node("span", `${run.unconfirmed_artwork ? "작품 미확정" : run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${runConfigurationLabel(run)}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
     select.onclick = () => { selectedRunId = run.run_id; scheduleRender(); };
     heading.append(select, badge(statusLabel(run), run.status));
-    item.append(heading, node("p", run.answer || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
-    if (run.include_display_summary) {
+    const noticeText = identificationNotice(run);
+    const reply = noticeText ? `작품 식별 안내 · ${noticeText}` : run.answer;
+    item.append(heading, node("p", reply || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
+    if (run.kind === "question" && run.status === "completed") {
+      const rewrite = formatStageTiming(runClock.stage(run, "rewriting"), "milliseconds");
+      const generation = formatStageTiming(runClock.stage(run, "generation"), "milliseconds");
+      item.append(node("p", `재작성 ${rewrite} / 생성 ${generation}`, "note"));
+    }
+    if (run.include_display_summary && !noticeText) {
       const display = latest(run, "display_summary")?.data;
       if (typeof display?.summary === "string" && display.summary) {
         const preview = node("div", "", "turn-display");
@@ -320,6 +345,10 @@ function renderEvidence(target: HTMLElement, run: LabRun): void {
   }
 }
 function renderPrompts(target: HTMLElement, run: LabRun): void {
+  if (identificationNotice(run)) {
+    addEmpty(target, "작품 식별 안내로 종료되어 답변 생성 프롬프트가 없습니다.");
+    return;
+  }
   const prompts = run.events.filter(event => event.type === "prompt");
   if (!prompts.length) {
     addEmpty(target, isPrecomputedIntro(run)
@@ -353,7 +382,7 @@ function renderInspector(): void {
   const state = element("run-state");
   state.textContent = run ? statusLabel(run) : "실행 전";
   state.dataset.state = run?.status ?? "";
-  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${runConfigurationLabel(run)} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
+  element("inspect-context").textContent = run ? `${run.unconfirmed_artwork ? "작품 미확정" : run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${runConfigurationLabel(run)} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
   renderTiming();
   if (!run) { addEmpty(target, "실행 결과가 여기에 표시됩니다."); return; }
   if (selectedTab === "process") renderProcess(target, run);
@@ -368,7 +397,12 @@ function renderTiming(): void {
   for (const [index, name] of (["routing", "rewriting", "retrieval", "generation"] as const).entries()) {
     const timing = run ? runClock.stage(run, name) : { status: "waiting" as const };
     const target = element(`${name}-time`);
-    target.textContent = formatStageTiming(timing);
+    if (name === "rewriting" || name === "generation") {
+      const reported = run && latest(run, name === "rewriting" ? "rewrite_response" : "generation_response")?.data.service_tier;
+      target.textContent = formatStageTiming(timing, "milliseconds") + (typeof reported === "string" ? ` · 실제 ${reported}` : "");
+    } else {
+      target.textContent = formatStageTiming(timing);
+    }
     target.dataset.state = timing.status;
     (element("stages").children[index] as HTMLElement).dataset.state = timing.status === "completed" ? "done"
       : timing.status === "unavailable" || timing.status === "not_run" ? "skipped" : timing.status;
@@ -389,6 +423,11 @@ function renderTiming(): void {
   const firstMs = terminal?.data.first_text_ms ?? firstText?.elapsed_ms;
   const total = run ? `${terminal ? "" : "약 "}${(runClock.elapsed(run) / 1000).toFixed(1)}초` : "—";
   element("total-time").textContent = `전체 경과 ${total} · 첫 답변까지 ${typeof firstMs === "number" ? `${(firstMs / 1000).toFixed(1)}초` : "—"}`;
+  const usage = run && latest(run, "generation_response")?.data;
+  const ttft = run && latest(run, "generation_first_text")?.data.duration_ms;
+  const cache = element("cache-usage");
+  cache.hidden = !usage && typeof ttft !== "number";
+  cache.textContent = `생성 API 첫 텍스트 ${typeof ttft === "number" ? ttft + " ms" : "—"} · 입력 ${usage?.input_tokens ?? "—"} · 캐시 읽기 ${usage?.cached_tokens ?? "—"} · 캐시 쓰기 ${usage?.cache_write_tokens ?? "—"} 토큰`;
   const ticking = run?.status === "running" && !terminal && !disposed;
   if (ticking && timingTimer === null) timingTimer = setInterval(renderTiming, 100);
   else if (!ticking && timingTimer !== null) { clearInterval(timingTimer); timingTimer = null; }
@@ -513,12 +552,12 @@ async function replaceSession(): Promise<void> {
   }
 }
 async function execute(kind: "intro" | "question"): Promise<void> {
-  if (!session || !status || !modeReadiness(status, selectedMode()).ready || active || closingRuns || preparing || disposed) return;
+  if (!session || !status || !modeReadiness(status, selectedMode()).ready || active || closingRuns || preparing || prewarming || disposed) return;
   if (!finalKInput.reportValidity()) return;
   const final_k = finalKInput.disabled || finalKInput.value === "" ? undefined : finalKInput.valueAsNumber;
   const question = kind === "intro" ? "이 전시품을 짧게 소개해 주세요." : questionInput.value.trim();
   if (!question || question.length > 2000) return;
-  const preset = kind === "intro" ? "baseline" : presetInput.value as "baseline" | "conditional";
+  const preset = kind === "intro" ? "baseline" : presetInput.value as LabRun["preset"];
   if (preset === "conditional" && !status.configured.decision) { notice("조건부 실행에는 서버의 Jev 설정이 필요합니다. 기준 방식을 선택할 수 있습니다.", true); return; }
   let finish!: () => void;
   const settled = new Promise<void>(resolve => { finish = resolve; });
@@ -529,8 +568,13 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const rerank_enabled = rerankInput.value === "on";
   const pin_artwork_description = pinInput.value === "on";
   const include_display_summary = displaySummaryInput.value === "on";
+  const unconfirmed_artwork = kind === "question" && questionArtwork.value === "unconfirmed";
   const prompt_mode = promptInput.value as PromptMode;
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, include_display_summary, prompt_mode, final_k });
+  const tiers = {
+    rewrite_service_tier: preset === "baseline" ? undefined : selectedTier(rewriteTierInput),
+    generation_service_tier: selectedTier(generationTierInput),
+  };
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, include_display_summary, unconfirmed_artwork, prompt_mode, final_k, ...tiers });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -539,9 +583,10 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   scheduleRender();
   updateControls();
   try {
-    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode, final_k,
+    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode, final_k, ...tiers,
       ...(pin_artwork_description ? { pin_artwork_description } : {}),
       ...(include_display_summary ? { include_display_summary } : {}),
+      ...(unconfirmed_artwork ? { unconfirmed_artwork } : {}),
       ...(rerank_enabled ? { rerank_enabled } : {}) }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);
@@ -556,7 +601,9 @@ async function execute(kind: "intro" | "question"): Promise<void> {
     if (active === current) {
       log.confirmStreamEnd(current.id);
       const finished = log.find(current.id);
-      if (finished?.status === "completed") notice(isPrecomputedIntro(finished)
+      if (finished?.status === "completed" && identificationNotice(finished)) {
+        notice("ArtworkIdentificationRequired 수신 · 작품 식별 안내로 종료했습니다.");
+      } else if (finished?.status === "completed") notice(isPrecomputedIntro(finished)
         ? "사전 해설을 불러왔습니다. 실행 과정에서 문안 버전을, 검색 근거 탭에서 작성 당시 출처를 확인하세요."
         : "실행이 완료됐습니다. 검색 근거와 실제 프롬프트를 확인하세요.");
       else if (finished?.status === "error") notice(text(latest(finished, "run_error")?.data.message, "실행 중 오류가 발생했습니다."), true);
@@ -616,6 +663,23 @@ scopeInput.onchange = () => {
 artworkInput.onchange = () => void replaceSession();
 newSessionButton.onclick = () => void replaceSession();
 introButton.onclick = () => void execute("intro");
+prewarmButton.onclick = async () => {
+  if (prewarmButton.disabled) return;
+  prewarming = true;
+  updateControls();
+  notice("선택한 생성 프롬프트를 예열하고 있습니다.");
+  try {
+    const result = await requestJson<{ cached_tokens?: number; cache_write_tokens?: number }>("/prewarm", {
+      method: "POST", body: JSON.stringify({ prompt_mode: promptInput.value, generation_service_tier: selectedTier(generationTierInput) }),
+    });
+    notice(`예열 요청 완료 · 캐시 읽기 ${result.cached_tokens ?? "—"} · 쓰기 ${result.cache_write_tokens ?? "—"} 토큰`);
+  } catch (error) {
+    notice(error instanceof Error ? error.message : "프롬프트 예열 실패", true);
+  } finally {
+    prewarming = false;
+    updateControls();
+  }
+};
 cancelButton.onclick = () => { cancelRun(); notice("실행을 중단했습니다. 서버 이벤트와 부분 답변은 선택한 실행 기록에서 확인할 수 있습니다."); };
 element<HTMLButtonElement>("refresh-status").onclick = () => void refreshStatus();
 element<HTMLButtonElement>("download-selected").onclick = () => { const run = log.find(selectedRunId); if (run) download([run]); };
