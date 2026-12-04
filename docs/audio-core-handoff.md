@@ -243,7 +243,7 @@ Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 - 음성 설정(`GEMINI_API_KEY`)이 없으면 해설 턴을 시작하지 않는다.
 - 확정·해제 기준은 환경 변수 `ARTWORK_CONFIRM_FRAMES`(기본 1)와 `ARTWORK_CLEAR_FRAMES`(기본 5)로 바꾼다. 세션을 만들 때 읽는다.
 
-사용자 턴이 서버에서 생성·전송 중이면 자동 해설을 시작하지 않고(작품은 `auto_done`에 넣지 않는다), 전송이 끝나 Web 재생만 남은 사용자 턴은 새 자동 해설 턴이 대체한다.
+사용자 턴이 서버에서 생성·전송 중이면 자동 해설을 시작하지 않고(작품은 `auto_done`에 넣지 않는다), 전송이 끝난 턴은 `playback_end` 또는 `playback_abort`를 받을 때까지(또는 남은 재생 길이에 `PLAYBACK_END_GRACE_SECONDS`를 더한 한계 시각까지) 자동 해설 시작을 보류한다.
 
 ### Audio 쪽에 남은 연결
 
