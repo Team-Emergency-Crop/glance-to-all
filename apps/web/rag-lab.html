@@ -36,6 +36,7 @@
           <div id="conversation-empty" class="empty-state"><span aria-hidden="true">↗</span><p>첫 해설부터 시작해 보세요.</p><small>실행한 턴을 선택하면 오른쪽에서 근거를 확인할 수 있습니다.</small></div>
           <ol id="conversation" class="conversation" aria-label="실험 대화 기록"></ol>
           <form id="question-form">
+            <div class="field"><label for="question-artwork">질문 시 작품 상태</label><select id="question-artwork"><option value="confirmed">선택한 작품으로 확정</option><option value="unconfirmed">작품 미확정</option></select></div>
             <label for="question">궁금한 점을 물어보세요</label>
             <textarea id="question" rows="3" maxlength="2000" placeholder="예: 왜 가야에서 만들었다고 보나요?" disabled></textarea>
             <div id="scenario-questions" class="scenario-questions" aria-label="시나리오 질문"></div>

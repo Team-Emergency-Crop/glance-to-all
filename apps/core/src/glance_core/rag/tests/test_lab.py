@@ -280,6 +280,75 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history_data(self.lab.get_session(self.sid).history)[-1],
                          {"role": "assistant", "text": "실제 테스트 답변입니다."})
 
+    async def test_unconfirmed_questions_use_real_routing_and_preserve_history(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request.url.path)
+            if request.url.path == "/v1/systemone":
+                response = decision_response()
+                response["answers"]["needs_retrieval"] = response["answers"]["needs_rewrite"]
+                return httpx.Response(200, json=response)
+            self.assertEqual(request.url.path, "/v1/responses")
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "앞서 설명한 뿔잔입니다."}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
+            ]))
+
+        self.lab.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.lab.service_factory = self.lab._make_service
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+
+        async def post(**body):
+            response = await self.client.post(path, json={"run_id": str(uuid4()), **body})
+            self.assertEqual(response.status_code, 200)
+            return [json.loads(line) for line in response.text.splitlines()]
+
+        intro = await post(kind="intro", preset="baseline")
+        self.assertEqual(intro[0]["data"]["artwork"]["id"], "760_27001")
+        intro_history = intro[-1]["data"]["history"]
+        question = "지금 보는 작품의 재질은 무엇인가요?"
+        events = await post(kind="question", question=question, preset="baseline",
+                            unconfirmed_artwork=True, include_display_summary=True)
+        self.assertIsNone(events[0]["data"]["artwork"])
+        self.assertEqual(events[0]["data"]["history"], intro_history)
+        self.assertEqual(events[-1]["type"], "run_finished")
+        end = events[-1]["data"]
+        self.assertEqual((end["status"], end["outcome"], end["notice"]),
+                         ("completed", "artwork_identification_required", "식별할 수 없습니다."))
+        self.assertEqual(end["answer"], "")
+        self.assertIsNone(end["first_text_ms"])
+        self.assertFalse(any(e["type"] in ("text_delta", "display_summary", "prompt", "sources") for e in events))
+        self.assertEqual(requests, [])
+        expected_history = intro_history + [{"role": "user", "text": question}]
+        self.assertEqual(end["history"], expected_history)
+        self.assertEqual(history_data(self.lab.get_session(self.sid).history), expected_history)
+
+        events = await post(kind="question", question="아까 설명을 한 문장으로 요약해 주세요.",
+                            preset="conditional", unconfirmed_artwork=True)
+        self.assertIsNone(events[0]["data"]["artwork"])
+        self.assertEqual(events[0]["data"]["history"], expected_history)
+        self.assertEqual(requests, ["/v1/systemone", "/v1/responses"])
+        self.assertEqual(events[-1]["type"], "run_finished")
+        self.assertEqual(events[-1]["data"]["answer"], "앞서 설명한 뿔잔입니다.")
+        self.assertEqual(events[-1]["data"]["history"], history_data(self.lab.get_session(self.sid).history))
+        restored = await post(kind="intro", preset="baseline")
+        self.assertEqual(restored[0]["data"]["artwork"], intro[0]["data"]["artwork"])
+
+    async def test_unconfirmed_intro_rejected_and_empty_answer_remains_an_error(self):
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        response = await self.client.post(path, json={"run_id": str(uuid4()), "kind": "intro",
+                                                     "unconfirmed_artwork": True})
+        self.assertEqual(response.status_code, 422)
+
+        async def empty(*args, **kwargs):
+            yield TextDelta("")
+
+        with patch.object(self.answerer, "stream_answer", empty):
+            events = await self.collect(self.start_run())
+        self.assertEqual(events[-1]["type"], "run_error")
+        self.assertEqual(events[-1]["data"]["message"], "생성된 답변이 비어 있습니다.")
+
     async def test_http_reranking_requires_key_only_for_selected_run(self):
         path = f"/api/rag-lab/sessions/{self.sid}/runs"
         body = {"run_id": str(uuid4()), "kind": "question", "question": "질문", "rerank_enabled": True}

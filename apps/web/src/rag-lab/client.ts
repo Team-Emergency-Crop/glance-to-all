@@ -41,6 +41,7 @@ export type LabRun = {
   rerank_enabled?: boolean;
   pin_artwork_description?: boolean;
   include_display_summary?: boolean;
+  unconfirmed_artwork?: boolean;
   prompt_mode?: PromptMode;
   final_k?: number;
   question: string;
@@ -161,7 +162,7 @@ export async function readLabEvents(
 }
 
 export async function streamRun(
-  sessionId: string, input: Pick<LabRun, "run_id" | "kind" | "question" | "preset" | "retrieval_mode" | "search_scope" | "rerank_enabled" | "pin_artwork_description" | "include_display_summary" | "prompt_mode" | "final_k">,
+  sessionId: string, input: Pick<LabRun, "run_id" | "kind" | "question" | "preset" | "retrieval_mode" | "search_scope" | "rerank_enabled" | "pin_artwork_description" | "include_display_summary" | "unconfirmed_artwork" | "prompt_mode" | "final_k">,
   onEvent: (event: LabEvent) => void, signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${LAB_API}/sessions/${encodeURIComponent(sessionId)}/runs`, {
@@ -171,7 +172,7 @@ export async function streamRun(
   await readLabEvents(response, input.run_id, onEvent, signal);
 }
 
-export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope" | "rerank_enabled" | "pin_artwork_description" | "include_display_summary" | "prompt_mode" | "final_k">): LabRun {
+export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope" | "rerank_enabled" | "pin_artwork_description" | "include_display_summary" | "unconfirmed_artwork" | "prompt_mode" | "final_k">): LabRun {
   return { ...input, schema_version: "gta-rag-lab-run-v1", started_at: new Date().toISOString(),
     status: "running", answer: "", events: [], truncated: false, stream_complete: false };
 }
@@ -197,6 +198,13 @@ export function runSearchScope(run: LabRun): SearchScope | undefined {
 /** intro 요청도 미적중이면 실시간 RAG를 쓰므로 실제 적중 이벤트로만 구분합니다. */
 export function isPrecomputedIntro(run: LabRun): boolean {
   return [...run.events].reverse().find(event => event.type === "auto_commentary")?.data.status === "hit";
+}
+
+export function identificationNotice(run: LabRun): string | undefined {
+  const end = run.events.at(-1);
+  if (end?.type === "run_finished" && end.data.outcome === "artwork_identification_required" && typeof end.data.notice === "string") {
+    return end.data.notice;
+  }
 }
 
 export type CandidateRank = { rank: number; score?: number };

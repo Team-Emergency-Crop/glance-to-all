@@ -2,7 +2,7 @@ import "./style.css";
 import "./rag-lab.css";
 import {
   LAB_API, RETRIEVAL_LABELS, SEARCH_SCOPE_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
-  requestJson, runRetrievalMode, runSearchScope, streamRun,
+  identificationNotice, requestJson, runRetrievalMode, runSearchScope, streamRun,
   type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type PromptMode, type RetrievalMode, type SearchScope,
 } from "./rag-lab/client";
 import { RunClock, formatStageTiming } from "./rag-lab/timing";
@@ -23,6 +23,7 @@ const finalKInput = element<HTMLInputElement>("final-k");
 const promptInput = element<HTMLSelectElement>("prompt-mode");
 const scopeInput = element<HTMLSelectElement>("search-scope");
 const questionInput = element<HTMLTextAreaElement>("question");
+const questionArtwork = element<HTMLSelectElement>("question-artwork");
 const introButton = element<HTMLButtonElement>("generate-intro");
 const sendButton = element<HTMLButtonElement>("send-question");
 const cancelButton = element<HTMLButtonElement>("cancel-run");
@@ -99,6 +100,7 @@ function updateControls(): void {
   sendButton.disabled = !ready || active !== null || closingRuns > 0 || !questionInput.value.trim()
     || (presetInput.value === "conditional" && !status?.configured.decision);
   questionInput.disabled = !session || preparing;
+  questionArtwork.disabled = questionInput.disabled || active !== null || closingRuns > 0;
   cancelButton.disabled = active === null;
   presetInput.disabled = active !== null;
   modeInput.disabled = active !== null || closingRuns > 0;
@@ -165,11 +167,13 @@ function renderConversation(): void {
     const select = node("button", "", "turn-select");
     select.type = "button";
     select.setAttribute("aria-pressed", String(run.run_id === selectedRunId));
-    select.append(node("span", `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${runConfigurationLabel(run)}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
+    select.append(node("span", `${run.unconfirmed_artwork ? "작품 미확정" : run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질문"} · ${runConfigurationLabel(run)}${run.session_id !== session?.session_id ? " · 이전 대화" : ""}`, "turn-kind"), document.createTextNode(run.question));
     select.onclick = () => { selectedRunId = run.run_id; scheduleRender(); };
     heading.append(select, badge(statusLabel(run), run.status));
-    item.append(heading, node("p", run.answer || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
-    if (run.include_display_summary) {
+    const noticeText = identificationNotice(run);
+    const reply = noticeText ? `작품 식별 안내 · ${noticeText}` : run.answer;
+    item.append(heading, node("p", reply || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
+    if (run.include_display_summary && !noticeText) {
       const display = latest(run, "display_summary")?.data;
       if (typeof display?.summary === "string" && display.summary) {
         const preview = node("div", "", "turn-display");
@@ -320,6 +324,10 @@ function renderEvidence(target: HTMLElement, run: LabRun): void {
   }
 }
 function renderPrompts(target: HTMLElement, run: LabRun): void {
+  if (identificationNotice(run)) {
+    addEmpty(target, "작품 식별 안내로 종료되어 답변 생성 프롬프트가 없습니다.");
+    return;
+  }
   const prompts = run.events.filter(event => event.type === "prompt");
   if (!prompts.length) {
     addEmpty(target, isPrecomputedIntro(run)
@@ -353,7 +361,7 @@ function renderInspector(): void {
   const state = element("run-state");
   state.textContent = run ? statusLabel(run) : "실행 전";
   state.dataset.state = run?.status ?? "";
-  element("inspect-context").textContent = run ? `${run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${runConfigurationLabel(run)} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
+  element("inspect-context").textContent = run ? `${run.unconfirmed_artwork ? "작품 미확정" : run.artwork.title} · ${run.kind === "intro" ? "자동 해설" : "질의응답"} · ${runConfigurationLabel(run)} · ${run.run_id.slice(0, 8)}` : "대화에서 확인할 턴을 선택하세요.";
   renderTiming();
   if (!run) { addEmpty(target, "실행 결과가 여기에 표시됩니다."); return; }
   if (selectedTab === "process") renderProcess(target, run);
@@ -529,8 +537,9 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const rerank_enabled = rerankInput.value === "on";
   const pin_artwork_description = pinInput.value === "on";
   const include_display_summary = displaySummaryInput.value === "on";
+  const unconfirmed_artwork = kind === "question" && questionArtwork.value === "unconfirmed";
   const prompt_mode = promptInput.value as PromptMode;
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, include_display_summary, prompt_mode, final_k });
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, include_display_summary, unconfirmed_artwork, prompt_mode, final_k });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -542,6 +551,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
     await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode, final_k,
       ...(pin_artwork_description ? { pin_artwork_description } : {}),
       ...(include_display_summary ? { include_display_summary } : {}),
+      ...(unconfirmed_artwork ? { unconfirmed_artwork } : {}),
       ...(rerank_enabled ? { rerank_enabled } : {}) }, event => {
       if (active !== current || event.run_id !== current.id || disposed) return;
       const accepted = log.accept(event);
@@ -556,7 +566,9 @@ async function execute(kind: "intro" | "question"): Promise<void> {
     if (active === current) {
       log.confirmStreamEnd(current.id);
       const finished = log.find(current.id);
-      if (finished?.status === "completed") notice(isPrecomputedIntro(finished)
+      if (finished?.status === "completed" && identificationNotice(finished)) {
+        notice("ArtworkIdentificationRequired 수신 · 작품 식별 안내로 종료했습니다.");
+      } else if (finished?.status === "completed") notice(isPrecomputedIntro(finished)
         ? "사전 해설을 불러왔습니다. 실행 과정에서 문안 버전을, 검색 근거 탭에서 작성 당시 출처를 확인하세요."
         : "실행이 완료됐습니다. 검색 근거와 실제 프롬프트를 확인하세요.");
       else if (finished?.status === "error") notice(text(latest(finished, "run_error")?.data.message, "실행 중 오류가 발생했습니다."), true);

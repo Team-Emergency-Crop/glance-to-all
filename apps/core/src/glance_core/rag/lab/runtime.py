@@ -16,6 +16,7 @@ import httpx
 from glance.v1 import common_pb2
 
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
+from glance_core.orchestration.voice_turn import UNKNOWN_ARTWORK_MESSAGE
 from .. import cohere
 from ..adapters import QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
@@ -23,7 +24,7 @@ from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
 from ..prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS, answer_instructions_for_turn
 from ..retriever import StaticArtworkResolver
 from ..runtime import build_rag_service
-from ..schemas import DisplaySummary, RagAdapterError, SourcesFound, TextDelta
+from ..schemas import ArtworkIdentificationRequired, DisplaySummary, RagAdapterError, SourcesFound, TextDelta
 from ..service import RagService
 from ..trace import TraceObserver
 from .scenarios import BY_ID, INTRO_QUESTION_TEMPLATE
@@ -68,6 +69,7 @@ class LabRun:
     timings: dict[str, dict] = field(default_factory=dict)
     pin_artwork_description: bool = False
     include_display_summary: bool = False
+    unconfirmed_artwork: bool = False
 
     def event(self, kind: str, data: dict) -> dict:
         elapsed_ms = round((time.monotonic() - self.started) * 1000, 1)
@@ -384,6 +386,7 @@ class LabRuntime:
             final_k: int | None = None,
             pin_artwork_description: bool = False,
             include_display_summary: bool = False,
+            unconfirmed_artwork: bool = False,
         ) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
@@ -397,6 +400,9 @@ class LabRuntime:
         
         if kind not in ("intro", "question") or preset not in ("baseline", "conditional"):
             raise LabError(422, "실행 종류 또는 프리셋이 올바르지 않습니다.")
+        
+        if kind == "intro" and unconfirmed_artwork:
+            raise LabError(422, "작품 미확정은 질문에서만 선택할 수 있습니다.")
         
         if prompt_mode not in ANSWER_PROMPTS:
             raise LabError(422, "답변 프롬프트는 zero_shot 또는 few_shot이어야 합니다.")
@@ -444,8 +450,13 @@ class LabRuntime:
             reranker_model=s.reranker_model or cohere.DEFAULT_MODEL,
             final_k=final_k
         )
-        run = LabRun(run_id, asyncio.Queue(maxsize=self.limits.queue_size),
-                     pin_artwork_description=pin_artwork_description, include_display_summary=include_display_summary)
+        run = LabRun(
+            run_id,
+            asyncio.Queue(maxsize=self.limits.queue_size),
+            pin_artwork_description=pin_artwork_description,
+            include_display_summary=include_display_summary,
+            unconfirmed_artwork=unconfirmed_artwork
+        )
         session.active = run
         run.task = asyncio.create_task(self._produce(session, run, settings, kind, question, prompt_mode))
         return run
@@ -486,18 +497,17 @@ class LabRuntime:
 
         try:
             async with asyncio.timeout(self.limits.run_timeout):
-                context = build_turn_context(session.session_id, run.run_id,
-                    common_pb2.ArtworkRef(artwork_id=session.artwork_id, title=BY_ID[session.artwork_id]["title"]),
-                    1, session.history)
+                artwork = None if run.unconfirmed_artwork else common_pb2.ArtworkRef(
+                    artwork_id=session.artwork_id,
+                    title=BY_ID[session.artwork_id]["title"],
+                )
+                context = build_turn_context(session.session_id, run.run_id, artwork, 1, session.history)
                 observer(
                     "run_started", {
                         "session_id": session.session_id,
                         "kind": kind,
                         "question": question,
-                        "artwork": {
-                            "id": session.artwork_id,
-                            "title": BY_ID[session.artwork_id]["title"]
-                        },
+                        "artwork": {"id": artwork.artwork_id, "title": artwork.title} if artwork is not None else None,
                         "history": history_data(session.history),
                         "settings": {
                             **self.public_settings(settings),
@@ -529,11 +539,16 @@ class LabRuntime:
                     resolver = QdrantRoomScopeResolver(settings, self.client)
                     service.load_pinned_descriptions = resolver.resolve_with_descriptions
                 
+                identification_required = False
                 async with aclosing(service.stream_answer(
                     context, question, is_auto_commentary=(kind == "intro"), rerank_enabled=settings.rerank_enabled,
                     include_display_summary=run.include_display_summary,
                 )) as stream:
                     async for event in stream:
+                        if isinstance(event, ArtworkIdentificationRequired):
+                            identification_required = True
+                            break
+
                         if isinstance(event, TextDelta):
                             length += len(event.text)
                             if length > self.limits.max_answer_chars:
@@ -550,13 +565,21 @@ class LabRuntime:
                             await run.queue.put(run.event("display_summary", asdict(event)))
                 
                 text = "".join(answer).strip()
-                if not text:
+                history = history_data(session.history)
+                if identification_required:
+                    text = ""
+                    result = {"outcome": "artwork_identification_required", "notice": UNKNOWN_ARTWORK_MESSAGE}
+                elif text:
+                    result = {}
+                    history = (history + [{"role": "assistant", "text": text}])[-8:]
+                else:
                     raise RagAdapterError("생성된 답변이 비어 있습니다.")
                 
                 terminal_kind, terminal_data = "run_finished", {
                     "status": "completed",
                     "answer": text,
-                    "history": (history_data(session.history) + [{"role": "assistant", "text": text}])[-8:],
+                    "history": history,
+                    **result,
                     "first_text_ms": first_text_ms
                 }
         except asyncio.CancelledError:
@@ -596,7 +619,7 @@ class LabRuntime:
                         yield outgoing(terminal)
                         # 소비자가 완료 이벤트를 전송한 다음에만 정상 답변을 이력에 반영합니다.
                         if run.terminal is terminal:
-                            if terminal["type"] == "run_finished":
+                            if terminal["type"] == "run_finished" and terminal["data"]["answer"]:
                                 for session in self.sessions.values():
                                     if session.active is run:
                                         session.history.add_assistant(terminal["data"]["answer"])

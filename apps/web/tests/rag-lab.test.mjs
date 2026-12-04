@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LabApiError, MAX_EVENT_BYTES, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
-  parseLabEvent, readLabEvents, requestJson, runRetrievalMode, streamRun } from "../src/rag-lab/client.ts";
+  identificationNotice, parseLabEvent, readLabEvents, requestJson, runRetrievalMode, streamRun } from "../src/rag-lab/client.ts";
 import { RunClock, formatStageTiming } from "../src/rag-lab/timing.ts";
 
 const event = (seq, type, data = {}, run_id = "run-1") => ({ run_id, seq, type, data });
@@ -95,6 +95,21 @@ test("streamRun sends one POST with the same run id and abort signal", async () 
   };
   try { await streamRun("session-1", input, () => {}, controller.signal); assert.equal(calls, 1); }
   finally { globalThis.fetch = original; }
+});
+
+test("identification notice completes without generated text and remains visible in the exported turn", () => {
+  const log = new RunLog();
+  log.add({ ...run(), unconfirmed_artwork: true });
+  log.accept(event(0, "run_started", { artwork: null }));
+  assert.equal(identificationNotice(log.find("run-1")), undefined);
+  log.accept(event(1, "run_finished", { status: "completed", outcome: "artwork_identification_required",
+    notice: "식별할 수 없습니다.", answer: "", first_text_ms: null }));
+  log.confirmStreamEnd("run-1");
+  const saved = JSON.parse(exportRuns(log.runs));
+  assert.equal(saved.status, "completed");
+  assert.equal(saved.answer, "");
+  assert.equal(saved.unconfirmed_artwork, true);
+  assert.equal(identificationNotice(saved), "식별할 수 없습니다.");
 });
 
 test("browser records preserve exact prompts, input history and partial error answers for export", () => {
