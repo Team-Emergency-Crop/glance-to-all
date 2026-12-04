@@ -133,7 +133,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_live_dialogue_only_rewrites_then_searches_without_gold_leakage(self):
         p, requests = payload(), []
-        config = settings(retrieval_mode="dense", rewrite_mode="always", rewrite_model="rewrite-only")
+        config = settings(retrieval_mode="dense", rewrite_mode="always", rewrite_model="rewrite-only", rerank_enabled=False)
         case = {"id": "test", "artwork_id": "record-1", "title": "작품명",
                 "room": p["metadata"]["rooms"][0], "expected_behavior": "GOLD-MUST-NOT-LEAK"}
         def handle(request):
@@ -151,6 +151,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/v1/responses")
             self.assertEqual(body["instructions"], REWRITE_INSTRUCTIONS)
             self.assertEqual(body["model"], "rewrite-only")
+            self.assertEqual(body["service_tier"], "fast")
             return httpx.Response(200, stream=ByteStream([
                 event_bytes({"type": "response.output_text.delta", "delta": "재작성된 독립 검색 질문"}),
                 event_bytes({"type": "response.completed", "response": {"status": "completed"}})]))
@@ -192,7 +193,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         from glance_core.orchestration.turn_context import DialogueHistory
         p = payload()
-        config = settings(retrieval_mode="dense", retrieval_policy="conditional", rewrite_mode="conditional")
+        config = settings(retrieval_mode="dense", retrieval_policy="conditional", rewrite_mode="conditional", rerank_enabled=False)
         case = {"id": "test", "artwork_id": "record-1", "title": "작품", "room": p["metadata"]["rooms"][0]}
         decider = SimpleNamespace(decide=AsyncMock(return_value=Decision(False, False, 1, 1)))
         def handle(request):

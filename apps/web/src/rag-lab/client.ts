@@ -10,6 +10,7 @@ export type RunStatus = "running" | "completed" | "error" | "cancelled";
 export type RetrievalMode = "dense" | "bm25" | "hybrid";
 export type SearchScope = "room" | "corpus";
 export type PromptMode = "zero_shot" | "few_shot";
+export type ServiceTier = "default" | "fast";
 export const SEARCH_SCOPE_LABELS: Record<SearchScope, string> = { room: "현재 전시관·전시실", corpus: "전체 KB" };
 export type ModeReadiness = { ready: boolean; error: string | null; final_k_limit?: number };
 export type LabStatus = ModeReadiness & {
@@ -35,7 +36,9 @@ export type LabRun = {
   session_id: string;
   artwork: { id: string; title: string };
   kind: "intro" | "question";
-  preset: "baseline" | "conditional";
+  preset: "baseline" | "conditional" | "always_rewrite";
+  rewrite_service_tier?: ServiceTier;
+  generation_service_tier?: ServiceTier;
   retrieval_mode?: RetrievalMode;
   search_scope?: SearchScope;
   rerank_enabled?: boolean;
@@ -161,8 +164,12 @@ export async function readLabEvents(
   }
 }
 
+type RunInput = Pick<LabRun, "run_id" | "kind" | "question" | "preset" | "retrieval_mode" | "search_scope"
+  | "rerank_enabled" | "pin_artwork_description" | "include_display_summary" | "unconfirmed_artwork"
+  | "prompt_mode" | "final_k" | "rewrite_service_tier" | "generation_service_tier">;
+
 export async function streamRun(
-  sessionId: string, input: Pick<LabRun, "run_id" | "kind" | "question" | "preset" | "retrieval_mode" | "search_scope" | "rerank_enabled" | "pin_artwork_description" | "include_display_summary" | "unconfirmed_artwork" | "prompt_mode" | "final_k">,
+  sessionId: string, input: RunInput,
   onEvent: (event: LabEvent) => void, signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${LAB_API}/sessions/${encodeURIComponent(sessionId)}/runs`, {
@@ -172,7 +179,7 @@ export async function streamRun(
   await readLabEvents(response, input.run_id, onEvent, signal);
 }
 
-export function createRun(input: Pick<LabRun, "run_id" | "session_id" | "artwork" | "kind" | "preset" | "question" | "retrieval_mode" | "search_scope" | "rerank_enabled" | "pin_artwork_description" | "include_display_summary" | "unconfirmed_artwork" | "prompt_mode" | "final_k">): LabRun {
+export function createRun(input: RunInput & Pick<LabRun, "session_id" | "artwork">): LabRun {
   return { ...input, schema_version: "gta-rag-lab-run-v1", started_at: new Date().toISOString(),
     status: "running", answer: "", events: [], truncated: false, stream_complete: false };
 }

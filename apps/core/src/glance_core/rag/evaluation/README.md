@@ -77,6 +77,8 @@ done
 
 출력은 새 파일에 문항마다 저장한다. 공급자 오류·시간 초과 문항은 `answer: null`과 오류 유형을 남기고 다음 문항으로 진행한다. 실패가 있으면 종료 코드는 2이며, 해당 ID만 새 출력 파일에 다시 실행할 수 있다.
 
+Fast 지연을 비교할 때는 `RAG_GENERATION_SERVICE_TIER=fast`를 지정한다. 모델·프롬프트 해시·문항별 입력 해시가 같은 기존 결과와 `first_text_ms`, `elapsed_ms`를 비교한다. manifest의 `requested_service_tier`는 요청값이며 각 문항의 `served_service_tier`는 API가 완료 이벤트에서 보고한 값이다. 이전 기록이나 응답에 해당 값이 없으면 실제 처리 등급은 확인할 수 없다.
+
 ## 목차
 
 1. [평가 범위와 공통 조건](#1-평가-범위와-공통-조건)

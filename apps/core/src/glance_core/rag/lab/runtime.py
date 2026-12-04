@@ -251,7 +251,9 @@ class LabRuntime:
             "embedding_model": s.embedding_model,
             "embedding_dimensions": s.embedding_dimensions,
             "llm_model": s.llm_model,
+            "generation_service_tier": s.generation_service_tier or None,
             "rewrite_model": s.rewrite_model,
+            "rewrite_service_tier": s.rewrite_service_tier or None,
             "decision_model": s.decision_model,
             "collection": s.qdrant_collection,
             "retrieval_policy": s.retrieval_policy.value,
@@ -387,6 +389,8 @@ class LabRuntime:
             pin_artwork_description: bool = False,
             include_display_summary: bool = False,
             unconfirmed_artwork: bool = False,
+            rewrite_service_tier: str | None = None,
+            generation_service_tier: str | None = None,
         ) -> LabRun:
         session = self.get_session(sid)
         if self._closed:
@@ -398,7 +402,8 @@ class LabRuntime:
         if sum(s.active is not None for s in self.sessions.values()) >= self.limits.max_active_runs:
             raise LabError(429, "동시 실행 한도에 도달했습니다. 잠시 후 다시 시도하세요.")
         
-        if kind not in ("intro", "question") or preset not in ("baseline", "conditional"):
+        rewrite_modes = {"baseline": "off", "conditional": "conditional", "always_rewrite": "always"}
+        if kind not in ("intro", "question") or preset not in rewrite_modes:
             raise LabError(422, "실행 종류 또는 프리셋이 올바르지 않습니다.")
         
         if kind == "intro" and unconfirmed_artwork:
@@ -443,7 +448,9 @@ class LabRuntime:
         settings = replace(
             s,
             retrieval_policy="conditional" if conditional else "always",
-            rewrite_mode="conditional" if conditional else "off",
+            rewrite_mode=rewrite_modes[preset] if kind == "question" else "off",
+            rewrite_service_tier=s.rewrite_service_tier if rewrite_service_tier is None else rewrite_service_tier,
+            generation_service_tier=s.generation_service_tier if generation_service_tier is None else generation_service_tier,
             retrieval_mode=mode,
             search_scope=s.search_scope if scope is None else scope,
             rerank_enabled=rerank_enabled,

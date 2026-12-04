@@ -394,6 +394,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(prompts), 2)
         self.assertEqual(prompts[0]["instructions"], REWRITE_INSTRUCTIONS)
         rewrite_input = json.loads(prompts[0]["input"])
+        self.assertEqual(prompts[0]["service_tier"], "fast")
+        self.assertNotIn("service_tier", prompts[1])
         self.assertEqual(rewrite_input["question"], question)
         self.assertEqual(rewrite_input["artwork"]["title"], "뿔잔")
         self.assertTrue(rewrite_input["recent_dialogue"])
@@ -404,7 +406,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_runtime_always_rewrites_from_environment_without_jev(self):
         env = {"RAG_EMBEDDING_API_KEY": "embedding-key", "RAG_LLM_API_KEY": "llm-key",
                "RAG_EMBEDDING_DIMENSIONS": "2", "RAG_RETRIEVAL_POLICY": "always", "RAG_REWRITE_MODE": "always",
-               "RAG_REWRITE_MODEL": "rewrite-test-model"}
+               "RAG_REWRITE_MODEL": "rewrite-test-model", "RAG_GENERATION_SERVICE_TIER": "fast",
+               "RAG_REWRITE_SERVICE_TIER": "default"}
         with patch.dict("os.environ", env, clear=True):
             async with open_rag(self.mapping) as service:
                 self.assertTrue(all(r.method == "GET" for r in self.requests))
@@ -423,6 +426,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(prompts), 2)
         self.assertEqual(prompts[0]["instructions"], REWRITE_INSTRUCTIONS)
         self.assertEqual(prompts[0]["model"], "rewrite-test-model")
+        self.assertEqual(prompts[0]["service_tier"], "default")
+        self.assertEqual(prompts[1]["service_tier"], "fast")
         rewritten_input, answer_input = [json.loads(prompt["input"]) for prompt in prompts]
         self.assertEqual(rewritten_input["question"], question)
         self.assertEqual(answer_input["question"], question)

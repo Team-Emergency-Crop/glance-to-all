@@ -12,6 +12,7 @@ import math
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
+from typing import Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -765,10 +766,17 @@ class OpenAITextModel:
             self,
             settings: RagSettings,
             client: httpx.AsyncClient,
-            model: str | None = None
+            model: str | None = None,
+            *,
+            service_tier: str = "",
+            observer: TraceObserver | None = None,
+            response_event: Literal["generation_response", "rewrite_response"] = "generation_response",
         ) -> None:
         self.settings, self.client = settings, client
         self.model = model or settings.llm_model
+        self.service_tier = service_tier
+        self.response_event = response_event
+        self.observer = observer
 
     async def stream(self, *, instructions: str, input_text: str) -> AsyncIterator[str]:
         # 변경되는 응답 상태는 요청 안에만 둡니다. 병렬 세션 사이에 공유하지 않습니다.
@@ -787,7 +795,8 @@ class OpenAITextModel:
                     "stream": True,
                     "store": False,
                     "max_output_tokens": 1024,
-                    "reasoning": {"effort": "none"}
+                    "reasoning": {"effort": "none"},
+                    **({"service_tier": self.service_tier} if self.service_tier else {}),
                 },
                 timeout=self.settings.timeout_seconds,
                 follow_redirects=False,
@@ -812,6 +821,9 @@ class OpenAITextModel:
                         completed = event.get("response")
                         if not isinstance(completed, dict) or completed.get("status") != "completed" or not has_text:
                             raise RagAdapterError("OpenAI: 정상 완료 상태 또는 답변 본문이 없습니다")
+                        
+                        if isinstance(completed.get("service_tier"), str):
+                            observe(self.observer, self.response_event, service_tier=completed["service_tier"])
                         
                         return
                     elif kind in {"error", "response.failed", "response.incomplete", "response.refusal.delta", "response.refusal.done"}:

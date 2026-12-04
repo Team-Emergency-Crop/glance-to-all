@@ -100,7 +100,10 @@ def _retrieval_components(
             OpenAITextModel(
                 settings,
                 client,
-                model=settings.rewrite_model
+                model=settings.rewrite_model,
+                service_tier=settings.rewrite_service_tier,
+                observer=observer,
+                response_event="rewrite_response",
             ),
             observer=observer,
         ) if settings.rewrite_mode != RewriteMode.OFF else None,
@@ -159,7 +162,7 @@ def build_rag_service(
             reranker=reranker
         ),
         generator=PromptAnswerGenerator(
-            OpenAITextModel(settings, client),
+            OpenAITextModel(settings, client, service_tier=settings.generation_service_tier, observer=observer),
             answer_instructions=answer_instructions,
             observer=observer
         ),

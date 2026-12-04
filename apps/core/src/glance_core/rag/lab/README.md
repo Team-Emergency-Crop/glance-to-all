@@ -84,6 +84,10 @@ Hybrid는 두 검색 모두 준비되어야 하며, 실패한 검색을 조용�
    **추가 검색 근거 수**는 이 설명을 제외하고 Dense·BM25·Hybrid에서 선택할 최대 개수입니다.
    소장품 설명과 배경 지식은 추가 검색에 포함됩니다. **검색 근거** 탭에서 고정 설명과 추가 검색 결과를 각각 확인할 수 있습니다.
    같은 작품으로 새 대화를 두 번 시작해 같은 질문·프리셋에서 옵션만 바꾸면 비교할 수 있습니다.
+   재작성과 생성 지연을 비교할 때는 **항상 검색 + 항상 재작성**을 선택한 뒤 **질의 재작성 등급**과
+   **답변 생성 등급**을 각각 Default 또는 Fast로 지정합니다. 서버 설정을 선택하면 해당 단계의
+   환경설정이 적용됩니다. 각 조합을 같은 작품·질문의 새 대화에서 실행하면 이전 답변이 다음 입력에 섞이지 않습니다.
+   대화 기록에서 단계별 시간을 ms로 비교하고, 턴을 선택하면 API가 보고한 실제 처리 등급도 확인할 수 있습니다.
    사전 해설 적중 또는 조건부 검색 생략 시에는 고정 설명도 조회하지 않습니다.
    **검색 후보 재정렬**은 기본값이 끔입니다. 서버에 `RAG_RERANKER_API_KEY`를 설정하고
    `Cohere 사용`을 선택하면 검색 후보를 `RAG_RERANK_CANDIDATES`개까지 재정렬한 뒤 최종 근거를 고릅니다.
@@ -214,9 +218,11 @@ Core용 `open_rag()`도 같은 공통 조립 함수를 사용합니다. `open_ra
 상태 조회·실행 전에 collection을 확인합니다. Core 연동은 [인수 문서](../../../../../../docs/rag-core-handoff.md)를 참고합니다.
 
 실행 POST의 `retrieval_mode`는 `dense`(기본값), `bm25`, `hybrid` 중 하나이며
-`preset=baseline|conditional`과 독립적입니다. 선택적인 `search_scope`는 `room` 또는 `corpus`입니다.
+`preset=baseline|conditional|always_rewrite`와 독립적입니다. 선택적인 `search_scope`는 `room` 또는 `corpus`입니다.
 생략하거나 null이면 서버 설정을 상속하며, 빈 문자열·다른 값은 422로 거절합니다.
 실행별 `rerank_enabled`는 boolean이며 생략하면 false입니다.
+질문·자동 해설 실행의 `rewrite_service_tier`와 `generation_service_tier`는 각각 `default` 또는
+`fast`를 받습니다. 생략하거나 null이면 해당 서버 설정을 상속합니다. 사전 해설 적중 시에는 두 모델 호출을 모두 생략합니다.
 
 **작품 미확정 질문 확인**
 

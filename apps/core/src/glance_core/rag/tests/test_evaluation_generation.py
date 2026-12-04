@@ -57,10 +57,11 @@ class GenerationReplayTests(unittest.TestCase):
         output = self.root / f"{prompt}.jsonl"
         with (patch.object(cli, "load_cases", return_value=self.dataset),
               patch.object(cli, "load_corpus", return_value=self.corpus),
-              patch("glance_core.rag.evaluation.generation.OpenAITextModel", return_value=Model()),
-              patch.dict(os.environ, {"RAG_LLM_API_KEY": "test"}, clear=True)):
+              patch("glance_core.rag.evaluation.generation.OpenAITextModel", return_value=Model()) as create_model,
+              patch.dict(os.environ, {"RAG_LLM_API_KEY": "test", "RAG_GENERATION_SERVICE_TIER": "fast"}, clear=True)):
             code = cli.main(["generate", "--prompt", prompt, "--retrieval-from", str(self.source),
                              "--output", str(output)])
+            self.assertEqual(create_model.call_args.kwargs["service_tier"], "fast")
         return code, [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()], calls
 
     def test_actual_inputs_match_across_prompts_and_preserve_order_and_history(self):
@@ -71,6 +72,7 @@ class GenerationReplayTests(unittest.TestCase):
         self.assertEqual(zero[2][0][1], few[2][0][1])
         self.assertEqual(zero[1][1]["input_sha256"], few[1][1]["input_sha256"])
         self.assertEqual(zero[1][0]["retrieval_source"], few[1][0]["retrieval_source"])
+        self.assertEqual(few[1][0]["requested_service_tier"], "fast")
         result = few[1][1]
         self.assertEqual(result["answer"], "첫 구절 끝")
         self.assertEqual(result["input"], json.loads(few[2][0][1]))

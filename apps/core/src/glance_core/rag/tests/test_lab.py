@@ -145,13 +145,13 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/v1/responses")
             return httpx.Response(200, stream=ByteStream([
                 event_bytes({"type": "response.output_text.delta", "delta": "뿔잔에 대한 답변입니다."}),
-                event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed", "service_tier": "priority"}}),
             ]))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
         lab = LabRuntime(RagSettings(embedding_dimensions=2, embedding_api_key="embedding",
                                     llm_api_key="llm", decision_api_key="decision",
-                                    reranker_api_key="dummy-cohere", final_k=5), client=client)
+                                    reranker_api_key="dummy-cohere", final_k=5, generation_service_tier="fast"), client=client)
         try:
             sid = lab.create_session("760_27001")["session_id"]
             intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline",
@@ -188,6 +188,9 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(prompts), 1)
                 self.assertEqual(prompts[0]["instructions"], instructions)
                 self.assertEqual(json.loads(requests[-1].content)["instructions"], instructions)
+                self.assertEqual(json.loads(requests[-1].content)["service_tier"], "fast")
+                self.assertEqual(events[0]["data"]["settings"]["generation_service_tier"], "fast")
+                self.assertEqual(next(e["data"]["service_tier"] for e in events if e["type"] == "generation_response"), "priority")
                 self.assertEqual(events[0]["data"]["settings"]["prompt_mode"], mode)
                 self.assertEqual(events[0]["data"]["prompt_sha256"]["answer"], hashlib.sha256(instructions.encode()).hexdigest())
                 actual = json.loads(prompts[0]["input_text"])
@@ -279,6 +282,46 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["data"]["answer"], "실제 테스트 답변입니다.")
         self.assertEqual(history_data(self.lab.get_session(self.sid).history)[-1],
                          {"role": "assistant", "text": "실제 테스트 답변입니다."})
+
+    async def test_service_tiers_are_independent_per_run(self):
+        calls = []
+
+        def handle(request):
+            if request.url.path == "/v1/embeddings":
+                return httpx.Response(200, json={"model": "text-embedding-3-small", "data": [{"index": 0, "embedding": [1, 0]}]})
+            if request.url.path.endswith("/points/query"):
+                return httpx.Response(200, json={"result": {"points": []}})
+            self.assertEqual(request.url.path, "/v1/responses")
+            tier = json.loads(request.content).get("service_tier")
+            calls.append(tier)
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "텍스트"}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed", "service_tier": tier or "default"}}),
+            ]))
+
+        self.lab.settings = replace(self.lab.settings, embedding_dimensions=2, decision_api_key="")
+        self.lab.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.lab.service_factory = self.lab._make_service
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        body = {"kind": "question", "question": "어떤 작품인가요?", "preset": "always_rewrite", "search_scope": "corpus"}
+        for rewrite, generation in (("default", "default"), ("fast", "default"), ("default", "fast"), ("fast", "fast"), (None, None)):
+            with self.subTest(rewrite=rewrite, generation=generation):
+                calls.clear()
+                response = await self.client.post(path, json={**body, "run_id": str(uuid4()),
+                    "rewrite_service_tier": rewrite, "generation_service_tier": generation})
+                self.assertEqual(response.status_code, 200)
+                events = [json.loads(line) for line in response.text.splitlines()]
+                self.assertEqual(events[-1]["type"], "run_finished", events[-1])
+                self.assertEqual(calls, [rewrite or "fast", generation])
+                settings = events[0]["data"]["settings"]
+                self.assertEqual([settings["rewrite_service_tier"], settings["generation_service_tier"]], calls)
+                for stage, event, expected in (("rewriting", "rewrite_response", rewrite or "fast"),
+                                               ("generation", "generation_response", generation or "default")):
+                    self.assertEqual(next(e["data"]["service_tier"] for e in events if e["type"] == event), expected)
+                    self.assertEqual(events[-1]["data"]["timings"][stage]["status"], "completed")
+        for field in ("rewrite_service_tier", "generation_service_tier"):
+            response = await self.client.post(path, json={**body, "run_id": str(uuid4()), field: "unsupported"})
+            self.assertEqual(response.status_code, 422)
 
     async def test_unconfirmed_questions_use_real_routing_and_preserve_history(self):
         requests = []

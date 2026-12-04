@@ -3,7 +3,7 @@ import "./rag-lab.css";
 import {
   LAB_API, RETRIEVAL_LABELS, SEARCH_SCOPE_LABELS, RunLog, compareCandidates, createRun, exportRuns, isPrecomputedIntro, modeReadiness,
   identificationNotice, requestJson, runRetrievalMode, runSearchScope, streamRun,
-  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type PromptMode, type RetrievalMode, type SearchScope,
+  type CandidateRank, type Exhibit, type LabEvent, type LabRun, type LabStatus, type PromptMode, type RetrievalMode, type SearchScope, type ServiceTier,
 } from "./rag-lab/client";
 import { RunClock, formatStageTiming } from "./rag-lab/timing";
 
@@ -21,6 +21,8 @@ const pinInput = element<HTMLSelectElement>("pin-description");
 const displaySummaryInput = element<HTMLSelectElement>("display-summary");
 const finalKInput = element<HTMLInputElement>("final-k");
 const promptInput = element<HTMLSelectElement>("prompt-mode");
+const rewriteTierInput = element<HTMLSelectElement>("rewrite-tier");
+const generationTierInput = element<HTMLSelectElement>("generation-tier");
 const scopeInput = element<HTMLSelectElement>("search-scope");
 const questionInput = element<HTMLTextAreaElement>("question");
 const questionArtwork = element<HTMLSelectElement>("question-artwork");
@@ -66,6 +68,10 @@ function notice(message: string, error = false): void {
 function currentExhibit(): Exhibit | undefined { return exhibits.find(item => item.id === artworkInput.value); }
 function selectedMode(): RetrievalMode { return modeInput.value as RetrievalMode; }
 function selectedScope(): SearchScope { return scopeInput.value as SearchScope; }
+function selectedTier(input: HTMLSelectElement): ServiceTier | undefined {
+  const value = input.value;
+  return value === "fast" || value === "default" ? value : undefined;
+}
 function runConfigurationLabel(run: LabRun): string {
   if (isPrecomputedIntro(run)) return "사전 해설 · 검색 미실행";
   const scope = runSearchScope(run);
@@ -75,9 +81,14 @@ function runConfigurationLabel(run: LabRun): string {
   const prompt = run.prompt_mode === "few_shot" ? "Few-shot" : "Zero-shot";
   const settings = object(latest(run, "run_started")?.data.settings);
   const finalK = settings.final_k ?? run.final_k;
+  const tiers = (["rewrite_service_tier", "generation_service_tier"] as const).map((key) => {
+    const tier = key in settings ? settings[key] : run[key];
+    if (tier === undefined) return "";
+    return ` · ${key === "rewrite_service_tier" ? "재작성" : "생성"} 요청 ${text(tier, "API 설정")}`;
+  }).join("");
   const pinned = settings.pin_artwork_description ?? run.pin_artwork_description;
   const limit = typeof finalK === "number" ? ` · ${pinned ? "추가 " : ""}근거 최대 ${finalK}개` : "";
-  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped} · ${prompt}${pinned ? " · 작품 설명 고정" : ""}${limit}`;
+  return `${RETRIEVAL_LABELS[runRetrievalMode(run)]} · ${label}${rerank}${skipped} · ${prompt}${pinned ? " · 작품 설명 고정" : ""}${limit}${tiers}`;
 }
 function renderModeStatus(): void {
   const ready = modeReadiness(status, selectedMode()), label = RETRIEVAL_LABELS[selectedMode()];
@@ -110,6 +121,8 @@ function updateControls(): void {
   displaySummaryInput.disabled = scopeInput.disabled;
   element("final-k-label").textContent = pinInput.value === "on" ? "추가 검색 근거 수" : "최종 근거 수";
   promptInput.disabled = scopeInput.disabled;
+  rewriteTierInput.disabled = scopeInput.disabled || presetInput.value === "baseline";
+  generationTierInput.disabled = scopeInput.disabled;
   const cohereOption = rerankInput.options[1];
   cohereOption.disabled = !status?.configured.reranker;
   cohereOption.textContent = status && cohereOption.disabled ? "Cohere · 키 미설정" : "Cohere 사용";
@@ -173,6 +186,11 @@ function renderConversation(): void {
     const noticeText = identificationNotice(run);
     const reply = noticeText ? `작품 식별 안내 · ${noticeText}` : run.answer;
     item.append(heading, node("p", reply || (run.status === "running" ? "답변을 준비하고 있습니다…" : "생성된 답변이 없습니다."), "turn-answer"));
+    if (run.kind === "question" && run.status === "completed") {
+      const rewrite = formatStageTiming(runClock.stage(run, "rewriting"), "milliseconds");
+      const generation = formatStageTiming(runClock.stage(run, "generation"), "milliseconds");
+      item.append(node("p", `재작성 ${rewrite} / 생성 ${generation}`, "note"));
+    }
     if (run.include_display_summary && !noticeText) {
       const display = latest(run, "display_summary")?.data;
       if (typeof display?.summary === "string" && display.summary) {
@@ -376,7 +394,12 @@ function renderTiming(): void {
   for (const [index, name] of (["routing", "rewriting", "retrieval", "generation"] as const).entries()) {
     const timing = run ? runClock.stage(run, name) : { status: "waiting" as const };
     const target = element(`${name}-time`);
-    target.textContent = formatStageTiming(timing);
+    if (name === "rewriting" || name === "generation") {
+      const reported = run && latest(run, name === "rewriting" ? "rewrite_response" : "generation_response")?.data.service_tier;
+      target.textContent = formatStageTiming(timing, "milliseconds") + (typeof reported === "string" ? ` · 실제 ${reported}` : "");
+    } else {
+      target.textContent = formatStageTiming(timing);
+    }
     target.dataset.state = timing.status;
     (element("stages").children[index] as HTMLElement).dataset.state = timing.status === "completed" ? "done"
       : timing.status === "unavailable" || timing.status === "not_run" ? "skipped" : timing.status;
@@ -526,7 +549,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const final_k = finalKInput.disabled || finalKInput.value === "" ? undefined : finalKInput.valueAsNumber;
   const question = kind === "intro" ? "이 전시품을 짧게 소개해 주세요." : questionInput.value.trim();
   if (!question || question.length > 2000) return;
-  const preset = kind === "intro" ? "baseline" : presetInput.value as "baseline" | "conditional";
+  const preset = kind === "intro" ? "baseline" : presetInput.value as LabRun["preset"];
   if (preset === "conditional" && !status.configured.decision) { notice("조건부 실행에는 서버의 Jev 설정이 필요합니다. 기준 방식을 선택할 수 있습니다.", true); return; }
   let finish!: () => void;
   const settled = new Promise<void>(resolve => { finish = resolve; });
@@ -539,7 +562,11 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   const include_display_summary = displaySummaryInput.value === "on";
   const unconfirmed_artwork = kind === "question" && questionArtwork.value === "unconfirmed";
   const prompt_mode = promptInput.value as PromptMode;
-  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, include_display_summary, unconfirmed_artwork, prompt_mode, final_k });
+  const tiers = {
+    rewrite_service_tier: preset === "baseline" ? undefined : selectedTier(rewriteTierInput),
+    generation_service_tier: selectedTier(generationTierInput),
+  };
+  const run = createRun({ run_id: current.id, session_id: session.session_id, artwork: session.artwork, kind, preset, question, retrieval_mode, search_scope, rerank_enabled, pin_artwork_description, include_display_summary, unconfirmed_artwork, prompt_mode, final_k, ...tiers });
   log.add(run);
   runClock.start(run);
   selectedRunId = current.id;
@@ -548,7 +575,7 @@ async function execute(kind: "intro" | "question"): Promise<void> {
   scheduleRender();
   updateControls();
   try {
-    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode, final_k,
+    await streamRun(current.sessionId, { run_id: current.id, kind, question: kind === "intro" ? "" : question, preset, retrieval_mode, search_scope, prompt_mode, final_k, ...tiers,
       ...(pin_artwork_description ? { pin_artwork_description } : {}),
       ...(include_display_summary ? { include_display_summary } : {}),
       ...(unconfirmed_artwork ? { unconfirmed_artwork } : {}),

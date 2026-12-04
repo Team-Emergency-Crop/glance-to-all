@@ -594,6 +594,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(body["store"])
         self.assertTrue(body["stream"])
         self.assertEqual(body["reasoning"], {"effort": "none"})
+        self.assertNotIn("service_tier", body)
 
     async def test_text_stream_requires_normal_nonempty_completion(self):
         cases = [

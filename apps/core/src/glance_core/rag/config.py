@@ -97,6 +97,8 @@ class RagSettings:
     decision_api_key: str = field(default="", repr=False)
     reranker_api_key: str = field(default="", repr=False)
     qdrant_api_key: str = field(default="", repr=False)
+    generation_service_tier: str = ""
+    rewrite_service_tier: str = "fast"
 
     def __post_init__(self) -> None:
         """
@@ -114,6 +116,11 @@ class RagSettings:
                 raise RagConfigurationError(f"{name}: 지원하지 않는 선택값") from error
         if not isinstance(self.rerank_enabled, bool):
             raise RagConfigurationError("rerank_enabled는 boolean이어야 합니다")
+        
+        for name, tier in (("RAG_GENERATION_SERVICE_TIER", self.generation_service_tier),
+                           ("RAG_REWRITE_SERVICE_TIER", self.rewrite_service_tier)):
+            if tier not in ("", "default", "fast"):
+                raise RagConfigurationError(f"{name}는 빈 값, default, fast 중 하나여야 합니다")
         
         for name in ("dense_candidates", "bm25_candidates", "rerank_candidates", "final_k", "rrf_k", "embedding_dimensions"):
             value = getattr(self, name)
@@ -192,7 +199,9 @@ class RagSettings:
             "qdrant_collection": "RAG_QDRANT_COLLECTION",
             "embedding_model": "RAG_EMBEDDING_MODEL",
             "llm_model": "RAG_LLM_MODEL",
+            "generation_service_tier": "RAG_GENERATION_SERVICE_TIER",
             "rewrite_model": "RAG_REWRITE_MODEL",
+            "rewrite_service_tier": "RAG_REWRITE_SERVICE_TIER",
             "decision_model": "RAG_DECISION_MODEL",
             "reranker_model": "RAG_RERANKER_MODEL",
             "embedding_api_key": "RAG_EMBEDDING_API_KEY",

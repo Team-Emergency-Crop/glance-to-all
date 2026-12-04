@@ -38,8 +38,10 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 | `RAG_EMBEDDING_DIMENSIONS` | `1536` | 질의·문서 벡터 차원과 collection 설정이 같아야 합니다. |
 | `RAG_EMBEDDING_API_KEY` | 빈 문자열 | 질의 임베딩에 사용할 OpenAI 키입니다. `open_rag()`에서 필수입니다. |
 | `RAG_LLM_MODEL` | `gpt-6-luna` | 답변 생성 모델입니다. |
+| `RAG_GENERATION_SERVICE_TIER` | 빈 문자열 | Core와 RAG 실험실의 답변 생성 요청에 적용합니다. `fast`는 Fast 요금, `default`는 표준 요금으로 요청합니다. 빈 값은 요청 필드를 생략해 API 프로젝트 설정을 따릅니다. 질의 재작성은 별도 요청입니다. |
 | `RAG_LLM_API_KEY` | 빈 문자열 | 답변 생성·질의 재작성용 OpenAI 키입니다. |
 | `RAG_REWRITE_MODEL` | `gpt-6-luna` | Core·실험실에서 재작성을 켰을 때 사용할 모델입니다. 키는 `RAG_LLM_API_KEY`를 공유합니다. |
+| `RAG_REWRITE_SERVICE_TIER` | `fast` | Core·RAG 실험실·검색 평가에서 실제 질의 재작성 요청에 적용합니다. 표준 요금과 지연을 비교하려면 `default`, API 프로젝트 설정을 따르려면 빈 값을 지정합니다. |
 | `RAG_DECISION_MODEL` | `jev-1.14.0` | Core·실험실의 조건부 검색·재작성 판단 모델입니다. |
 | `RAG_DECISION_API_KEY` | 빈 문자열 | 검색 정책 또는 재작성 정책 중 하나라도 `conditional`이면 필요한 TypeSafe 키입니다. |
 | `RAG_TIMEOUT_SECONDS` | `30` | 외부 단계 호출·다음 생성 delta 대기의 제한 시간입니다. 턴 전체 제한 시간은 아닙니다. |

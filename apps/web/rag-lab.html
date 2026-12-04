@@ -18,7 +18,9 @@
         <div class="field artwork-field"><label for="artwork" id="artwork-label">전시품 · 시나리오</label><select id="artwork" disabled><option value="">작품 목록을 불러오는 중…</option></select></div>
         <div class="field"><label for="retrieval-mode">검색 방식</label><select id="retrieval-mode"><option value="dense">Dense · 의미 검색</option><option value="bm25">BM25 · 단어 검색</option><option value="hybrid">Hybrid · Dense + BM25</option></select></div>
         <div class="field"><label for="search-scope">검색 범위</label><select id="search-scope"><option value="room">현재 전시관·전시실</option><option value="corpus">전체 KB</option></select></div>
-        <div class="field"><label for="preset">질문 실행 방식</label><select id="preset"><option value="conditional">조건부 · Jev 판단 + 질의 재작성</option><option value="baseline">기준 · 항상 검색 + 재작성 끔</option></select></div>
+        <div class="field"><label for="preset">질문 실행 방식</label><select id="preset"><option value="conditional">조건부 · Jev 판단 + 질의 재작성</option><option value="baseline">기준 · 항상 검색 + 재작성 끔</option><option value="always_rewrite">항상 검색 + 항상 재작성</option></select></div>
+        <div class="field"><label for="rewrite-tier">질의 재작성 등급</label><select id="rewrite-tier"><option value="">서버 설정</option><option value="default">Default</option><option value="fast">Fast</option></select></div>
+        <div class="field"><label for="generation-tier">답변 생성 등급</label><select id="generation-tier"><option value="">서버 설정</option><option value="default">Default</option><option value="fast">Fast</option></select></div>
         <div class="field"><label for="reranking">검색 후보 재정렬</label><select id="reranking"><option value="off">끔</option><option value="on" disabled>Cohere 사용</option></select></div>
         <div class="field"><label for="pin-description">현재 작품 설명 고정</label><select id="pin-description"><option value="off">끔</option><option value="on">켬</option></select></div>
         <div class="field"><label for="final-k" id="final-k-label">최종 근거 수</label><input id="final-k" type="number" min="1" step="1" placeholder="서버 기본값" disabled></div>

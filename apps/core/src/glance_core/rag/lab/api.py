@@ -46,7 +46,9 @@ class RunInput(BaseModel):
     run_id: UUID
     kind: Literal["intro", "question"]
     question: str = Field(default="", max_length=2000)
-    preset: Literal["baseline", "conditional"] = "conditional"
+    preset: Literal["baseline", "conditional", "always_rewrite"] = "conditional"
+    rewrite_service_tier: Literal["default", "fast"] | None = None
+    generation_service_tier: Literal["default", "fast"] | None = None
     retrieval_mode: Literal["dense", "bm25", "hybrid"] = "dense"
     search_scope: Literal["room", "corpus"] | None = None
     rerank_enabled: bool = Field(default=False, strict=True)
@@ -123,6 +125,8 @@ async def run(session_id: UUID, body: RunInput, request: Request):
             kind=body.kind,
             question=body.question,
             preset=body.preset,
+            rewrite_service_tier=body.rewrite_service_tier,
+            generation_service_tier=body.generation_service_tier,
             retrieval_mode=body.retrieval_mode,
             search_scope=body.search_scope,
             rerank_enabled=body.rerank_enabled,
