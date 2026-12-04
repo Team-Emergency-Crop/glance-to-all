@@ -100,7 +100,7 @@ class RagSettings:
     generation_service_tier: str = ""
     rewrite_service_tier: str = "fast"
     generation_prompt_cache: bool | None = None
-    generation_prewarm: bool = True
+    generation_prewarm: bool = False
 
     @property
     def cache_answers(self) -> bool:
