@@ -36,9 +36,9 @@ def stream_answer(
   화면 요약을 요청한 경우에도 동일합니다. 이 분기에서는 재작성·KB 검색·답변 생성을 생략합니다.
   조건부 정책의 Jev 판단은 앞서 수행되며, 검색 생략으로 판단한 이력 요약은 평소처럼 생성합니다.
   `retrieval_policy=always`이면 작품 미확정 상태의 비어 있지 않은 질문은 모두 식별 필요 경로로 갑니다.
-- Core 연동 시 같은 이벤트 클래스를 입력 계약에 포함하고, 현재 질문 턴에서
-  `UNKNOWN_ARTWORK_MESSAGE`를 한 번 TTS로 전달합니다. 미식별 안내의 이력 처리는 Core가 담당합니다.
-  기존 `text_deltas()`는 이 신호를 무시하므로 RAG 변경과 Core 수신 처리를 함께 배포해야 음성 안내가 전달됩니다.
+- 이벤트 클래스는 Core 계약(`orchestration/rag_port.py`)에 있습니다. Core는 현재 질문 턴에서
+  `UNKNOWN_ARTWORK_MESSAGE`를 한 번 TTS로 전달하고 `turn_end`로 정상 종료합니다.
+  안내 문구는 대화 history에 넣지 않으며 사용자 질문은 남습니다. RAG 실험실은 이 신호를 아직 처리하지 않습니다.
 - 텍스트와 출처는 Core 계약의 `TextDelta`, `SourcesFound`를 사용합니다.
   화면을 요청하는 호출자는 RAG 패키지의 `from glance_core.rag import DisplaySummary`로 화면 이벤트를 구분합니다.
 - `include_display_summary=True`이면 화면용 `DisplaySummary(title, summary)`를 턴당 최대 한 번 보냅니다.

@@ -4,7 +4,9 @@ from collections.abc import AsyncIterator
 
 from glance.v1 import common_pb2
 
-from glance_core.orchestration.rag_port import InsufficientEvidence, RagEvent, SourcesFound, TextDelta
+from glance_core.orchestration.rag_port import (
+    ArtworkIdentificationRequired, InsufficientEvidence, RagEvent, SourcesFound, TextDelta,
+)
 
 
 class FakeRag:
@@ -16,12 +18,16 @@ class FakeRag:
     )
     SOURCES = ["fake-source-1", "fake-source-2"]
 
-    def __init__(self, insufficient: bool = False) -> None:
+    def __init__(self, insufficient: bool = False, unidentified: bool = False) -> None:
         self.insufficient = insufficient
+        self.unidentified = unidentified
 
     async def stream_answer(
         self, context: common_pb2.TurnContext, question: str, *, is_auto_commentary: bool = False,
     ) -> AsyncIterator[RagEvent]:
+        if self.unidentified:
+            yield ArtworkIdentificationRequired()
+            return
         if self.insufficient:
             yield InsufficientEvidence(reason="fake: 근거 부족")
             return

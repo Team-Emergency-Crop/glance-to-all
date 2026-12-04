@@ -233,6 +233,39 @@ class AutoCommentaryTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         await self.settle()
 
+    async def test_identification_notice_playback_defers_auto_commentary(self):
+        self.rag.unidentified = True
+        user_turn = await self.finish_user_answer()
+        self.rag.unidentified = False
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE])
+        await self.see(RECOGNIZED, "a")
+        self.assertEqual(self.auto_starts(), [])
+        self.auto.on_playback_end(user_turn)
+        await self.let_resume_run()
+        self.assertEqual(self.auto_starts(), ["a"])
+
+    async def test_identification_notice_is_not_repeated_by_unknown_frames(self):
+        self.rag.unidentified = True
+        user_turn = await self.finish_user_answer()
+        self.auto.on_playback_end(user_turn)
+        self.events.clear()
+        await self.see(UNKNOWN)
+        await self.see(UNCERTAIN)
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE])
+        # NO_ARTWORK를 본 뒤의 미확정 관측은 기존 규칙대로 다시 안내한다.
+        await self.see(NO_ARTWORK)
+        await self.see(UNKNOWN)
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE] * 2)
+
+    async def test_identification_notice_in_auto_turn_does_not_mark_artwork_done(self):
+        self.rag.unidentified = True
+        await self.see(RECOGNIZED, "a")
+        self.assertEqual(self.types(), ["turn_start", "turn_end"])
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE])
+        self.auto.on_playback_end(self.of_type("turn_start")[0]["payload"]["turn_id"])
+        self.assertEqual(self.session.auto_done, set())
+
     def auto_starts(self):
         return [e["payload"]["artwork_id"] for e in self.of_type("turn_start")
                 if e["payload"]["trigger"] == "auto_commentary"]
