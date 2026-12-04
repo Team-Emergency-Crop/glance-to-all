@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from time import monotonic
 
 from pydantic import BaseModel
@@ -59,6 +60,30 @@ def playback_end_grace() -> float:
         logger.warning("invalid %s=%r: using default %.1fs", PLAYBACK_END_GRACE_ENV, raw, DEFAULT_PLAYBACK_END_GRACE_S)
         return DEFAULT_PLAYBACK_END_GRACE_S
     return value
+
+
+# 첫 구절에만 적용하는 TTS 최소 글자 수. 미설정이면 PhraseSettings.min_chars를 그대로 쓴다.
+FIRST_PHRASE_MIN_CHARS_ENV = "TTS_FIRST_PHRASE_MIN_CHARS"
+
+
+@lru_cache(maxsize=1)
+def default_phrase_settings() -> PhraseSettings:
+    """환경 변수를 반영한 구절 설정. 처음 한 번만 읽고 이후 모든 세션·턴이 같은 값을 쓴다.
+
+    미설정·빈 값·공백이면 기본 설정, 1 이상 max_chars 미만의 정수가 아니면 경고 후 기본 설정.
+    """
+    defaults = PhraseSettings()
+    raw = os.environ.get(FIRST_PHRASE_MIN_CHARS_ENV)
+    if raw is None or not raw.strip():
+        return defaults
+    try:
+        return PhraseSettings(first_min_chars=int(raw.strip()))
+    except ValueError:
+        logger.warning(
+            "invalid %s=%r: expected an integer from 1 to %d, not applying a first phrase minimum",
+            FIRST_PHRASE_MIN_CHARS_ENV, raw, defaults.max_chars - 1,
+        )
+        return defaults
 
 
 @contextmanager
@@ -294,7 +319,7 @@ async def _deliver(
     chunks = 0
     audio_ms = 0.0
     first_sent_at: float | None = None
-    speech = iter_streamed_speech(collected(), synthesize, phrase_settings)
+    speech = iter_streamed_speech(collected(), synthesize, phrase_settings or default_phrase_settings())
     async with aclosing(speech) as phrases:
         async for phrase in phrases:
             if not session.is_current(turn_id):

@@ -47,7 +47,7 @@ from glance_core.orchestration.candidate_audio import (
 )
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecorder
-from glance_core.orchestration.voice_turn import run_transcribed_turn, run_voice_turn
+from glance_core.orchestration.voice_turn import default_phrase_settings, run_transcribed_turn, run_voice_turn
 from glance_core.voice import GeminiVoice, VoiceSettings
 
 # [RAG 실험실] 기존 음성 세션과 별도의 라우터·메모리 실행부입니다.
@@ -108,6 +108,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         voice = None
     app.state.voice = voice
+    default_phrase_settings()  # 구절 설정은 기동 때 한 번 읽어, 잘못된 값의 경고를 바로 남긴다.
     # TURN_RECORD_DB가 비면 기록하지 않는다. 열지 못해도 Core는 기록 없이 뜬다.
     try:
         # SQLite 연결과 쓰기는 전용 스레드가 맡는다. 시작 때의 열기만 스레드에서 기다린다.
