@@ -4,6 +4,9 @@
 
 <script setup>
 import { createAiuiVoiceClient } from '../../lib/aiui-voice-client.js';
+import { createFrameUploader, httpBaseFromCoreWs } from '../../lib/frame-uploader.js';
+import { createFrameCaptureLoop } from '../../lib/frame-capture-loop.js';
+import { captureJpeg } from '../../camera.js';
 import { CORE_WS, METRICS_URL, INPUT_MODE, INCLUDE_TRANSCRIPT } from '../../config.js';
 // Optional flags: an older config.js without them uses the measured final setting (no cue, early submit, hold 700 ms, stable 150 ms).
 import * as config from '../../config.js';
@@ -11,6 +14,7 @@ const ACK_CUE = config.ACK_CUE === undefined ? false : config.ACK_CUE;
 const EARLY_SUBMIT = config.EARLY_SUBMIT !== false;
 const HOLD_FIRST_MS = Number.isFinite(config.HOLD_FIRST_MS) ? config.HOLD_FIRST_MS : 700;
 const STABLE_MS = Number.isFinite(config.STABLE_MS) ? config.STABLE_MS : 150;
+const FRAMES_ENABLED = config.FRAMES_ENABLED === true;
 
 const labels = { connecting: '서버 연결 중', ready: '연결됨', error: '오류', idle: '대기 중',
   starting: '마이크 준비 중', recording: '듣는 중 · 다시 탭해 제출', recognized: '인식 완료 · 탭해 제출',
@@ -27,7 +31,7 @@ function createUuid() {
 
 export default {
   data: { status: '연결 준비', inputStatus: '대기 중', outputStatus: '대기 중',
-    transcript: '', sessionId: '', records: 0, metricStatus: '', mode: INPUT_MODE },
+    transcript: '', sessionId: '', records: 0, metricStatus: '', frameStatus: '', mode: INPUT_MODE },
   onLoad() {
     if (!CORE_WS) { this.setData({ status: 'Core 주소를 설정해 주세요' }); return; }
     this.client = createAiuiVoiceClient({
@@ -44,6 +48,7 @@ export default {
         const update = {};
         const label = labels[state.state] || state.state;
         if (state.part === 'session') {
+          this.syncFrameSession();
           update.status = state.error ? '오류: ' + state.error : label;
           update.sessionId = state.sessionId || '';
         } else {
@@ -64,9 +69,32 @@ export default {
         if (METRICS_URL) this.sendRecord(record).catch(() => this.setData({ metricStatus: '기록 전송 실패 · 저장 버튼으로 재시도' }));
       },
     });
+    if (FRAMES_ENABLED) this.setupFrames();
     this.client.connect();
   },
-  onShow() { if (this.client && this.client.session.snapshot().state === 'idle') this.client.connect(); },
+  onShow() {
+    if (this.client && this.client.session.snapshot().state === 'idle') this.client.connect();
+    if (this.frameLoop) this.frameLoop.start();
+  },
+  // Frames share the voice session over HTTP; no second WebSocket. Failures only change frameStatus.
+  setupFrames() {
+    const baseUrl = config.FRAME_HTTP_URL || httpBaseFromCoreWs(CORE_WS);
+    if (!baseUrl) { this.setData({ frameStatus: 'no-http-url' }); return; }
+    let shown = '';
+    const show = status => {
+      if (status === shown) return;
+      shown = status;
+      console.log('[gta-frame]', JSON.stringify({ at: Date.now(), status }));
+      this.setData({ frameStatus: status });
+    };
+    this.frames = createFrameUploader({ baseUrl,
+      onStatus: result => show([result.status, result.httpStatus || result.reason].filter(Boolean).join(' ')) });
+    this.frameLoop = createFrameCaptureLoop({ uploader: this.frames, captureJpeg,
+      intervalMs: config.FRAME_INTERVAL_MS, onError: show });
+  },
+  syncFrameSession() {
+    if (this.frames) this.frames.setSession(this.client.session.snapshot().sessionId);
+  },
   onQuestion() {
     if (!this.client) return;
     const state = this.client.session.snapshot().state;
@@ -98,8 +126,16 @@ export default {
   },
   onKeyUp(event) { if (event && event.code === 'Enter') event.preventDefault(); },
   onVoiceWakeup(event) { if (event && event.keyword === 'assistant') event.preventDefault(); },
-  onHide() { if (this.client) this.client.disconnect(); },
-  onUnload() { if (this.client) void this.client.dispose(); },
+  onHide() {
+    if (this.frameLoop) this.frameLoop.stop();
+    if (this.frames) this.frames.setSession(null);
+    if (this.client) this.client.disconnect();
+  },
+  onUnload() {
+    if (this.frameLoop) this.frameLoop.stop();
+    if (this.frames) this.frames.setSession(null);
+    if (this.client) void this.client.dispose();
+  },
 };
 </script>
 
