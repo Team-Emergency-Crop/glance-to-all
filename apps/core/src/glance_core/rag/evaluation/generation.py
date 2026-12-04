@@ -171,9 +171,12 @@ async def generate_case(job, settings, client, instructions):
             row["input_sha256"] = digest(data["input_text"])
             row["input"] = json.loads(data["input_text"])
         elif kind == "generation_response":
-            row["served_service_tier"] = data["service_tier"]
+            row["served_service_tier"] = data.get("service_tier")
+            row.update({k: data[k] for k in ("input_tokens", "cached_tokens", "cache_write_tokens") if k in data})
+        elif kind == "generation_first_text":
+            row["generation_first_text_ms"] = data["duration_ms"]
 
-    model = OpenAITextModel(settings, client, service_tier=settings.generation_service_tier, observer=capture)
+    model = OpenAITextModel.for_answer(settings, client, instructions, observer=capture)
     generator = PromptAnswerGenerator(model, answer_instructions=instructions, observer=capture)
     parts = []
     started = monotonic()
@@ -213,7 +216,8 @@ async def execute_generation(args, dataset, corpus):
         raise EvaluationInputError("Generation prompt is empty")
     
     settings = RagSettings.from_env({key: os.environ[key] for key in
-                                     ("RAG_LLM_MODEL", "RAG_LLM_API_KEY", "RAG_TIMEOUT_SECONDS", "RAG_GENERATION_SERVICE_TIER")
+                                     ("RAG_LLM_MODEL", "RAG_LLM_API_KEY", "RAG_TIMEOUT_SECONDS", "RAG_GENERATION_SERVICE_TIER",
+                                      "RAG_GENERATION_PROMPT_CACHE")
                                      if key in os.environ})
     if not settings.llm_api_key:
         raise EvaluationInputError("Generation requires RAG_LLM_API_KEY")
@@ -227,6 +231,7 @@ async def execute_generation(args, dataset, corpus):
         "retrieval_source": source,
         "model": settings.llm_model,
         "requested_service_tier": settings.generation_service_tier or None,
+        "generation_prompt_cache": settings.cache_answers,
         "prompt": prompt_name,
         "instructions": instructions,
         "prompt_sha256": digest(instructions),

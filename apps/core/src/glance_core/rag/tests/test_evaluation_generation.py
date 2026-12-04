@@ -57,11 +57,11 @@ class GenerationReplayTests(unittest.TestCase):
         output = self.root / f"{prompt}.jsonl"
         with (patch.object(cli, "load_cases", return_value=self.dataset),
               patch.object(cli, "load_corpus", return_value=self.corpus),
-              patch("glance_core.rag.evaluation.generation.OpenAITextModel", return_value=Model()) as create_model,
+              patch("glance_core.rag.evaluation.generation.OpenAITextModel.for_answer", return_value=Model()) as create_model,
               patch.dict(os.environ, {"RAG_LLM_API_KEY": "test", "RAG_GENERATION_SERVICE_TIER": "fast"}, clear=True)):
             code = cli.main(["generate", "--prompt", prompt, "--retrieval-from", str(self.source),
                              "--output", str(output)])
-            self.assertEqual(create_model.call_args.kwargs["service_tier"], "fast")
+            self.assertEqual(create_model.call_args.args[0].generation_service_tier, "fast")
         return code, [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()], calls
 
     def test_actual_inputs_match_across_prompts_and_preserve_order_and_history(self):

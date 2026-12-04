@@ -64,6 +64,12 @@ class CancelInput(BaseModel):
     run_id: UUID
 
 
+class PrewarmInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    prompt_mode: Literal["zero_shot", "few_shot"]
+    generation_service_tier: Literal["default", "fast"] | None = None
+
+
 def runtime(request: Request) -> LabRuntime:
     value = getattr(request.app.state, "rag_lab", None)
     if value is None:
@@ -83,6 +89,14 @@ async def status(request: Request):
 @router.get("/exhibits")
 async def exhibits():
     return {"exhibits": SCENARIOS}
+
+
+@router.post("/prewarm")
+async def prewarm(body: PrewarmInput, request: Request):
+    try:
+        return await runtime(request).prewarm(body.prompt_mode, body.generation_service_tier)
+    except LabError as error:
+        raise http_error(error) from error
 
 
 @router.get("/exhibits/{artwork_id}/documents")

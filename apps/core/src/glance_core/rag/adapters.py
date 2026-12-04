@@ -12,6 +12,7 @@ import math
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
+from time import monotonic
 from typing import Literal
 from urllib.parse import quote, urlsplit
 
@@ -771,16 +772,76 @@ class OpenAITextModel:
             service_tier: str = "",
             observer: TraceObserver | None = None,
             response_event: Literal["generation_response", "rewrite_response"] = "generation_response",
+            cache_prefix: str | None = None,
         ) -> None:
         self.settings, self.client = settings, client
         self.model = model or settings.llm_model
         self.service_tier = service_tier
         self.response_event = response_event
         self.observer = observer
+        self.cache_prefix = cache_prefix
+
+    @classmethod
+    def for_answer(cls, settings: RagSettings, client: httpx.AsyncClient, instructions: str, *,
+                   observer: TraceObserver | None = None) -> OpenAITextModel:
+        return cls(settings, client, service_tier=settings.generation_service_tier, observer=observer,
+                   cache_prefix=instructions if settings.cache_answers else None)
+
+    def _base_body(self) -> dict:
+        body = {
+            "model": self.model, "store": False, "reasoning": {"effort": "none"},
+            "max_output_tokens": 1024,
+        }
+        if self.service_tier:
+            body["service_tier"] = self.service_tier
+        if self.cache_prefix is not None:
+            body["prompt_cache_options"] = {"mode": "explicit", "ttl": "30m"}
+            body["input"] = [{"role": "developer", "content": [{
+                "type": "input_text", "text": self.cache_prefix,
+                "prompt_cache_breakpoint": {"mode": "explicit"},
+            }]}]
+        return body
+
+    @staticmethod
+    def _usage(response: dict) -> dict:
+        usage = response.get("usage") or {}
+        if not isinstance(usage, dict):
+            return {}
+        details = usage.get("input_tokens_details")
+        counts = {"input_tokens": usage.get("input_tokens")}
+        if isinstance(details, dict):
+            counts.update({key: details.get(key) for key in ("cached_tokens", "cache_write_tokens")})
+        return {key: count for key, count in counts.items() if type(count) is int and count >= 0}
+
+    async def prewarm(self) -> dict:
+        if self.cache_prefix is None:
+            raise RagConfigurationError("답변 프롬프트 캐싱이 꺼져 있습니다")
+        body = self._base_body()
+        body["prompt_cache_options"]["prewarm"] = True
+        result = await _request_json(
+            self.client, "OpenAI prompt prewarm", OPENAI_URL + "/responses",
+            timeout=self.settings.timeout_seconds,
+            headers=_authorization(self.settings.llm_api_key, "OpenAI prompt prewarm"), body=body,
+        )
+        if result.get("status") != "completed":
+            raise RagAdapterError("OpenAI: 프롬프트 예열이 완료되지 않았습니다")
+        return self._usage(result)
 
     async def stream(self, *, instructions: str, input_text: str) -> AsyncIterator[str]:
         # 변경되는 응답 상태는 요청 안에만 둡니다. 병렬 세션 사이에 공유하지 않습니다.
         length, has_text = 0, False
+        body = self._base_body()
+        body["stream"] = True
+        if self.cache_prefix is None:
+            body.update(instructions=instructions, input=input_text)
+        else:
+            if not instructions.startswith(self.cache_prefix):
+                raise RagConfigurationError("캐시 경계와 실제 답변 지침이 일치하지 않습니다")
+            suffix = instructions[len(self.cache_prefix):]
+            if suffix:
+                body["input"].append({"role": "developer", "content": suffix})
+            body["input"].append({"role": "user", "content": input_text})
+        started = monotonic()
         try:
             async with self.client.stream(
                 "POST", OPENAI_URL + "/responses",
@@ -788,16 +849,7 @@ class OpenAITextModel:
                     **_authorization(self.settings.llm_api_key, "OpenAI generation"),
                     "Accept": "text/event-stream"
                 },
-                json={
-                    "model": self.model,
-                    "instructions": instructions,
-                    "input": input_text,
-                    "stream": True,
-                    "store": False,
-                    "max_output_tokens": 1024,
-                    "reasoning": {"effort": "none"},
-                    **({"service_tier": self.service_tier} if self.service_tier else {}),
-                },
+                json=body,
                 timeout=self.settings.timeout_seconds,
                 follow_redirects=False,
             ) as response:
@@ -813,7 +865,10 @@ class OpenAITextModel:
                         if length > MAX_OUTPUT_CHARACTERS:
                             raise RagAdapterError("OpenAI: 답변 길이 제한 초과")
                         
-                        has_text = has_text or bool(delta.strip())
+                        if not has_text and delta.strip():
+                            has_text = True
+                            if self.response_event == "generation_response":
+                                observe(self.observer, "generation_first_text", duration_ms=round((monotonic() - started) * 1000, 1))
                         if delta:
                             yield delta
 
@@ -822,8 +877,11 @@ class OpenAITextModel:
                         if not isinstance(completed, dict) or completed.get("status") != "completed" or not has_text:
                             raise RagAdapterError("OpenAI: 정상 완료 상태 또는 답변 본문이 없습니다")
                         
+                        metrics = self._usage(completed) if self.response_event == "generation_response" else {}
                         if isinstance(completed.get("service_tier"), str):
-                            observe(self.observer, self.response_event, service_tier=completed["service_tier"])
+                            metrics["service_tier"] = completed["service_tier"]
+                        if metrics:
+                            observe(self.observer, self.response_event, **metrics)
                         
                         return
                     elif kind in {"error", "response.failed", "response.incomplete", "response.refusal.delta", "response.refusal.done"}:

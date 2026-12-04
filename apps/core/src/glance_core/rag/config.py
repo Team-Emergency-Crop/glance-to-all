@@ -99,6 +99,14 @@ class RagSettings:
     qdrant_api_key: str = field(default="", repr=False)
     generation_service_tier: str = ""
     rewrite_service_tier: str = "fast"
+    generation_prompt_cache: bool | None = None
+    generation_prewarm: bool = True
+
+    @property
+    def cache_answers(self) -> bool:
+        if self.generation_prompt_cache is not None:
+            return self.generation_prompt_cache
+        return self.llm_model == "gpt-6-luna" or self.llm_model.startswith("gpt-6-luna-")
 
     def __post_init__(self) -> None:
         """
@@ -116,6 +124,10 @@ class RagSettings:
                 raise RagConfigurationError(f"{name}: 지원하지 않는 선택값") from error
         if not isinstance(self.rerank_enabled, bool):
             raise RagConfigurationError("rerank_enabled는 boolean이어야 합니다")
+        if self.generation_prompt_cache is not None and type(self.generation_prompt_cache) is not bool:
+            raise RagConfigurationError("generation_prompt_cache는 boolean이어야 합니다")
+        if type(self.generation_prewarm) is not bool or (self.generation_prewarm and not self.cache_answers):
+            raise RagConfigurationError("예열은 답변 프롬프트 캐싱을 사용하는 경우에만 켤 수 있습니다")
         
         for name, tier in (("RAG_GENERATION_SERVICE_TIER", self.generation_service_tier),
                            ("RAG_REWRITE_SERVICE_TIER", self.rewrite_service_tier)):
@@ -222,11 +234,13 @@ class RagSettings:
                 except ValueError as error:
                     raise RagConfigurationError(f"{key}: 숫자 형식 오류") from error
                 
-        if "RAG_RERANK_ENABLED" in env:
-            value = env["RAG_RERANK_ENABLED"].strip().lower()
+        for name in ("rerank_enabled", "generation_prompt_cache", "generation_prewarm"):
+            key = "RAG_" + name.upper()
+            if key not in env:
+                continue
+            value = env[key].strip().lower()
             if value not in ("true", "false"):
-                raise RagConfigurationError("RAG_RERANK_ENABLED는 true 또는 false여야 합니다")
-            
-            values["rerank_enabled"] = value == "true"
+                raise RagConfigurationError(f"{key}는 true 또는 false여야 합니다")
+            values[name] = value == "true"
             
         return cls(**values)

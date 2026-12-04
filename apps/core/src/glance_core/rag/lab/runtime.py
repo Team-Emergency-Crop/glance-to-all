@@ -18,7 +18,7 @@ from glance.v1 import common_pb2
 from glance_core.orchestration.turn_context import DialogueHistory, build_turn_context
 from glance_core.orchestration.voice_turn import UNKNOWN_ARTWORK_MESSAGE
 from .. import cohere
-from ..adapters import QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
+from ..adapters import OpenAITextModel, QdrantBM25Store, QdrantDenseStore, QdrantRoomScopeResolver
 from ..config import RagConfigurationError, RagSettings, RetrievalMode, SearchScope
 from ..lexical import KiwiTextProcessor, create_warmed_kiwi_processor
 from ..prompt import ANSWER_INSTRUCTIONS, ANSWER_INSTRUCTIONS_FEW_SHOT, REWRITE_INSTRUCTIONS, answer_instructions_for_turn
@@ -131,6 +131,7 @@ class LabRuntime:
             lexical_processor=None
         ):
         self.settings, self.client, self.error = settings, client, error
+        self._prewarming = False
         self.limits = limits or LabLimits()
         self.sessions: dict[str, LabSession] = {}
         self.store = store if store is not None else (
@@ -243,6 +244,27 @@ class LabRuntime:
             await self._cancel(run)
         return {"cancelled": cancelled}
 
+    async def prewarm(self, prompt_mode: str, generation_service_tier: str | None) -> dict:
+        s = self.settings
+        if self._closed or self.client is None or s is None or not s.cache_answers or not s.llm_api_key:
+            raise LabError(503, "답변 프롬프트 캐시 설정과 생성 키를 확인하세요.")
+        if self._prewarming:
+            raise LabError(409, "프롬프트 예열이 진행 중입니다.")
+        if generation_service_tier is not None:
+            s = replace(s, generation_service_tier=generation_service_tier)
+        model = OpenAITextModel.for_answer(s, self.client, ANSWER_PROMPTS[prompt_mode])
+        self._prewarming = True
+        try:
+            async with asyncio.timeout(s.timeout_seconds):
+                usage = await model.prewarm()
+            return {"prompt_mode": prompt_mode, "requested_service_tier": s.generation_service_tier or None, **usage}
+        except RagAdapterError as error:
+            raise LabError(502, str(error)) from error
+        except TimeoutError as error:
+            raise LabError(504, "프롬프트 예열 시간이 초과됐습니다.") from error
+        finally:
+            self._prewarming = False
+
     def public_settings(self, settings: RagSettings | None = None) -> dict:
         s = settings or self.settings
         if s is None:
@@ -252,6 +274,7 @@ class LabRuntime:
             "embedding_dimensions": s.embedding_dimensions,
             "llm_model": s.llm_model,
             "generation_service_tier": s.generation_service_tier or None,
+            "generation_prompt_cache": s.cache_answers,
             "rewrite_model": s.rewrite_model,
             "rewrite_service_tier": s.rewrite_service_tier or None,
             "decision_model": s.decision_model,

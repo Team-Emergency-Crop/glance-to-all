@@ -75,7 +75,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"results": [{"index": 0}]})
         if path == "/v1/responses":
             body = json.loads(request.content)
-            text = "재작성한 검색 질문" if body["instructions"] == REWRITE_INSTRUCTIONS else "테스트 답변입니다."
+            text = "재작성한 검색 질문" if body.get("instructions") == REWRITE_INSTRUCTIONS else "테스트 답변입니다."
             stream = self.response_stream or ByteStream([
                 event_bytes({"type": "response.output_text.delta", "delta": text}),
                 event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
@@ -100,7 +100,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.mapping["art-1"].append("unrelated-record")
             for _ in range(2):
                 events = await self.collect(service)
-                self.assertEqual(json.loads(self.requests[-1].content)["instructions"], ANSWER_INSTRUCTIONS_FEW_SHOT)
+                self.assertEqual(json.loads(self.requests[-1].content)["input"][0]["content"][0]["text"], ANSWER_INSTRUCTIONS_FEW_SHOT)
                 self.assertIsInstance(events[0], SourcesFound)
                 self.assertTrue(events[0].sources)
                 self.assertTrue(all(isinstance(e, TextDelta) for e in events[1:]))
@@ -111,6 +111,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         searches = [json.loads(r.content) for r in self.requests if r.url.path.endswith("/points/query")]
         self.assertTrue(all(r["filter"] == ROOM_FILTER for r in searches))
         self.assertFalse(any(r.url.host == "api.typesafe.ai" for r in self.requests))
+
+    async def test_optional_startup_prewarm_runs_once_and_failure_allows_live_answers(self):
+        with patch("glance_core.rag.runtime.OpenAITextModel.prewarm", new_callable=AsyncMock,
+                   side_effect=RagAdapterError("예열 실패")) as prewarm:
+            async with self.open(retrieval_mode="dense", generation_prewarm=True) as service:
+                events = await self.collect(service)
+                self.assertTrue(any(isinstance(event, TextDelta) for event in events))
+                prewarm.assert_awaited_once()
 
     async def test_public_runtime_reads_environment_when_settings_omitted(self):
         with patch.dict("os.environ", {"RAG_EMBEDDING_API_KEY": "embedding-key",
@@ -138,7 +146,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     context.ref.artwork_context_version = version
                     events = [event async for event in service.stream_answer(context, "어떤 작품인가요?")]
                     pinned_id = f"desc-{self.mapping[artwork][0]}"
-                    prompt = json.loads(json.loads(self.requests[-1].content)["input"])
+                    prompt = json.loads(json.loads(self.requests[-1].content)["input"][-1]["content"])
                     self.assertEqual([(item["chunk_id"], item["origin"]) for item in prompt["evidence"]],
                                      [(pinned_id, "pinned_description"), ("chunk-a", "retrieval")])
                     self.assertIsInstance(events[0], SourcesFound)
@@ -237,8 +245,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(paths.count("/v1/systemone"), 1)
                         self.assertEqual(context.SerializeToString(), original_context)
                         prompts = [json.loads(r.content) for r in calls if r.url.path == "/v1/responses"]
-                        self.assertEqual(sum(p["instructions"] == REWRITE_INSTRUCTIONS for p in prompts), int(search and rewrite))
-                        answer_input = json.loads(prompts[-1]["input"])
+                        self.assertEqual(sum(p.get("instructions") == REWRITE_INSTRUCTIONS for p in prompts), int(search and rewrite))
+                        answer_input = json.loads(prompts[-1]["input"][-1]["content"])
                         self.assertEqual(answer_input["question"], question)
                         self.assertEqual(answer_input["recent_dialogue"], [
                             {"role": "assistant", "text": "지금 보고 있는 작품은 뿔잔입니다."}])
@@ -282,7 +290,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(events and all(isinstance(event, TextDelta) for event in events))
             calls = self.requests[start:]
             self.assertEqual([r.url.path for r in calls], ["/v1/systemone", "/v1/responses"])
-            answer = json.loads(json.loads(calls[-1].content)["input"])
+            answer = json.loads(json.loads(calls[-1].content)["input"][-1]["content"])
             self.assertEqual(answer["retrieval"]["status"], "not_requested")
             self.assertEqual(answer["evidence"], [])
 
@@ -309,7 +317,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     prompts = [json.loads(r.content) for r in calls if r.url.path == "/v1/responses"]
                     self.assertEqual(len(prompts), 2)
                     self.assertEqual(prompts[0]["instructions"], REWRITE_INSTRUCTIONS)
-                    self.assertEqual(json.loads(prompts[-1]["input"])["question"], "어떤 작품인가요?")
+                    self.assertEqual(json.loads(prompts[-1]["input"][-1]["content"])["question"], "어떤 작품인가요?")
                     embedding = next(json.loads(r.content) for r in calls if r.url.path == "/v1/embeddings")
                     self.assertEqual(embedding["input"], ["재작성한 검색 질문"])
                     queries = [json.loads(r.content) for r in calls if r.url.path.endswith("/points/query")]
@@ -375,7 +383,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     queries = [r for r in public_calls if r.url.path.endswith("/points/query")]
                     self.assertEqual(len(queries), 2 if expected_search else 0)
                     prompts = [json.loads(r.content) for r in public_calls if r.url.path == "/v1/responses"]
-                    self.assertEqual(sum(p["instructions"] == REWRITE_INSTRUCTIONS for p in prompts), int(expected_rewrite))
+                    self.assertEqual(sum(p.get("instructions") == REWRITE_INSTRUCTIONS for p in prompts), int(expected_rewrite))
                     if not expected_search:
                         self.assertEqual([r.url.path for r in public_calls], ["/v1/systemone", "/v1/responses"])
             self.assertFalse(self.client.is_closed)
@@ -401,7 +409,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(rewrite_input["recent_dialogue"])
         embedding = next(json.loads(r.content) for r in self.requests if r.url.path == "/v1/embeddings")
         self.assertEqual(embedding["input"], ["재작성한 검색 질문"])
-        self.assertEqual(json.loads(prompts[-1]["input"])["question"], question)
+        self.assertEqual(json.loads(prompts[-1]["input"][-1]["content"])["question"], question)
 
     async def test_public_runtime_always_rewrites_from_environment_without_jev(self):
         env = {"RAG_EMBEDDING_API_KEY": "embedding-key", "RAG_LLM_API_KEY": "llm-key",
@@ -426,9 +434,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(prompts), 2)
         self.assertEqual(prompts[0]["instructions"], REWRITE_INSTRUCTIONS)
         self.assertEqual(prompts[0]["model"], "rewrite-test-model")
+        self.assertNotIn("prompt_cache_options", prompts[0])
         self.assertEqual(prompts[0]["service_tier"], "default")
         self.assertEqual(prompts[1]["service_tier"], "fast")
-        rewritten_input, answer_input = [json.loads(prompt["input"]) for prompt in prompts]
+        rewritten_input = json.loads(prompts[0]["input"])
+        answer_input = json.loads(prompts[1]["input"][-1]["content"])
         self.assertEqual(rewritten_input["question"], question)
         self.assertEqual(answer_input["question"], question)
         self.assertEqual(rewritten_input["artwork"], answer_input["artwork"])
@@ -459,8 +469,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(len(searches), 2)
                         self.assertEqual(next(body["query"]["text"]["query"] for body in searches if "using" in body), expected)
                         prompts = [json.loads(r.content) for r in calls if r.url.path == "/v1/responses"]
-                        self.assertEqual(sum(p["instructions"] == REWRITE_INSTRUCTIONS for p in prompts), int(rewrite))
-                        self.assertEqual(json.loads(prompts[-1]["input"])["question"], "어떤 작품인가요?")
+                        self.assertEqual(sum(p.get("instructions") == REWRITE_INSTRUCTIONS for p in prompts), int(rewrite))
+                        self.assertEqual(json.loads(prompts[-1]["input"][-1]["content"])["question"], "어떤 작품인가요?")
         self.assertTrue(self.client.is_closed)
 
     async def test_public_bm25_rewriting_needs_no_embedding_or_decision_key(self):
@@ -641,7 +651,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(events)
                     self.assertTrue(all(isinstance(e, TextDelta) for e in events))
                     sent = json.loads(self.requests[-1].content)
-                    data = json.loads(sent["input"])
+                    data = json.loads(sent["input"][-1]["content"])
                     self.assertEqual(data["retrieval"]["status"], status)
                     self.assertEqual(data["retrieval"]["reason"], reason)
                     if status == "empty":

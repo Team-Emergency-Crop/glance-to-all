@@ -38,6 +38,8 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 | `RAG_EMBEDDING_DIMENSIONS` | `1536` | 질의·문서 벡터 차원과 collection 설정이 같아야 합니다. |
 | `RAG_EMBEDDING_API_KEY` | 빈 문자열 | 질의 임베딩에 사용할 OpenAI 키입니다. `open_rag()`에서 필수입니다. |
 | `RAG_LLM_MODEL` | `gpt-6-luna` | 답변 생성 모델입니다. |
+| `RAG_GENERATION_PROMPT_CACHE` | Luna에서 켬 | 실제 답변 생성의 고정 지침 전체를 첫 developer 메시지의 30분 명시적 캐시 경계에 둡니다. 다른 모델은 지원 여부에 따라 `true`로 켤 수 있고, `false`는 기존 API 기본 캐싱 방식을 사용합니다. |
+| `RAG_GENERATION_PREWARM` | `false` | `true`이면 `open_rag()` 기동마다 기존 생성 등급으로 고정 few-shot 프롬프트를 한 번 예열합니다. 예열 요청에는 캐시 쓰기 비용이 발생할 수 있습니다. 예열 실패 시 경고를 남기고 일반 답변을 제공합니다. |
 | `RAG_GENERATION_SERVICE_TIER` | 빈 문자열 | Core와 RAG 실험실의 답변 생성 요청에 적용합니다. `fast`는 Fast 요금, `default`는 표준 요금으로 요청합니다. 빈 값은 요청 필드를 생략해 API 프로젝트 설정을 따릅니다. 질의 재작성은 별도 요청입니다. |
 | `RAG_LLM_API_KEY` | 빈 문자열 | 답변 생성·질의 재작성용 OpenAI 키입니다. |
 | `RAG_REWRITE_MODEL` | `gpt-6-luna` | Core·실험실에서 재작성을 켰을 때 사용할 모델입니다. 키는 `RAG_LLM_API_KEY`를 공유합니다. |
@@ -99,7 +101,7 @@ Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략�
 실험실의 자동 해설은 `is_auto_commentary=True`로 사전 문안을 먼저 사용하며, 미적중 시 작품명을 넣은
 질문과 `always/off` 프리셋으로 돌아갑니다. Core 자동 해설의 입력 문구·정책까지 자동으로 같아지는 것은
 아닙니다. 세션·턴·자동 해설 시작과 이력 저장은 Core가 소유합니다.
-기동 시에는 키·컬렉션만 검사하고 판단·재작성 모델은 실제 턴에서 호출합니다.
+기동 시 키·컬렉션을 검사하고 설정에 따라 답변 프롬프트를 예열합니다. 판단·재작성 모델은 실제 턴에서 호출합니다.
 
 실험실은 검색 방식, 판단·재작성 프리셋, Cohere 재정렬을 실행별로 선택합니다.
 조건부 프리셋에는 `RAG_DECISION_API_KEY`가 필요하며, 두 판단에 Jev 한 번의 결과를 공유합니다.
@@ -141,8 +143,7 @@ async with open_rag({"760_27001": ("760_27001",)}) as rag:
 `RagSettings`를 전달할 수도 있습니다. import만으로 설정을 읽거나 외부 연결을 만들지는 않습니다.
 
 필수 키·매핑 오류는 외부 요청 전에 거절합니다. 초기화 실패·사용 중 예외·취소 시에도
-소유한 클라이언트를 정리하고 예외를 전파합니다. 시작 시 collection 조회만 수행하며
-색인을 만들거나 적재하지 않습니다. 실제 공급자의 키 권한은 시작 시 유료 호출로 검사하지 않습니다.
+소유한 클라이언트를 정리하고 예외를 전파합니다. 시작 시 기존 collection을 조회합니다.
 OpenAI 생성 어댑터의 현재 요청 옵션은 `reasoning.effort=none`, `max_output_tokens=1024`,
 `store=false`이며 환경변수로 노출되지 않았습니다. 모델을 변경하면 지원 옵션도 확인합니다.
 

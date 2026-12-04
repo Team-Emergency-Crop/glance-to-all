@@ -30,6 +30,8 @@ const introButton = element<HTMLButtonElement>("generate-intro");
 const sendButton = element<HTMLButtonElement>("send-question");
 const cancelButton = element<HTMLButtonElement>("cancel-run");
 const newSessionButton = element<HTMLButtonElement>("new-session");
+const prewarmButton = element<HTMLButtonElement>("prewarm");
+let prewarming = false;
 const log = new RunLog();
 const runClock = new RunClock();
 let timingTimer: ReturnType<typeof setInterval> | null = null;
@@ -107,8 +109,8 @@ function renderModeStatus(): void {
 }
 function updateControls(): void {
   const ready = Boolean(session && !preparing && modeReadiness(status, selectedMode()).ready);
-  introButton.disabled = !ready || active !== null || closingRuns > 0;
-  sendButton.disabled = !ready || active !== null || closingRuns > 0 || !questionInput.value.trim()
+  introButton.disabled = !ready || prewarming || active !== null || closingRuns > 0;
+  sendButton.disabled = !ready || prewarming || active !== null || closingRuns > 0 || !questionInput.value.trim()
     || (presetInput.value === "conditional" && !status?.configured.decision);
   questionInput.disabled = !session || preparing;
   questionArtwork.disabled = questionInput.disabled || active !== null || closingRuns > 0;
@@ -120,9 +122,10 @@ function updateControls(): void {
   pinInput.disabled = scopeInput.disabled;
   displaySummaryInput.disabled = scopeInput.disabled;
   element("final-k-label").textContent = pinInput.value === "on" ? "추가 검색 근거 수" : "최종 근거 수";
-  promptInput.disabled = scopeInput.disabled;
+  promptInput.disabled = prewarming || scopeInput.disabled;
   rewriteTierInput.disabled = scopeInput.disabled || presetInput.value === "baseline";
-  generationTierInput.disabled = scopeInput.disabled;
+  generationTierInput.disabled = prewarming || scopeInput.disabled;
+  prewarmButton.disabled = prewarming || active !== null || !status?.configured.llm || !status.settings.generation_prompt_cache;
   const cohereOption = rerankInput.options[1];
   cohereOption.disabled = !status?.configured.reranker;
   cohereOption.textContent = status && cohereOption.disabled ? "Cohere · 키 미설정" : "Cohere 사용";
@@ -420,6 +423,11 @@ function renderTiming(): void {
   const firstMs = terminal?.data.first_text_ms ?? firstText?.elapsed_ms;
   const total = run ? `${terminal ? "" : "약 "}${(runClock.elapsed(run) / 1000).toFixed(1)}초` : "—";
   element("total-time").textContent = `전체 경과 ${total} · 첫 답변까지 ${typeof firstMs === "number" ? `${(firstMs / 1000).toFixed(1)}초` : "—"}`;
+  const usage = run && latest(run, "generation_response")?.data;
+  const ttft = run && latest(run, "generation_first_text")?.data.duration_ms;
+  const cache = element("cache-usage");
+  cache.hidden = !usage && typeof ttft !== "number";
+  cache.textContent = `생성 API 첫 텍스트 ${typeof ttft === "number" ? ttft + " ms" : "—"} · 입력 ${usage?.input_tokens ?? "—"} · 캐시 읽기 ${usage?.cached_tokens ?? "—"} · 캐시 쓰기 ${usage?.cache_write_tokens ?? "—"} 토큰`;
   const ticking = run?.status === "running" && !terminal && !disposed;
   if (ticking && timingTimer === null) timingTimer = setInterval(renderTiming, 100);
   else if (!ticking && timingTimer !== null) { clearInterval(timingTimer); timingTimer = null; }
@@ -544,7 +552,7 @@ async function replaceSession(): Promise<void> {
   }
 }
 async function execute(kind: "intro" | "question"): Promise<void> {
-  if (!session || !status || !modeReadiness(status, selectedMode()).ready || active || closingRuns || preparing || disposed) return;
+  if (!session || !status || !modeReadiness(status, selectedMode()).ready || active || closingRuns || preparing || prewarming || disposed) return;
   if (!finalKInput.reportValidity()) return;
   const final_k = finalKInput.disabled || finalKInput.value === "" ? undefined : finalKInput.valueAsNumber;
   const question = kind === "intro" ? "이 전시품을 짧게 소개해 주세요." : questionInput.value.trim();
@@ -655,6 +663,23 @@ scopeInput.onchange = () => {
 artworkInput.onchange = () => void replaceSession();
 newSessionButton.onclick = () => void replaceSession();
 introButton.onclick = () => void execute("intro");
+prewarmButton.onclick = async () => {
+  if (prewarmButton.disabled) return;
+  prewarming = true;
+  updateControls();
+  notice("선택한 생성 프롬프트를 예열하고 있습니다.");
+  try {
+    const result = await requestJson<{ cached_tokens?: number; cache_write_tokens?: number }>("/prewarm", {
+      method: "POST", body: JSON.stringify({ prompt_mode: promptInput.value, generation_service_tier: selectedTier(generationTierInput) }),
+    });
+    notice(`예열 요청 완료 · 캐시 읽기 ${result.cached_tokens ?? "—"} · 쓰기 ${result.cache_write_tokens ?? "—"} 토큰`);
+  } catch (error) {
+    notice(error instanceof Error ? error.message : "프롬프트 예열 실패", true);
+  } finally {
+    prewarming = false;
+    updateControls();
+  }
+};
 cancelButton.onclick = () => { cancelRun(); notice("실행을 중단했습니다. 서버 이벤트와 부분 답변은 선택한 실행 기록에서 확인할 수 있습니다."); };
 element<HTMLButtonElement>("refresh-status").onclick = () => void refreshStatus();
 element<HTMLButtonElement>("download-selected").onclick = () => { const run = log.find(selectedRunId); if (run) download([run]); };

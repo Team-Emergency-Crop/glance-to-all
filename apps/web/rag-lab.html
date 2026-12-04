@@ -27,6 +27,7 @@
         <div class="field"><label for="prompt-mode">답변 생성 프롬프트</label><select id="prompt-mode"><option value="zero_shot">Zero-shot</option><option value="few_shot">Few-shot</option></select></div>
         <div class="field"><label for="display-summary">글라스 화면 요약</label><select id="display-summary"><option value="off">끔</option><option value="on">켬</option></select></div>
         <button id="new-session" class="quiet" type="button" disabled>새 대화</button>
+        <button id="prewarm" class="quiet" type="button" title="현재 프롬프트와 생성 등급으로 예열합니다. 캐시 쓰기 요금이 적용됩니다." disabled>생성 프롬프트 예열</button>
         <p id="model-summary" class="note settings-summary">서버 설정을 확인하는 중입니다.</p>
       </section>
       <p id="notice" class="notice" role="status">실험실을 준비하고 있습니다.</p>
@@ -68,6 +69,7 @@
             <div><span>Generation</span><strong id="generation-time">대기</strong></div>
           </div>
           <p id="total-time" class="note">전체 경과 — · 첫 답변까지 —</p>
+          <p id="cache-usage" class="note" hidden></p>
           <p class="note timing-note">Routing·Rewriting은 별도로 측정합니다. Retrieval 아래 시간은 전체 검색에 포함됩니다. BM25는 임베딩 API를 호출하지 않으며, Hybrid는 두 검색 결과를 순위로 결합합니다. 요청 시간에는 네트워크 왕복과 응답 검증이 포함됩니다. 진행 중·연결 중단 시 시간은 추정값이며, 완료 값은 서버 측정값입니다.</p>
           <p class="note timing-note">OpenAI 처리 시간은 응답 헤더 <code>openai-processing-ms</code>의 서버 보고값으로 Embedding 전체에 포함됩니다. 헤더가 없거나 유효하지 않으면 미측정입니다. 두 시간의 차이를 순수 네트워크 지연으로 해석하지 않습니다.</p>
           <div class="tabs" role="tablist" aria-label="실행 상세">
