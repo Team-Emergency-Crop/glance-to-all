@@ -103,6 +103,10 @@ class Session:
     auto_turn_id: str | None = None
     auto_turn_artwork_id: str | None = None  # UNKNOWN 고정 안내 턴은 None
     unknown_notified: bool = False  # NO_ARTWORK를 보기 전까지 UNKNOWN 안내는 한 번만
+    # turn_end까지 보냈지만 Web의 playback_end·playback_abort를 아직 못 받은 턴(사용자 턴 포함)과,
+    # 그 신호를 기다리는 한계 시각(time.monotonic 기준). 없으면 None이다.
+    playback_turn_id: str | None = field(default=None, repr=False)
+    playback_deadline: float = field(default=0.0, repr=False)
     # WebSocket 연결이 붙인 자동해설 실행기. 연결이 없으면 None이다.
     auto: "AutoCommentary | None" = field(default=None, repr=False)
     # 취소된 턴의 사유(turn_id → reason). 턴 기록이 종료 시 꺼내 간다.
@@ -131,6 +135,19 @@ class Session:
             trigger, current.artwork_id if current else None, self.artwork.context_version
         )
         return self.turn_id
+
+    def expect_playback(self, turn_id: str, deadline: float) -> None:
+        """turn_end를 보낸 턴의 재생 완료 신호를 deadline(monotonic)까지 기다린다. 현재 턴만 기록한다."""
+        if self.is_current(turn_id):
+            self.playback_turn_id = turn_id
+            self.playback_deadline = deadline
+
+    def clear_playback(self, turn_id: str | None = None) -> bool:
+        """재생 대기를 끝낸다. turn_id를 주면 그 턴을 기다리던 경우에만 비운다. 비웠으면 True."""
+        if self.playback_turn_id is None or (turn_id is not None and self.playback_turn_id != turn_id):
+            return False
+        self.playback_turn_id = None
+        return True
 
     def set_turn_task(self, turn_id: str, task: asyncio.Task) -> None:
         """turn_id가 아직 현재 턴일 때만 task를 연결한다. 아니면 task를 바로 취소한다."""
@@ -180,6 +197,8 @@ class Session:
         task가 시작되기 전(speech_end 전, 실행 전 취소)에 끝나면 여기서 직접 기록한다.
         """
         turn_id = self.turn_id
+        if turn_id is not None:
+            self.clear_playback(turn_id)  # 취소·교체된 턴의 재생은 더 기다리지 않는다.
         if turn_id is not None and self.candidate and self.candidate.held_turn_id == turn_id:
             self.candidate.discard_draft("held_turn_cancelled")
             self.candidate = None  # 보류한 턴이 취소됐다. 해설을 재개하지 않는다.

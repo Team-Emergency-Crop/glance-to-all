@@ -2,6 +2,8 @@
 
 import json
 import logging
+import math
+import os
 import struct
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, contextmanager
@@ -37,6 +39,26 @@ AUTO_COMMENTARY_QUESTION = "이 작품에 대해 설명해 주세요."
 UNKNOWN_ARTWORK_MESSAGE = "식별할 수 없습니다."
 
 logger = logging.getLogger(__name__)
+
+# turn_end 뒤 Web의 playback_end·playback_abort를 기다리는 여유(초). 남은 재생 길이에 더해 한계 시각을 정한다.
+PLAYBACK_END_GRACE_ENV = "PLAYBACK_END_GRACE_SECONDS"
+DEFAULT_PLAYBACK_END_GRACE_S = 10.0
+MAX_PLAYBACK_END_GRACE_S = 600.0
+
+
+def playback_end_grace() -> float:
+    """재생 완료 신호 대기 여유(초). 없으면 기본값, 잘못된 값이면 경고 후 기본값. 턴마다 읽는다."""
+    raw = os.environ.get(PLAYBACK_END_GRACE_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_PLAYBACK_END_GRACE_S
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or not 0 < value <= MAX_PLAYBACK_END_GRACE_S:
+        logger.warning("invalid %s=%r: using default %.1fs", PLAYBACK_END_GRACE_ENV, raw, DEFAULT_PLAYBACK_END_GRACE_S)
+        return DEFAULT_PLAYBACK_END_GRACE_S
+    return value
 
 
 @contextmanager
@@ -270,6 +292,8 @@ async def _deliver(
                 timings.values["tts_first_ms"] = duration
 
     chunks = 0
+    audio_ms = 0.0
+    first_sent_at: float | None = None
     speech = iter_streamed_speech(collected(), synthesize, phrase_settings)
     async with aclosing(speech) as phrases:
         async for phrase in phrases:
@@ -278,11 +302,18 @@ async def _deliver(
             # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
             if chunks == 0:
                 timings.values["server_first_audio_ms"] = timings.elapsed()
+                first_sent_at = monotonic()
             with _at_stage("send"):
                 await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
             chunks += 1
+            audio_ms += phrase.audio.duration_ms
     # turn_end는 서버 전송이 끝났다는 뜻이며 Web 재생 완료가 아니다.
     if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks, timings=timings.snapshot())):
+        if chunks and first_sent_at is not None:
+            # 재생 완료(playback_end·playback_abort)를 기다린다. 아직 재생될 분량에 여유를 더한 시각까지만 기다린다.
+            now = monotonic()
+            remaining_s = max(0.0, audio_ms / 1000 - (now - first_sent_at))
+            session.expect_playback(turn_id, now + remaining_s + playback_end_grace())
         return "".join(answer).strip()
     return None
 
@@ -304,7 +335,7 @@ async def run_voice_turn(
     보내기 직전마다 현재 턴인지 확인해 취소·교체된 턴의 늦은 출력은 버린다.
     VoiceError와 그 밖의 예외는 error 이벤트로 바꾸며 재시도하지 않는다(그 밖의 예외는 INTERNAL_ERROR).
     CancelledError는 그대로 전파한다. 사용자 발화는 transcript 확정 시, 어시스턴트 답변은
-    turn_end까지 정상 완료했을 때만 session.history에 남긴다.
+    turn_end까지 정상 완료했을 때만 session.history에 남긴다(작품 미식별 안내는 남기지 않는다).
     """
 
     timings = _Timings()
@@ -411,15 +442,28 @@ async def _answer(
     trace.context_version = session.artwork.context_version
     session.history.add_user(question)
     timings.rag_started = monotonic()
+    unidentified = False
+
+    def identification_notice() -> str:
+        nonlocal unidentified
+        unidentified = True
+        session.unknown_notified = True  # 재생 뒤 UNKNOWN 프레임이 같은 안내를 다시 읽지 않게 한다.
+        # 미식별 안내로 끝나는 자동해설은 그 작품의 해설 제공으로 기록하지 않는다.
+        if session.auto_turn_id == turn_id:
+            session.auto_turn_artwork_id = None
+        return UNKNOWN_ARTWORK_MESSAGE
+
     deltas = text_deltas(
         rag.stream_answer(context, question, is_auto_commentary=is_auto_commentary),
         lambda: INSUFFICIENT_EVIDENCE_MESSAGE,
         lambda sources: trace.sources.extend(sources),
+        identification_notice,
     )
     answer = await _deliver(session, turn_id, deltas, voice, send_binary, emit, phrase_settings, timings, trace)
     if answer is None:
         return False
-    session.history.add_assistant(answer)
+    if not unidentified:
+        session.history.add_assistant(answer)
     return True
 
 

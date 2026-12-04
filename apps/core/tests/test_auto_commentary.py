@@ -21,7 +21,12 @@ from glance_core.orchestration.artwork_state import (
 from glance_core.orchestration.auto_commentary import MAX_AUTO_RETRIES, AutoCommentary
 from fake_rag import FakeRag
 from glance_core.orchestration.sessions import SessionStore
-from glance_core.orchestration.voice_turn import AUTO_COMMENTARY_QUESTION, UNKNOWN_ARTWORK_MESSAGE
+from glance_core.orchestration.voice_turn import (
+    AUTO_COMMENTARY_QUESTION,
+    UNKNOWN_ARTWORK_MESSAGE,
+    playback_end_grace,
+    run_transcribed_turn,
+)
 from glance_core.voice import AudioFileResult, AudioPayload, TranscriptResult, VoiceError
 
 RECOGNIZED = vision_pb2.RECOGNITION_OUTCOME_RECOGNIZED
@@ -81,6 +86,7 @@ class AutoCommentaryTest(unittest.IsolatedAsyncioTestCase):
         async def send_binary(data):
             self.frames.append(data)
 
+        self.send_event, self.send_binary = send_event, send_binary
         self.auto = AutoCommentary(
             self.session,
             send_event=send_event,
@@ -209,6 +215,129 @@ class AutoCommentaryTest(unittest.IsolatedAsyncioTestCase):
         user_turn = self.session.start_turn("U1")
         self.auto.on_playback_end(user_turn)
         self.assertEqual(self.session.auto_done, set())
+
+    # --- 직전 답변 재생이 끝나기 전에는 자동해설을 시작하지 않는다 -------------------------------
+
+    async def finish_user_answer(self):
+        """사용자 질문에 답을 끝까지 보낸다. 재생 완료 신호는 아직 받지 않은 상태다."""
+        turn_id = self.session.start_turn("U1")
+        task = asyncio.create_task(run_transcribed_turn(
+            self.session, turn_id, "질문입니다.", self.voice, self.rag, self.send_event, self.send_binary,
+        ))
+        self.session.set_turn_task(turn_id, task)
+        await task
+        self.assertFalse(self.session.turn_active)
+        return turn_id
+
+    async def let_resume_run(self):
+        await asyncio.sleep(0.05)
+        await self.settle()
+
+    async def test_identification_notice_playback_defers_auto_commentary(self):
+        self.rag.unidentified = True
+        user_turn = await self.finish_user_answer()
+        self.rag.unidentified = False
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE])
+        await self.see(RECOGNIZED, "a")
+        self.assertEqual(self.auto_starts(), [])
+        self.auto.on_playback_end(user_turn)
+        await self.let_resume_run()
+        self.assertEqual(self.auto_starts(), ["a"])
+
+    async def test_identification_notice_is_not_repeated_by_unknown_frames(self):
+        self.rag.unidentified = True
+        user_turn = await self.finish_user_answer()
+        self.auto.on_playback_end(user_turn)
+        self.events.clear()
+        await self.see(UNKNOWN)
+        await self.see(UNCERTAIN)
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE])
+        # NO_ARTWORK를 본 뒤의 미확정 관측은 기존 규칙대로 다시 안내한다.
+        await self.see(NO_ARTWORK)
+        await self.see(UNKNOWN)
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE] * 2)
+
+    async def test_identification_notice_in_auto_turn_does_not_mark_artwork_done(self):
+        self.rag.unidentified = True
+        await self.see(RECOGNIZED, "a")
+        self.assertEqual(self.types(), ["turn_start", "turn_end"])
+        self.assertEqual(self.voice.synthesized, [UNKNOWN_ARTWORK_MESSAGE])
+        self.auto.on_playback_end(self.of_type("turn_start")[0]["payload"]["turn_id"])
+        self.assertEqual(self.session.auto_done, set())
+
+    def auto_starts(self):
+        return [e["payload"]["artwork_id"] for e in self.of_type("turn_start")
+                if e["payload"]["trigger"] == "auto_commentary"]
+
+    async def test_auto_commentary_waits_for_user_answer_playback_end(self):
+        user_turn = await self.finish_user_answer()
+        await self.see(RECOGNIZED, "b")
+        self.assertEqual(self.auto_starts(), [])  # 재생 중일 수 있으니 시작하지 않는다.
+        self.auto.on_playback_end(user_turn)
+        await self.let_resume_run()
+        self.assertEqual(self.auto_starts(), ["b"])
+
+    async def test_auto_commentary_waits_for_user_answer_playback_abort(self):
+        user_turn = await self.finish_user_answer()
+        await self.see(RECOGNIZED, "b")
+        self.assertEqual(self.auto_starts(), [])
+        self.auto.on_playback_abort(user_turn, "stopped", "user_stop")
+        await self.let_resume_run()
+        self.assertEqual(self.auto_starts(), ["b"])
+
+    async def test_playback_end_of_other_turn_does_not_release_wait(self):
+        await self.finish_user_answer()
+        await self.see(RECOGNIZED, "b")
+        self.auto.on_playback_end("other-turn")
+        await self.let_resume_run()
+        self.assertEqual(self.auto_starts(), [])
+
+    async def test_playback_end_timeout_releases_wait(self):
+        with mock.patch.dict(os.environ, {"PLAYBACK_END_GRACE_SECONDS": "0.1"}):
+            user_turn = await self.finish_user_answer()
+        await self.see(RECOGNIZED, "b")
+        self.assertEqual(self.auto_starts(), [])
+        await asyncio.sleep(0.3)  # playback_end 없이 한계 시각이 지난다.
+        await self.settle()
+        self.assertEqual(self.auto_starts(), ["b"])
+        self.assertNotEqual(self.session.playback_turn_id, user_turn)  # 새 자동해설 턴이 새 재생 대기를 만든다.
+
+    async def test_playback_end_grace_env_is_validated(self):
+        for raw, expected in (("2.5", 2.5), ("0", 10.0), ("-1", 10.0), ("abc", 10.0), ("nan", 10.0), ("", 10.0)):
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {"PLAYBACK_END_GRACE_SECONDS": raw}):
+                self.assertEqual(playback_end_grace(), expected)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PLAYBACK_END_GRACE_SECONDS", None)
+            self.assertEqual(playback_end_grace(), 10.0)
+
+    async def test_new_user_question_is_not_blocked_by_pending_playback(self):
+        await self.finish_user_answer()
+        self.auto.on_user_speech_start()
+        second = self.session.start_turn("U2")  # barge_in과 같은 경로: 이전 턴을 취소하고 새 턴을 연다.
+        self.assertTrue(self.session.turn_active)
+        self.assertIsNone(self.session.playback_turn_id)
+        self.assertTrue(self.session.is_current(second))
+
+    async def test_cancelled_turn_stops_waiting_for_its_playback(self):
+        await self.finish_user_answer()
+        self.session.cancel_turn("misfire")
+        await self.see(RECOGNIZED, "b")
+        self.assertEqual(self.auto_starts(), ["b"])
+
+    async def test_artwork_change_still_cancels_unplayed_auto_turn_and_starts_next(self):
+        await self.see(RECOGNIZED, "a")  # 전송은 끝났지만 playback_end는 아직 없다.
+        await self.see(RECOGNIZED, "b")
+        self.assertEqual(self.auto_starts(), ["a", "b"])
+        self.assertEqual([e["payload"]["reason"] for e in self.of_type("turn_cancel")], ["artwork_changed"])
+
+    async def test_deferred_artwork_is_dropped_if_it_changes_before_release(self):
+        user_turn = await self.finish_user_answer()
+        await self.see(RECOGNIZED, "b")
+        await self.clear()  # 재생이 끝나기 전에 작품이 해제됐다.
+        self.auto.on_playback_end(user_turn)
+        await self.let_resume_run()
+        self.assertEqual(self.auto_starts(), [])
 
     async def test_user_speech_during_auto_marks_done_and_blocks_restart(self):
         self.voice = FakeVoice(block=True)
