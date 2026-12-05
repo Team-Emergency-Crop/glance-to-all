@@ -62,6 +62,14 @@ class IntroStoreTests(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             entry.text = "다른 소개"
 
+    def test_athena_cites_the_selected_collection(self):
+        old = load_precomputed_intros("glance_text_hybrid_v3").get("756_27555", "ko-KR")
+        new = load_precomputed_intros("glance_text_hybrid_v4").get("756_27555", "ko-KR")
+        self.assertEqual(old.text, new.text)
+        self.assertEqual(new.sources[0].parent_doc_id, old.sources[0].parent_doc_id)
+        self.assertNotEqual(new.kb_version, old.kb_version)
+        self.assertNotEqual(new.sources[0].chunk_id, old.sources[0].chunk_id)
+
     def test_bad_jsonl_is_an_error_not_an_empty_store(self):
         malformed = ["", "\n", "{", "[]", '{"schema_version":"x","schema_version":"gta-auto-intro-v1"}']
         for field, value in (("schema_version", "old"), ("artwork_id", "UNKNOWN"),

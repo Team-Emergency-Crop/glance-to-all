@@ -423,7 +423,7 @@ class RagService(RetrievalWorkflow):
                 if scope.artwork_id != request.artwork_id:
                     raise RagAdapterError("작품 resolver가 다른 작품의 범위를 반환했습니다")
                 
-                store = self.intro_store if self.intro_store is not None else load_precomputed_intros()
+                store = self.intro_store if self.intro_store is not None else load_precomputed_intros(self.settings.qdrant_collection)
                 intro = store.get(request.artwork_id, request.language)
                 reason = "not_prepared_for_artwork_or_language"
                 if intro is not None:
