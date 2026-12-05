@@ -151,10 +151,11 @@ class VisitCommandTest(unittest.TestCase):
                 rerank_requests.append(body)
                 return httpx.Response(200, json={"results": [{"index": 0}]})
             if path == "/v1/responses":
-                model_input = json.loads(body["input"])
+                is_rewrite = body.get("instructions") == REWRITE_INSTRUCTIONS
+                model_input = json.loads(body["input"] if is_rewrite else body["input"][-1]["content"])
                 self.assertNotIn("expected", model_input)
                 text = "테스트 금박 답변입니다."
-                if body["instructions"] == REWRITE_INSTRUCTIONS:
+                if is_rewrite:
                     rewrite_inputs.append(model_input)
                     text = rewritten_query
                 data = event_bytes({"type": "response.output_text.delta", "delta": text})

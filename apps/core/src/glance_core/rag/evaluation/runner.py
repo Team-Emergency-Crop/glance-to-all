@@ -37,7 +37,7 @@ def public_settings(settings):
     names = ("retrieval_policy", "rewrite_mode", "retrieval_mode", "search_scope", "rerank_enabled",
              "dense_candidates", "bm25_candidates", "final_k", "rrf_k", "bm25_field",
              "bm25_k1", "bm25_b", "embedding_model", "embedding_dimensions",
-             "rewrite_model", "decision_model", "min_decision_confidence", "timeout_seconds",
+             "rewrite_model", "rewrite_service_tier", "decision_model", "min_decision_confidence", "timeout_seconds",
              "qdrant_collection")
     return {k: getattr(settings, k) for k in names}
 

@@ -22,6 +22,7 @@ from glance_core.api.events import (
 )
 from glance_core.orchestration.rag_port import RagAnswerer, text_deltas
 from glance_core.orchestration.sessions import Session
+from glance_core.orchestration.tts_audio import TurnAudio
 from glance_core.orchestration.turn_context import build_turn_context
 from glance_core.orchestration.turn_record import TurnRecord, TurnRecorder
 from glance_core.voice import (
@@ -176,6 +177,16 @@ def _record_turn(
         logger.warning("turn record failed: turn_id=%s error=%s", turn_id, type(error).__name__)
 
 
+def _save_audio(session: Session, turn_id: str, trigger: str, chunks: list[bytes]) -> None:
+    """전송한 TTS 청크를 저장 writer에 넘긴다. 실패해도 턴에는 영향을 주지 않는다."""
+    if session.tts_audio is None or not chunks:
+        return
+    try:
+        session.tts_audio.save(TurnAudio(session.session_id, turn_id, trigger, chunks))
+    except Exception as error:
+        logger.warning("tts audio failed: turn_id=%s error=%s", turn_id, type(error).__name__)
+
+
 def pack_audio_frame(
     session_id: str, turn_id: str, chunk_seq: int, phrase: SynthesizedPhrase,
     timings: dict[str, float] | None = None,
@@ -320,18 +331,25 @@ async def _deliver(
     audio_ms = 0.0
     first_sent_at: float | None = None
     speech = iter_streamed_speech(collected(), synthesize, phrase_settings or default_phrase_settings())
-    async with aclosing(speech) as phrases:
-        async for phrase in phrases:
-            if not session.is_current(turn_id):
-                return None
-            # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
-            if chunks == 0:
-                timings.values["server_first_audio_ms"] = timings.elapsed()
-                first_sent_at = monotonic()
-            with _at_stage("send"):
-                await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
-            chunks += 1
-            audio_ms += phrase.audio.duration_ms
+    sent_audio: list[bytes] = []  # TTS_AUDIO_DIR가 켜졌을 때만, 전송을 마친 청크를 모은다.
+    try:
+        async with aclosing(speech) as phrases:
+            async for phrase in phrases:
+                if not session.is_current(turn_id):
+                    return None
+                # SynthesizedPhrase.index가 아니라 Core가 턴마다 센 번호를 쓴다.
+                if chunks == 0:
+                    timings.values["server_first_audio_ms"] = timings.elapsed()
+                    first_sent_at = monotonic()
+                with _at_stage("send"):
+                    await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
+                if session.tts_audio is not None:
+                    sent_audio.append(phrase.audio.data)
+                chunks += 1
+                audio_ms += phrase.audio.duration_ms
+    finally:
+        # 취소·오류로 중단돼도 그때까지 보낸 분량은 저장한다.
+        _save_audio(session, turn_id, trace.trigger, sent_audio)
     # turn_end는 서버 전송이 끝났다는 뜻이며 Web 재생 완료가 아니다.
     if await emit(TurnEndPayload(turn_id=turn_id, total_chunks=chunks, timings=timings.snapshot())):
         if chunks and first_sent_at is not None:

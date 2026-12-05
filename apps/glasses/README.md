@@ -154,6 +154,7 @@ node tools/aiui-probe/turn-metrics.mjs .runtime/aiui-turns.jsonl --csv
 ## STT 정확도도 비교할 때
 
 기본 성능 기록에는 질문 텍스트·오디오가 없다. Core의 `TURN_RECORD_DB`를 켰다면 기존 서버 기록에는 질문·답변이 저장된다.
+Core의 `TTS_AUDIO_DIR`를 켰다면 서버가 보낸 TTS 음성도 저장된다(마이크 음성은 제외).
 정확도 실험에서만 패키징 인수에 `--include-transcript`를 추가한다.
 이때 전사가 콘솔·JSONL에 남으므로 개인 발화를 섞지 않는다. CER/WER는 정답 문장이 있어야 계산한다.
 

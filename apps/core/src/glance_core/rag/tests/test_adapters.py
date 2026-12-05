@@ -98,6 +98,16 @@ class ByteStream(httpx.AsyncByteStream):
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    def test_answer_cache_defaults_and_startup_opt_in(self):
+        luna = RagSettings.from_env({})
+        self.assertTrue(luna.cache_answers)
+        self.assertFalse(luna.generation_prewarm)
+        self.assertFalse(RagSettings.from_env({"RAG_LLM_MODEL": "other-model"}).cache_answers)
+        self.assertFalse(RagSettings.from_env({"RAG_GENERATION_PROMPT_CACHE": "false"}).cache_answers)
+        self.assertTrue(RagSettings.from_env({"RAG_GENERATION_PREWARM": "true"}).generation_prewarm)
+        with self.assertRaises(RagConfigurationError):
+            RagSettings.from_env({"RAG_GENERATION_PREWARM": "true", "RAG_GENERATION_PROMPT_CACHE": "false"})
+
     async def test_embedding_sends_current_model_and_checks_vector(self):
         requests = []
 
@@ -594,6 +604,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(body["store"])
         self.assertTrue(body["stream"])
         self.assertEqual(body["reasoning"], {"effort": "none"})
+        self.assertNotIn("service_tier", body)
 
     async def test_text_stream_requires_normal_nonempty_completion(self):
         cases = [

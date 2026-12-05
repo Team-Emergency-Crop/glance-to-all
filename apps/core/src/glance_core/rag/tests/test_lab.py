@@ -85,7 +85,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 rows = [{"payload": collection, "score": 0.9}] if "must" in filters else []
                 return httpx.Response(200, json={"result": {"points": rows}})
             self.assertEqual(path, "/v1/responses")
-            prompts.append(json.loads(body["input"]))
+            prompts.append(json.loads(body["input"][-1]["content"]))
             return httpx.Response(200, stream=ByteStream([
                 event_bytes({"type": "response.output_text.delta", "delta": "답변"}),
                 event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
@@ -145,13 +145,13 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/v1/responses")
             return httpx.Response(200, stream=ByteStream([
                 event_bytes({"type": "response.output_text.delta", "delta": "뿔잔에 대한 답변입니다."}),
-                event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed", "service_tier": "priority"}}),
             ]))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
         lab = LabRuntime(RagSettings(embedding_dimensions=2, embedding_api_key="embedding",
                                     llm_api_key="llm", decision_api_key="decision",
-                                    reranker_api_key="dummy-cohere", final_k=5), client=client)
+                                    reranker_api_key="dummy-cohere", final_k=5, generation_service_tier="fast"), client=client)
         try:
             sid = lab.create_session("760_27001")["session_id"]
             intro_run = lab.start_run(sid, run_id=str(uuid4()), kind="intro", question="", preset="baseline",
@@ -187,7 +187,15 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
                 prompts = [e["data"] for e in events if e["type"] == "prompt" and e["data"]["purpose"] == "answer"]
                 self.assertEqual(len(prompts), 1)
                 self.assertEqual(prompts[0]["instructions"], instructions)
-                self.assertEqual(json.loads(requests[-1].content)["instructions"], instructions)
+                messages = json.loads(requests[-1].content)["input"]
+                self.assertEqual(messages[0]["content"][0]["text"], ANSWER_INSTRUCTIONS_FEW_SHOT if index == 0 else ANSWER_INSTRUCTIONS)
+                self.assertEqual(messages[0]["content"][0]["prompt_cache_breakpoint"], {"mode": "explicit"})
+                if index == 0:
+                    self.assertEqual(messages[1], {"role": "developer", "content": DISPLAY_SENTENCE_INSTRUCTIONS})
+                self.assertEqual(messages[-1], {"role": "user", "content": prompts[0]["input_text"]})
+                self.assertEqual(json.loads(requests[-1].content)["service_tier"], "fast")
+                self.assertEqual(events[0]["data"]["settings"]["generation_service_tier"], "fast")
+                self.assertEqual(next(e["data"]["service_tier"] for e in events if e["type"] == "generation_response"), "priority")
                 self.assertEqual(events[0]["data"]["settings"]["prompt_mode"], mode)
                 self.assertEqual(events[0]["data"]["prompt_sha256"]["answer"], hashlib.sha256(instructions.encode()).hexdigest())
                 actual = json.loads(prompts[0]["input_text"])
@@ -279,6 +287,162 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["data"]["answer"], "실제 테스트 답변입니다.")
         self.assertEqual(history_data(self.lab.get_session(self.sid).history)[-1],
                          {"role": "assistant", "text": "실제 테스트 답변입니다."})
+
+    async def test_few_shot_prewarm_matches_generation_and_measures_cache_usage(self):
+        requests = []
+        usage = {"input_tokens": 2100, "input_tokens_details": {"cached_tokens": 1800, "cache_write_tokens": 0}}
+
+        def handle(request):
+            body = json.loads(request.content)
+            if request.url.path == "/v1/embeddings":
+                return httpx.Response(200, json={"model": body["model"], "data": [{"index": 0, "embedding": [1, 0]}]})
+            if request.url.path.endswith("/points/query"):
+                return httpx.Response(200, json={"result": {"points": []}})
+            self.assertEqual(request.url.path, "/v1/responses")
+            requests.append(body)
+            if body["prompt_cache_options"].get("prewarm"):
+                return httpx.Response(200, json={"status": "completed", "output": [], "usage": {
+                    "input_tokens": 1800, "input_tokens_details": {"cache_write_tokens": 1800}}})
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "해설입니다."}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed", "usage": usage}}),
+            ]))
+
+        self.lab.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.lab.settings = replace(self.lab.settings, embedding_dimensions=2)
+        self.lab.service_factory = self.lab._make_service
+        options = {"prompt_mode": "few_shot", "generation_service_tier": "fast"}
+        warm = await self.client.post("/api/rag-lab/prewarm", json=options)
+        self.assertEqual(warm.status_code, 200, warm.text)
+        self.assertEqual(warm.json()["cache_write_tokens"], 1800)
+        self.assertNotIn("cached_tokens", warm.json())
+        self.assertEqual(history_data(self.lab.get_session(self.sid).history), [])
+        result = await self.client.post(f"/api/rag-lab/sessions/{self.sid}/runs", json={
+            **options, "question": "이 작품의 재료는?", "kind": "question", "run_id": str(uuid4()),
+            "preset": "baseline", "search_scope": "corpus", "include_display_summary": True})
+        events = [json.loads(line) for line in result.text.splitlines()]
+        self.assertEqual(events[-1]["type"], "run_finished", events[-1])
+        prewarm, actual = requests
+        self.assertEqual(prewarm["prompt_cache_options"], {"mode": "explicit", "ttl": "30m", "prewarm": True})
+        self.assertEqual(actual["prompt_cache_options"], {"mode": "explicit", "ttl": "30m"})
+        self.assertEqual(prewarm["input"], actual["input"][:1])
+        self.assertEqual(prewarm["input"][0]["content"][0]["text"], ANSWER_INSTRUCTIONS_FEW_SHOT)
+        self.assertEqual(actual["input"][1], {"role": "developer", "content": DISPLAY_SENTENCE_INSTRUCTIONS})
+        for body in requests:
+            self.assertEqual(body["service_tier"], "fast")
+            self.assertEqual(body["model"], self.lab.settings.llm_model)
+        self.assertEqual(next(e["data"] for e in events if e["type"] == "generation_response"),
+                         {"input_tokens": 2100, "cached_tokens": 1800, "cache_write_tokens": 0})
+        self.assertGreaterEqual(next(e["data"]["duration_ms"] for e in events if e["type"] == "generation_first_text"), 0)
+
+    async def test_service_tiers_are_independent_per_run(self):
+        calls = []
+
+        def handle(request):
+            if request.url.path == "/v1/embeddings":
+                return httpx.Response(200, json={"model": "text-embedding-3-small", "data": [{"index": 0, "embedding": [1, 0]}]})
+            if request.url.path.endswith("/points/query"):
+                return httpx.Response(200, json={"result": {"points": []}})
+            self.assertEqual(request.url.path, "/v1/responses")
+            tier = json.loads(request.content).get("service_tier")
+            calls.append(tier)
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "텍스트"}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed", "service_tier": tier or "default"}}),
+            ]))
+
+        self.lab.settings = replace(self.lab.settings, embedding_dimensions=2, decision_api_key="")
+        self.lab.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.lab.service_factory = self.lab._make_service
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        body = {"kind": "question", "question": "어떤 작품인가요?", "preset": "always_rewrite", "search_scope": "corpus"}
+        for rewrite, generation in (("default", "default"), ("fast", "default"), ("default", "fast"), ("fast", "fast"), (None, None)):
+            with self.subTest(rewrite=rewrite, generation=generation):
+                calls.clear()
+                response = await self.client.post(path, json={**body, "run_id": str(uuid4()),
+                    "rewrite_service_tier": rewrite, "generation_service_tier": generation})
+                self.assertEqual(response.status_code, 200)
+                events = [json.loads(line) for line in response.text.splitlines()]
+                self.assertEqual(events[-1]["type"], "run_finished", events[-1])
+                self.assertEqual(calls, [rewrite or "fast", generation])
+                settings = events[0]["data"]["settings"]
+                self.assertEqual([settings["rewrite_service_tier"], settings["generation_service_tier"]], calls)
+                for stage, event, expected in (("rewriting", "rewrite_response", rewrite or "fast"),
+                                               ("generation", "generation_response", generation or "default")):
+                    self.assertEqual(next(e["data"]["service_tier"] for e in events if e["type"] == event), expected)
+                    self.assertEqual(events[-1]["data"]["timings"][stage]["status"], "completed")
+        for field in ("rewrite_service_tier", "generation_service_tier"):
+            response = await self.client.post(path, json={**body, "run_id": str(uuid4()), field: "unsupported"})
+            self.assertEqual(response.status_code, 422)
+
+    async def test_unconfirmed_questions_use_real_routing_and_preserve_history(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request.url.path)
+            if request.url.path == "/v1/systemone":
+                response = decision_response()
+                response["answers"]["needs_retrieval"] = response["answers"]["needs_rewrite"]
+                return httpx.Response(200, json=response)
+            self.assertEqual(request.url.path, "/v1/responses")
+            return httpx.Response(200, stream=ByteStream([
+                event_bytes({"type": "response.output_text.delta", "delta": "앞서 설명한 뿔잔입니다."}),
+                event_bytes({"type": "response.completed", "response": {"status": "completed"}}),
+            ]))
+
+        self.lab.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        self.lab.service_factory = self.lab._make_service
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+
+        async def post(**body):
+            response = await self.client.post(path, json={"run_id": str(uuid4()), **body})
+            self.assertEqual(response.status_code, 200)
+            return [json.loads(line) for line in response.text.splitlines()]
+
+        intro = await post(kind="intro", preset="baseline")
+        self.assertEqual(intro[0]["data"]["artwork"]["id"], "760_27001")
+        intro_history = intro[-1]["data"]["history"]
+        question = "지금 보는 작품의 재질은 무엇인가요?"
+        events = await post(kind="question", question=question, preset="baseline",
+                            unconfirmed_artwork=True, include_display_summary=True)
+        self.assertIsNone(events[0]["data"]["artwork"])
+        self.assertEqual(events[0]["data"]["history"], intro_history)
+        self.assertEqual(events[-1]["type"], "run_finished")
+        end = events[-1]["data"]
+        self.assertEqual((end["status"], end["outcome"], end["notice"]),
+                         ("completed", "artwork_identification_required", "식별할 수 없습니다."))
+        self.assertEqual(end["answer"], "")
+        self.assertIsNone(end["first_text_ms"])
+        self.assertFalse(any(e["type"] in ("text_delta", "display_summary", "prompt", "sources") for e in events))
+        self.assertEqual(requests, [])
+        expected_history = intro_history + [{"role": "user", "text": question}]
+        self.assertEqual(end["history"], expected_history)
+        self.assertEqual(history_data(self.lab.get_session(self.sid).history), expected_history)
+
+        events = await post(kind="question", question="아까 설명을 한 문장으로 요약해 주세요.",
+                            preset="conditional", unconfirmed_artwork=True)
+        self.assertIsNone(events[0]["data"]["artwork"])
+        self.assertEqual(events[0]["data"]["history"], expected_history)
+        self.assertEqual(requests, ["/v1/systemone", "/v1/responses"])
+        self.assertEqual(events[-1]["type"], "run_finished")
+        self.assertEqual(events[-1]["data"]["answer"], "앞서 설명한 뿔잔입니다.")
+        self.assertEqual(events[-1]["data"]["history"], history_data(self.lab.get_session(self.sid).history))
+        restored = await post(kind="intro", preset="baseline")
+        self.assertEqual(restored[0]["data"]["artwork"], intro[0]["data"]["artwork"])
+
+    async def test_unconfirmed_intro_rejected_and_empty_answer_remains_an_error(self):
+        path = f"/api/rag-lab/sessions/{self.sid}/runs"
+        response = await self.client.post(path, json={"run_id": str(uuid4()), "kind": "intro",
+                                                     "unconfirmed_artwork": True})
+        self.assertEqual(response.status_code, 422)
+
+        async def empty(*args, **kwargs):
+            yield TextDelta("")
+
+        with patch.object(self.answerer, "stream_answer", empty):
+            events = await self.collect(self.start_run())
+        self.assertEqual(events[-1]["type"], "run_error")
+        self.assertEqual(events[-1]["data"]["message"], "생성된 답변이 비어 있습니다.")
 
     async def test_http_reranking_requires_key_only_for_selected_run(self):
         path = f"/api/rag-lab/sessions/{self.sid}/runs"
