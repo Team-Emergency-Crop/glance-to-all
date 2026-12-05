@@ -11,3 +11,8 @@ export const EARLY_SUBMIT = true;
 export const HOLD_FIRST_MS = 700;
 // Early submit sends once the recognized text is unchanged for this many ms (lower = faster, more truncation risk).
 export const STABLE_MS = 150;
+// Camera frame upload. Off by default; it also needs captureJpeg in camera.js.
+export const FRAMES_ENABLED = false;
+// Core HTTP address for frames; empty derives it from CORE_WS (wss://host/ws/session -> https://host).
+export const FRAME_HTTP_URL = "";
+export const FRAME_INTERVAL_MS = 1000;

@@ -58,7 +58,7 @@ session.connect();
 | `connect()` / `disconnect()` / `dispose()` | 재연결은 `connect()`를 다시 호출. 끊기면 입력은 취소, 출력은 정리된다 |
 | `snapshot()` | `state`(idle/connecting/ready/error/disposed), `sessionId`, `turnId`, `utterance`, `capabilities`, `error` |
 
-재연결 정책(자동 재시도 간격 등)과 화면 문구는 앱이 정한다. 이 모듈은 자동으로 다시 연결하지 않는다. Vision 프레임 업로드(`POST /api/sessions/{session_id}/frames`)는 HTTP이므로 이 모듈을 거치지 않고 `snapshot().sessionId`를 쓴다. 재연결하면 세션 ID가 바뀐다.
+재연결 정책(자동 재시도 간격 등)과 화면 문구는 앱이 정한다. 이 모듈은 자동으로 다시 연결하지 않는다. Vision 프레임 업로드(`POST /api/sessions/{session_id}/frames`)는 HTTP이므로 세션 모듈을 거치지 않고 `snapshot().sessionId`를 쓴다. 업로드는 `frame-uploader.js`, 촬영 간격은 `frame-capture-loop.js`가 맡으며 카메라 함수는 앱이 주입한다. 재연결하면 세션 ID가 바뀐다.
 
 ## 검증
 
