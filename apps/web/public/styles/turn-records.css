@@ -1,6 +1,13 @@
 #turn-records { max-width: 960px; margin: 28px auto 48px; }
 .page-nav, .page-links { display: flex; flex-wrap: wrap; gap: 12px 20px; font-size: 13px; }
 .page-nav a, .page-links a, .filter-actions a { color: #214e41; text-underline-offset: 4px; }
+.audio-download { display: inline-block; color: #214e41; text-underline-offset: 4px; }
+.audio-unavailable { color: #526a61; font-size: 13px; }
+.turn-audio { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.turn-audio + .turn-audio { margin-top: 8px; }
+.turn-audio audio { width: min(100%, 320px); min-width: 0; }
+.audio-note { margin: 6px 0 0; color: #526a61; font-size: 12px; }
+.audio-download:focus-visible,
 .page-nav a:focus-visible, .page-links a:focus-visible, .filter-actions a:focus-visible,
 .record-filters select:focus-visible, summary:focus-visible { outline: 3px solid #82b8a5; outline-offset: 3px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 36px 0 26px; }
