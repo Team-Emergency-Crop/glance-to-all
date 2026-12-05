@@ -87,7 +87,7 @@ class PrecomputedIntroStore:
         return self._entries.get((artwork_id, language))
 
     @classmethod
-    def from_jsonl(cls, content: str) -> PrecomputedIntroStore:
+    def from_jsonl(cls, content: str, *, collection: str | None = None) -> PrecomputedIntroStore:
         entries = []
         for number, line in enumerate(content.splitlines(), 1):
             if not line.strip():
@@ -100,6 +100,15 @@ class PrecomputedIntroStore:
                 artwork_id = _text(row, "artwork_id")
                 if artwork_id != artwork_id.strip() or artwork_id.upper() == "UNKNOWN":
                     raise ValueError("유효한 작품 ID가 필요합니다")
+
+                versions = row.get("sources_by_collection", {})
+                if not isinstance(versions, dict):
+                    raise ValueError("컬렉션별 출처는 객체여야 합니다")
+                if collection in versions:
+                    version = versions[collection]
+                    if not isinstance(version, dict) or set(version) != {"sources", "kb_version"}:
+                        raise ValueError("컬렉션별 출처에는 sources와 kb_version이 필요합니다")
+                    row.update(version)
                 
                 sources = row.get("sources")
                 if not isinstance(sources, list) or not sources:
@@ -153,8 +162,8 @@ class PrecomputedIntroStore:
         return cls(tuple(entries))
 
 
-@lru_cache(maxsize=1)
-def load_precomputed_intros() -> PrecomputedIntroStore:
+@lru_cache(maxsize=4)
+def load_precomputed_intros(collection: str | None = None) -> PrecomputedIntroStore:
     """
     첫 자동 해설 호출에서 읽고 재사용합니다. 파일 갱신은 앱 재시작 때 적용합니다.
     """
@@ -163,4 +172,4 @@ def load_precomputed_intros() -> PrecomputedIntroStore:
     except (OSError, UnicodeError) as error:
         raise RagConfigurationError("패키지의 자동 해설 JSONL을 읽을 수 없습니다") from error
     
-    return PrecomputedIntroStore.from_jsonl(content)
+    return PrecomputedIntroStore.from_jsonl(content, collection=collection)

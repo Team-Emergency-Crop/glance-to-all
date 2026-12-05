@@ -1,0 +1,24 @@
+{
+  "collection": "glance_text_hybrid_v4",
+  "source": "data/raw/documents_v4.jsonl",
+  "source_sha256": "7ec72f58ad2193e9e1cdf0ea9b3ef28a4297c0eef8ad51fe7470b21c12a917d3",
+  "artifact_directory": "data/artifacts/knowledge-index/v4-final",
+  "review_decisions": "review-decisions.json",
+  "source_documents": 393,
+  "indexable_documents": 393,
+  "held_documents": 0,
+  "points": 575,
+  "chunks_sha256": "e4cac3ea66a4e08e134a20d0e40bface049b365249d7e44db54a7618fd0e5ca8",
+  "embeddings_sha256": "dca76bd07234e883d1bdbc3e1658bd594cb2a10e638db505c6568c03fff5f211",
+  "embedding_model": "text-embedding-3-small",
+  "dimensions": 1536,
+  "distance": "Cosine",
+  "bm25_field": "bm25_text",
+  "indexing_report": "indexing-report.json",
+  "retrieval_verification": "verification-report.json",
+  "snapshot": {
+    "file": "glance_text_hybrid_v4.snapshot",
+    "bytes": 13170176,
+    "sha256": "7472a319fce3fed9e823442d5ef89c14f441e4b8216eb14f3eb6b331e67ad151"
+  }
+}

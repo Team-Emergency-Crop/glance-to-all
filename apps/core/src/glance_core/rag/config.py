@@ -85,13 +85,13 @@ class RagSettings:
     timeout_seconds: float = 30.0
     min_decision_confidence: float = 0.7
     qdrant_url: str = "http://localhost:6333"
-    qdrant_collection: str = "glance_text_hybrid_v1"
+    qdrant_collection: str = "glance_text_hybrid_v4"
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     llm_model: str = "gpt-6-luna"
     rewrite_model: str = "gpt-6-luna"
     decision_model: str = "jev-1.14.0"
-    reranker_model: str = "rerank-v5.0-fast" # 미정
+    reranker_model: str = "rerank-v5.0-fast"
     embedding_api_key: str = field(default="", repr=False)
     llm_api_key: str = field(default="", repr=False)
     decision_api_key: str = field(default="", repr=False)
