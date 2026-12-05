@@ -21,4 +21,3 @@ data/artifacts/
 apps/web/public/vad/
 apps/core/src/glance_core/rag/evaluation/docs/
 apps/core/src/glance_core/rag/docs/
-data/qdrant/collections/glance_text_hybrid_v3/
