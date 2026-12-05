@@ -194,6 +194,43 @@ class DeploymentSettingsTests(unittest.TestCase):
                     self.module.apply_payload()
             self.assertEqual(core_env.read_bytes(), original)
 
+    def test_tts_variable_enable_delete_and_empty_value_reach_server_env(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for app in ("core", "vision"):
+                path = root / "apps" / app
+                path.mkdir(parents=True)
+                (path / ".env.example").write_text((ROOT / "apps" / app / ".env.example").read_text())
+            core_env = root / "apps/core/.env"
+            core_env.write_text("OTHER=keep\nRAG_QDRANT_API_KEY=existing\nTTS_AUDIO_DIR=/old\n export TTS_AUDIO_DIR = /stale\n")
+            audio = root / "tts/existing.wav"
+            audio.parent.mkdir()
+            audio.write_bytes(b"existing recording")
+            # Deleting the Variable is different from explicitly sending an empty value.
+            for variables, expected in (
+                ({"TTS_AUDIO_DIR": "/data/tts"}, "/data/tts"),
+                ({}, ""),
+                ({"TTS_AUDIO_DIR": "/data/tts"}, "/data/tts"),
+                ({"TTS_AUDIO_DIR": ""}, ""),
+            ):
+                with self.subTest(variables=variables):
+                    with patch.object(self.module, "ROOT", root), patch.dict(
+                        os.environ,
+                        DEPLOY_SECRETS_JSON=json.dumps({"GEMINI_API_KEYS": KEYS}),
+                        DEPLOY_VARIABLES_JSON=json.dumps(variables),
+                    ):
+                        payload = self.module.build_payload()
+                        self.assertEqual(payload["core"]["TTS_AUDIO_DIR"], expected)
+                        encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+                        with patch.dict(os.environ, DEPLOY_ENV_B64=encoded):
+                            self.module.apply_payload()
+                    content = core_env.read_text()
+                    self.assertEqual(content.count("TTS_AUDIO_DIR="), 1)
+                    self.assertIn(f"TTS_AUDIO_DIR={expected}\n", content)
+                    self.assertIn("OTHER=keep\n", content)
+                    self.assertIn("RAG_QDRANT_API_KEY=existing\n", content)
+                    self.assertEqual(audio.read_bytes(), b"existing recording")
+
 
 if __name__ == "__main__":
     unittest.main()
