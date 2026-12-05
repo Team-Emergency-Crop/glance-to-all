@@ -78,12 +78,17 @@ Core의 턴 기록(SQLite)은 `core-data` 볼륨의 `/data/turns.db`에 쌓입�
 
 - 켜기: 서버는 GitHub Variable `TTS_AUDIO_DIR`에 `/data/tts`를 등록하고 CD를 `check_only=false`로 실행합니다.
   로컬 Compose는 `apps/core/.env`에 설정하고 `docker compose up -d`로 갱신합니다.
-- 끄기: 서버의 `apps/core/.env`에서 `TTS_AUDIO_DIR` 값을 비우고 GitHub Variable을 삭제한 뒤 CD를 다시 실행합니다.
-  **GitHub Variable을 삭제하기만 하면 서버에 기록된 값이 남아 계속 저장합니다.**
+- 끄기: GitHub Variable `TTS_AUDIO_DIR`을 삭제하거나 빈 값으로 바꾸고 CD를 `check_only=false`로 실행합니다.
+  CD가 서버의 `apps/core/.env`에 빈 값을 반영하고 Core를 갱신하므로 서버에 직접 접속할 필요가 없습니다.
+  저장을 꺼도 이미 저장된 WAV 파일은 삭제하지 않습니다. 로컬 Compose는 `.env` 값을 비우고 `docker compose up -d`로 갱신합니다.
 - 파일 이름: `{UTC시각}_{session_id}_{turn_id}_{trigger}.wav`. 시각은 전송을 마치고 저장을 요청한 때입니다.
 - 끼어들기·취소·오류로 중단된 턴은 서버가 보낸 분량까지만 저장합니다. 보낸 음성이 없으면 파일도 없습니다.
   Web에서 실제로 재생한 분량과는 다를 수 있습니다.
-- 가져오기: HTTP 다운로드는 없으며 서버에서 `docker compose cp core:/data/tts ./tts`로 꺼냅니다.
+- 재생·가져오기: 웹의 턴 기록(`/team/turn-records`)에서 해당 턴의 재생 컨트롤로 듣거나 **WAV 다운로드**를 누릅니다.
+  이미 저장된 파일도 세션·턴·유형이 일치하는 기록에 자동으로 연결됩니다. 파일이 없는 턴은 `저장된 음성 없음`으로 표시합니다.
+  저장 옵션을 꺼도 DB 옆 `tts` 폴더(Compose: `/data/tts`)에 남은 파일은 계속 재생·다운로드할 수 있습니다.
+  `TTS_AUDIO_DIR`에 다른 폴더를 설정했다면 그 폴더도 검색합니다. 사용자 지정 폴더의 파일은 옵션을 끄기 전에 DB 옆 `tts`로 옮겨야 계속 제공됩니다.
+  서버에서 한꺼번에 꺼내려면 기존 `docker compose cp core:/data/tts ./tts`도 사용할 수 있습니다.
 - 자동 삭제·용량 제한이 없으므로 필요한 기간만 켜고 오래된 파일은 직접 지웁니다. 저장에 실패하면 경고 로그만 남습니다.
 
 캐시된 빌드의 이미지 식별자를 유지하려고 빌드는 `--provenance=false`를 사용합니다. 빌드 메타데이터의
@@ -145,6 +150,7 @@ Secrets에는 CD 전용 `DEPLOY_SSH_KEY`와 신뢰된 서버 host key인 `DEPLOY
   `RAG_QDRANT_URL` 기본값은 `http://qdrant:6333`입니다.
 - 비어 있는 선택 설정과 미등록 Secret은 기존 서버 값을 유지합니다. 기존 키를 삭제하려면 서버 환경 파일에서도 삭제합니다.
   `GEMINI_STT_LANGUAGE`처럼 빈 값이 의미 있는 설정은 빈 Variable을 명시하면 빈 값으로 반영합니다.
+  예외로 `TTS_AUDIO_DIR`은 Variable이 없으면 빈 값으로 반영하여 TTS 음성 저장을 끕니다.
 - `CORE_HOST`, `CORE_PORT`, `VISION_ADDRESS`, `VISION_HOST`, `VISION_PORT`는 Compose가 관리합니다.
   루트 `.env`의 공개 포트·모델 마운트 등 서버 인프라 설정은 서버에서 관리합니다.
 - Vision 모델 경로는 주석 처리된 예제 변수도 Variables로 지정할 수 있습니다. 컨테이너 내부 경로를 사용합니다.
