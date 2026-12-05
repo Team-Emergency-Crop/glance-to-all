@@ -19,6 +19,20 @@ const FRAMES_ENABLED = config.FRAMES_ENABLED === true;
 const VISION_ATTENTION = config.VISION_ATTENTION === true;
 const SENSOR_HZ = 100;
 const visionLabels = { idle: '대기', capturing: '촬영', stopped: '멈춤', error: '카메라 오류' };
+// demo: artwork name top-left and one turn line at the bottom (for filming). debug: the full status screen.
+const HUD_DEBUG = config.HUD_MODE === 'debug';
+
+/** One short line for the demo HUD from the session/input/output/vision states. */
+function turnPhase(ui) {
+  if (ui.session === 'error') return '연결 오류 · 탭해서 다시 연결';
+  if (ui.session !== 'ready') return '서버 연결 중';
+  if (ui.input === 'starting') return '마이크 준비 중';
+  if (ui.input === 'recording' || ui.input === 'recognized') return '듣는 중 · 탭해서 질문 보내기';
+  if (ui.output === 'receiving' || ui.output === 'draining') return ui.auto ? '작품 해설 중' : '답변 중';
+  if (ui.input === 'stopping' || ui.submitted) return '답변 준비 중';
+  if (ui.vision === 'capturing') return '작품 보는 중';
+  return '탭해서 질문하기';
+}
 
 const labels = { connecting: '서버 연결 중', ready: '연결됨', error: '오류', idle: '대기 중',
   starting: '마이크 준비 중', recording: '듣는 중 · 다시 탭해 제출', recognized: '인식 완료 · 탭해 제출',
@@ -36,7 +50,15 @@ function createUuid() {
 export default {
   data: { status: '연결 준비', inputStatus: '대기 중', outputStatus: '대기 중',
     transcript: '', sessionId: '', records: 0, metricStatus: '', frameStatus: '', mode: INPUT_MODE,
-    sessionShort: '', artwork: '', visionStatus: VISION_ATTENTION ? '대기' : '상시' },
+    sessionShort: '', artwork: '', visionStatus: VISION_ATTENTION ? '대기' : '상시',
+    debug: HUD_DEBUG, phase: '서버 연결 중', turnNo: 0 },
+  // Raw states behind the demo HUD line.
+  ui: { session: 'connecting', input: 'idle', output: 'idle', vision: 'idle', submitted: false, auto: false },
+  setPhase(changes) {
+    Object.assign(this.ui, changes);
+    const phase = turnPhase(this.ui);
+    if (phase !== this.data.phase) this.setData({ phase });
+  },
   onLoad() {
     if (!CORE_WS) { this.setData({ status: 'Core 주소를 설정해 주세요' }); return; }
     this.client = createAiuiVoiceClient({
@@ -64,11 +86,25 @@ export default {
         if (state.part === 'input' && state.outcome === 'submitted') update.inputStatus = '제출 완료';
         if (state.part === 'input' && state.text) update.transcript = state.text.slice(0, 70);
         this.setData(update);
+        const ui = { [state.part]: state.error ? 'error' : state.state };
+        if (state.part === 'input') {
+          if (state.state === 'recording' || state.state === 'starting') ui.submitted = false;
+          if (state.outcome === 'submitted') { ui.submitted = true; ui.auto = false; this.setData({ turnNo: this.data.turnNo + 1 }); }
+        }
+        if (state.part === 'output') {
+          // A turn whose audio starts without a submitted question is Core's auto commentary.
+          if (state.state === 'receiving' && !this.ui.submitted && this.ui.output !== 'receiving') {
+            ui.auto = true; this.setData({ turnNo: this.data.turnNo + 1 });
+          }
+          if (state.state === 'completed' || state.state === 'cancelled' || state.state === 'idle') { ui.submitted = false; ui.auto = false; }
+        }
+        this.setPhase(ui);
       },
       onTranscript: text => this.setData({ transcript: text.slice(0, 70) }),
       onError: message => {
         console.log('[gta-error]', JSON.stringify({ at: Date.now(), message }));
         this.setData({ status: '연결 또는 응답 오류 · 다시 연결해 주세요' });
+        if (this.client && this.client.session.snapshot().state === 'error') this.setPhase({ session: 'error' });
       },
       onRecord: record => {
         console.log('[audio-metric]', JSON.stringify(record));
@@ -106,12 +142,12 @@ export default {
     // Vision: capture only while aiming (IMU gate) on the burst/follow schedule; Core still owns confirmation.
     this.frameLoop = createAttentionFrameLoop({ uploader: this.frames, captureJpeg, closeCamera,
       takeRecognition: recognitions.take, onError: show,
-      onState: s => this.setData({ visionStatus: visionLabels[s.state] || s.state }),
+      onState: s => { this.setData({ visionStatus: visionLabels[s.state] || s.state }); this.setPhase({ vision: s.state }); },
       onResult: r => {
         console.log('[gta-vision]', JSON.stringify({ at: Date.now(), seq: r.seq, status: r.status,
           outcome: r.recognition.outcome, artwork: r.recognition.artworkId, sinceAimMs: r.sinceAimMs }));
         // Show a name only for RECOGNIZED; uncertain candidates looked like wrong answers (Probe 8).
-        if (r.recognition.outcome === 'RECOGNIZED') this.setData({ artwork: String(r.recognition.title || r.recognition.artworkId).slice(0, 14) });
+        if (r.recognition.outcome === 'RECOGNIZED') this.setData({ artwork: String(r.recognition.title || r.recognition.artworkId).slice(0, 20) });
       } });
   },
   // Gyroscope drives the attention gate; the latest accelerometer reading rides along (walking detection).
@@ -188,7 +224,13 @@ export default {
 </script>
 
 <page>
-  <view class="screen">
+  <view class="screen demo" ink:if="{{!debug}}">
+    <text class="artwork">{{artwork}}</text>
+    <view class="spacer"></view>
+    <text class="phase">{{phase}}</text>
+    <text class="meta">턴 {{turnNo}} · 비전 {{visionStatus}}</text>
+  </view>
+  <view class="screen" ink:if="{{debug}}">
     <text class="title">음성 질문 · {{mode}}</text>
     <text class="status">{{status}}</text>
     <text class="info">입력: {{inputStatus}}</text>
@@ -214,4 +256,8 @@ button { font-size: 16px; padding: 8px; margin-top: 8px; color: #40ff5e; backgro
 .actions { display: flex; flex-direction: row; }
 .actions button { margin-right: 8px; }
 .info { font-size: 14px; line-height: 20px; margin-top: 8px; }
+.artwork { font-size: 24px; line-height: 32px; font-weight: bold; }
+.spacer { flex: 1; }
+.phase { font-size: 20px; line-height: 28px; }
+.meta { font-size: 14px; line-height: 20px; margin-top: 4px; }
 </style>

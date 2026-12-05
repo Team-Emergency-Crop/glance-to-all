@@ -21,6 +21,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.match(config, /FRAME_HTTP_URL = ""/);
     assert.match(config, /FRAME_INTERVAL_MS = 1000/);
     assert.match(config, /VISION_ATTENTION = true/);
+    assert.match(config, /HUD_MODE = "demo"/);
     await access(join(target, "lib/ack-cue.js"));
     await access(join(target, "camera.js"));
     await access(join(target, "lib/recognition-input.js"));
@@ -132,6 +133,20 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.equal(gated.data.artwork, "아테나/미네르바");
     loopOptions.onState({ state: "capturing" });
     assert.equal(gated.data.visionStatus, "촬영");
+    // Demo HUD: one turn line from the session/input/output/vision states.
+    assert.equal(gated.data.debug, false);
+    assert.equal(gated.data.phase, "작품 보는 중");
+    gatedChange({ part: "output", state: "receiving" });
+    assert.equal(gated.data.phase, "작품 해설 중");
+    assert.equal(gated.data.turnNo, 1);
+    gatedChange({ part: "output", state: "completed" });
+    gatedChange({ part: "input", state: "recording" });
+    assert.equal(gated.data.phase, "듣는 중 · 탭해서 질문 보내기");
+    gatedChange({ part: "input", state: "completed", outcome: "submitted" });
+    assert.equal(gated.data.phase, "답변 준비 중");
+    gatedChange({ part: "output", state: "receiving" });
+    assert.equal(gated.data.phase, "답변 중");
+    assert.equal(gated.data.turnNo, 2);
     gated.onHide();
     assert.equal(typeof loopOptions.takeRecognition, "function");
     assert.deepEqual(gatedLog, ["fetch function", "start", "session s2", "stop", "close camera", "session null", "disconnect"]);

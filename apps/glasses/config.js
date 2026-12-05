@@ -17,4 +17,6 @@ export const FRAMES_ENABLED = false;
 export const FRAME_HTTP_URL = "";
 // true: capture only while the wearer aims (IMU), burst 3 → 1 s → 3 s, stop after 2 NO_ARTWORK. false: every FRAME_INTERVAL_MS.
 export const VISION_ATTENTION = true;
+// demo: artwork name top-left and the current turn at the bottom (filming). debug: full status screen with buttons.
+export const HUD_MODE = "demo";
 export const FRAME_INTERVAL_MS = 1000;
