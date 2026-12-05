@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -12,10 +13,11 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from glance_core.orchestration.turn_record import ENV_NAME as DB_ENV
+from glance_core.orchestration.tts_audio import ENV_NAME as AUDIO_ENV, turn_audio_suffix
 
 router = APIRouter()
 _PATH = "/team/turn-records"
@@ -28,7 +30,8 @@ _COLUMNS = (
 _HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
-        "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        "default-src 'none'; style-src 'self'; media-src 'self'; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex, nofollow",
@@ -36,6 +39,45 @@ _HEADERS = {
 _STATUS = {"completed": "완료", "cancelled": "취소", "error": "실패"}
 _TRIGGER = {"user_speech": "사용자 발화", "auto_commentary": "자동 해설", "fixed_notice": "고정 안내"}
 _RECOGNITION = {"recognized": "작품 인식됨", "unrecognized": "확정 작품 없음"}
+_AUDIO_NAME = re.compile(r"[0-9]{8}T[0-9]{12}Z_[A-Za-z0-9_-]+\.wav")
+
+
+def _audio_directories() -> list[Path]:
+    # Recording may be disabled after filming. Keep serving existing files from
+    # the persistent directory beside turns.db (Compose: /data/tts).
+    db = os.environ.get(DB_ENV, "").strip()
+    directories = [Path(db).parent / "tts" if db else Path("/data/tts")]
+    if configured := os.environ.get(AUDIO_ENV, "").strip():
+        directories.insert(0, Path(configured))
+    return list(dict.fromkeys(directories))
+
+
+def _audio_files() -> dict[str, list[str]]:
+    found: dict[str, set[str]] = {}
+    for directory in _audio_directories():
+        try:
+            for path in directory.glob("*.wav"):
+                if _AUDIO_NAME.fullmatch(path.name) and not path.is_symlink() and path.is_file():
+                    suffix = path.name.split("_", 1)[1]
+                    found.setdefault(suffix, set()).add(path.name)
+        except OSError:
+            continue
+    return {suffix: sorted(names) for suffix, names in found.items()}
+
+
+def _audio_response(name: str, download: bool):
+    if _AUDIO_NAME.fullmatch(name):
+        for directory in _audio_directories():
+            path = directory / name
+            try:
+                if not path.is_symlink() and path.is_file():
+                    return FileResponse(
+                        path, media_type="audio/wav", filename=name, headers=_HEADERS,
+                        content_disposition_type="attachment" if download else "inline",
+                    )
+            except OSError:
+                continue
+    return HTMLResponse("저장된 TTS 음성 파일을 찾을 수 없습니다.", status_code=404, headers=_HEADERS)
 
 
 def _connect(path: str) -> sqlite3.Connection:
@@ -122,12 +164,22 @@ def _text(value: object) -> str:
     return "—" if value is None or value == "" else escape(str(value))
 
 
-def _card(row: sqlite3.Row, client: list[dict]) -> str:
+def _card(row: sqlite3.Row, client: list[dict], audio: list[str]) -> str:
     status = row["status"]
     client_text = json.dumps(client, ensure_ascii=False) if client else None
     trigger = row["trigger"]
     recognition = "recognized" if row["artwork_id"] else "unrecognized"
     time = datetime.fromisoformat(row["ts"]).astimezone(_KST).strftime("%Y.%m.%d %H:%M:%S")
+    audio_links = "".join(
+        '<div class="turn-audio">'
+        f'<audio controls preload="none" aria-label="TTS 음성 {index}" '
+        f'src="{_PATH}?{escape(urlencode({"audio": name}))}"></audio>'
+        f'<a class="audio-download" href="{_PATH}?{escape(urlencode({"audio": name, "download": 1}))}" download>'
+        f'WAV 다운로드{f" ({index})" if len(audio) > 1 else ""}</a></div>'
+        for index, name in enumerate(audio, 1)
+    ) or '<span class="audio-unavailable">저장된 음성 없음</span>'
+    if audio and status != "completed":
+        audio_links += '<p class="audio-note">중단되기 전까지 전송된 음성입니다.</p>'
     return f"""
     <section class="turn-card">
       <div class="meta">
@@ -139,6 +191,7 @@ def _card(row: sqlite3.Row, client: list[dict]) -> str:
       <dl>
         <dt>질문</dt><dd>{_text(row['question'])}</dd>
         <dt>답변</dt><dd>{_text(row['answer'])}</dd>
+        <dt>TTS 음성</dt><dd>{audio_links}</dd>
       </dl>
       <details>
         <summary>턴 상세</summary>
@@ -179,9 +232,13 @@ def _render(
 ) -> str:
     rows, client = page
     visible = rows[:_PAGE_SIZE]
+    audio = _audio_files()
     empty = "조건에 맞는 턴 기록이 없습니다." if filters else "표시할 턴 기록이 없습니다."
     cards = "".join(
-        _card(row, client.get((row["session_id"], row["turn_id"]), [])) for row in visible
+        _card(
+            row, client.get((row["session_id"], row["turn_id"]), []),
+            audio.get(turn_audio_suffix(row["session_id"], row["turn_id"], row["trigger"]), []),
+        ) for row in visible
     ) or f'<section class="empty">{empty}</section>'
     selects = "".join(
         _filter_select(name, label, choices, filters.get(name, ""))
@@ -239,7 +296,10 @@ def turn_records(
     status: Literal["", "completed", "cancelled", "error"] = "",
     trigger: Literal["", "user_speech", "auto_commentary", "fixed_notice"] = "",
     recognition: Literal["", "recognized", "unrecognized"] = "",
+    audio: Annotated[str | None, Query(max_length=240)] = None,
 ):
+    if audio is not None:
+        return _audio_response(audio, download)
     path = os.environ.get(DB_ENV, "").strip()
     if path:
         try:

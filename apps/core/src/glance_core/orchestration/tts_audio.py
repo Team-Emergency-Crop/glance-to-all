@@ -48,7 +48,12 @@ def _safe_part(value: str) -> str:
 
 def file_name(audio: TurnAudio) -> str:
     stamp = audio.ts.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    return f"{stamp}_{_safe_part(audio.session_id)}_{_safe_part(audio.turn_id)}_{_safe_part(audio.trigger)}.wav"
+    return f"{stamp}_{turn_audio_suffix(audio.session_id, audio.turn_id, audio.trigger)}"
+
+
+def turn_audio_suffix(session_id: str, turn_id: str, trigger: str) -> str:
+    """기존 저장 파일도 같은 규칙으로 턴에 연결한다."""
+    return f"{_safe_part(session_id)}_{_safe_part(turn_id)}_{_safe_part(trigger)}.wav"
 
 
 def write_turn_wav(directory: Path, audio: TurnAudio) -> Path:
