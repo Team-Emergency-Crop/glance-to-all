@@ -1,0 +1,119 @@
+name: AIUI Release
+
+on:
+  push:
+    branches: [main]
+    paths: &build-inputs
+      - 'apps/glasses/**'
+      - 'modules/audio-input-js/**'
+      - 'modules/audio-output-js/**'
+      - 'modules/core-session-js/**'
+      - 'modules/vision-capture-js/**'
+      - 'tools/aiui-probe/build-stt-agent.mjs'
+      - 'tools/aiui-release/**'
+      - '.github/workflows/aiui-release.yml'
+      - '.node-version'
+  pull_request:
+    branches: [main]
+    paths: *build-inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serial releases; a later build includes changes since the last released tag.
+concurrency:
+  group: aiui-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: tools/aiui-release/package-lock.json
+      - name: Plan app version
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .runtime/release
+          node tools/aiui-release/plan.mjs > .runtime/release/release.json
+          tag=$(jq -r .tag .runtime/release/release.json)
+          changed=$(jq -r .changed .runtime/release/release.json)
+          # A retry of a completed release must not replace published binaries.
+          if [[ $(jq -r .alreadyTagged .runtime/release/release.json) == true ]]; then
+            draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)
+            if [[ "$draft" == false ]]; then changed=false; fi
+          fi
+          echo "publish=$changed" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify app and release logic
+        run: |
+          node --test modules/audio-input-js/tests/*.test.js modules/audio-output-js/tests/*.test.js modules/core-session-js/tests/*.test.js modules/vision-capture-js/tests/*.test.js tools/aiui-probe/tests/*.test.js tools/aiui-release/tests/*.test.mjs
+      - run: npm --prefix tools/aiui-release ci
+      - name: Build AIX
+        env:
+          AIUI_CORE_WS: ${{ vars.AIUI_CORE_WS || 'wss://gta.cspc.me/ws/session' }}
+        run: |
+          version=$(jq -r .version .runtime/release/release.json)
+          node tools/aiui-release/prepare.mjs .runtime/aiui-release-agent "$version"
+          tools/aiui-release/node_modules/.bin/aix pack .runtime/aiui-release-agent -o ".runtime/release/glasses-$version.aix"
+          tools/aiui-release/node_modules/.bin/aix list ".runtime/release/glasses-$version.aix"
+          cd .runtime/release
+          sha256sum *.aix release.json > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aiui-release-${{ github.sha }}
+          path: .runtime/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: package
+    if: github.event_name != 'pull_request' && needs.package.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.package.outputs.tag }}
+      SOURCE_SHA: ${{ needs.package.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: aiui-release-${{ github.sha }}
+          path: release
+      - name: Publish versioned AIX
+        run: |
+          cd release
+          sha256sum --check SHA256SUMS
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --target "$SOURCE_SHA" --draft \
+              --title "AIUI Glasses $RELEASE_TAG" \
+              --notes "AIUI glasses AIX built from $SOURCE_SHA. Download the .aix file; release.json identifies the source and SHA256SUMS verifies the assets. Installation and device verification are separate from this build."
+          fi
+          if [[ $(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft) == false ]]; then
+            echo 'Release already published; keeping existing assets.'
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" ./*.aix release.json SHA256SUMS --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest
+          echo "Published https://github.com/$GH_REPO/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

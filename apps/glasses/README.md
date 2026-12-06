@@ -83,6 +83,27 @@ Core 담당자가 올린 RAG·TTS 코드를 별도 서버로 다시 띄우거나
 
 ## 패키징과 수집
 
+### GitHub 자동 릴리스
+
+[AIUI Release](../../.github/workflows/aiui-release.yml)는 main에 앱 또는 패키징 입력이 변경되면
+공식 `@yodaos-pkg/aix-cli`로 `.aix`를 만들고 [GitHub Releases](https://github.com/Team-Emergency-Crop/glance-to-all/releases)에 배포한다.
+`modules/audio-input-js`, `audio-output-js`, `core-session-js`, `vision-capture-js`와 빌드 스크립트·Node 버전 변경도 포함한다.
+PR에서는 같은 테스트와 패키징만 실행하며 릴리스를 게시하지 않는다. Actions에서 수동 실행할 때는 main을 선택한다.
+
+- 최초 버전은 `package.json`의 `1.0.0`, 태그는 `glasses-v1.0.0`이다. 이후 버전의 정본은 `glasses-v*` 태그이며 소스의 버전 파일을 매번 커밋하지 않는다.
+- 이전 태그 이후 main의 앱 관련 커밋을 모아 `feat:`/`feat(glasses):`는 minor, `type!:`/`BREAKING CHANGE:`는 major, 나머지 변경은 patch를 올린다. 여러 변경이 있으면 가장 큰 증가를 한 번 적용한다. Squash merge 제목도 이 규칙을 따른다.
+- 공용 모듈을 다시 묶고 배포본 `package.json`에 계산한 버전을 넣는다. Core 주소 외의 `config.js` 설정은 보존한다.
+- Core 주소는 GitHub Actions repository variable `AIUI_CORE_WS`로 설정한다. 미설정 시 기존 공개 서버 `wss://gta.cspc.me/ws/session`을 사용한다. 주소에 인증정보·쿼리·fragment를 넣지 않는다. 키는 Core에 둔다.
+- 릴리스에는 `.aix`, 소스 커밋과 버전이 담긴 `release.json`, `SHA256SUMS`를 첨부한다. 게시 전에는 draft로 유지하고 첨부가 끝나면 공개한다(저장소의 접근 권한은 그대로 적용).
+- 같은 커밋의 재실행은 버전을 다시 올리지 않으며 게시된 바이너리를 교체하지 않는다. 실패한 draft는 재실행으로 복구한다. 관련 변경이 없는 수동 실행은 새 버전을 게시하지 않는다.
+
+GitHub Packages에는 AIX 전용 레지스트리가 없어 다운로드 가능한 Releases를 사용한다.
+이 자동화는 AIX 생성·GitHub 게시까지이며, Hi Rokid 클라우드 업로드·스토어 심사·안경 설치는 수행하지 않는다.
+AIX 내부의 `VERSION`은 CLI가 생성하는 UUID이며 배포 SemVer와 별개다. 실기기 실행은 따로 검증한다.
+CLI 사용법은 [Rokid 공식 문서](https://open.rokid.com/aiui/tools/cli?lang=en-US&version=0.20.0)를 참고한다.
+
+### 로컬 실험용 프로젝트 생성
+
 저장소 루트에서 Node 버전은 `.node-version`을 따른다. `CORE_HOST`와 `PC_IP`를 실제 접근 가능한 주소로 바꾼다.
 안경의 localhost는 안경 자신이다. 아래 출력 경로는 새 폴더여야 하며 기존 폴더는 덮어쓰지 않는다.
 
