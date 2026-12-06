@@ -319,6 +319,33 @@ class LabRuntime:
         
         return None
 
+    def _collection_error(self, operation: str, error: Exception) -> LabError:
+        # httpx 예외 원문에는 URL이 들어갈 수 있다. 어댑터의 정규화된 메시지와 상태코드만 공개한다.
+        cause = error.__cause__
+        if isinstance(cause, httpx.HTTPStatusError):
+            status = cause.response.status_code
+            hints = {
+                401: "인증에 실패했습니다. RAG_QDRANT_API_KEY 설정을 확인하세요.",
+                403: "접근이 거부됐습니다. Qdrant 읽기 권한을 확인하세요.",
+                404: "요청 경로를 찾을 수 없습니다. 대상 Qdrant의 컬렉션 목록과 이름을 확인하세요.",
+                429: "Qdrant 요청 한도에 도달했습니다.",
+            }
+            detail = f"HTTP {status} · " + hints.get(status, "Qdrant 요청이 실패했습니다. 서버 로그를 확인하세요.")
+        elif isinstance(cause, httpx.ConnectTimeout):
+            detail = "Qdrant 연결 시간이 초과됐습니다. 서비스 주소와 네트워크를 확인하세요."
+        elif isinstance(error, TimeoutError) or isinstance(cause, httpx.TimeoutException):
+            detail = "Qdrant 응답 대기 시간이 초과됐습니다."
+        elif isinstance(cause, httpx.ConnectError):
+            detail = "Qdrant에 연결하지 못했습니다. RAG_QDRANT_URL과 서비스 실행 상태, 네트워크를 확인하세요."
+        elif isinstance(cause, httpx.RequestError):
+            detail = "Qdrant와 통신하는 중 전송 오류가 발생했습니다."
+        elif isinstance(error, RagAdapterError):
+            detail = str(error)
+        else:
+            detail = "Qdrant 검색 설정이 올바르지 않습니다."
+        collection = self.settings.qdrant_collection if self.settings else "미설정"
+        return LabError(503, f"{operation} 실패 · 컬렉션 {collection} · {detail}")
+
     async def _check_collections(self, mode: RetrievalMode) -> dict:
         stores = {"dense": self.store} if mode == RetrievalMode.DENSE else {"bm25": self.bm25_store}
         if mode == RetrievalMode.HYBRID:
@@ -326,10 +353,12 @@ class LabRuntime:
 
         results = {}
         for branch, store in stores.items():
-            if store is None:
-                raise RagAdapterError(f"{branch} 검색 저장소 설정이 없습니다.")
-            
-            results[branch] = await store.check_collection()
+            try:
+                if store is None:
+                    raise RagAdapterError("검색 저장소가 설정되지 않았습니다.")
+                results[branch] = await store.check_collection()
+            except (RagAdapterError, RagConfigurationError, TimeoutError) as error:
+                raise self._collection_error(f"{branch.upper()} 준비 상태 확인", error) from error
 
         return results
 
@@ -351,12 +380,11 @@ class LabRuntime:
 
                 return {"ready": True, "error": None}, result[mode.value]
             
-            except (RagAdapterError, RagConfigurationError, TimeoutError):
-                description = "Dense 모델·차원" if mode == RetrievalMode.DENSE else "BM25 색인·토큰화 계약"
-                return {
-                    "ready": False,
-                    "error": f"Qdrant 연결·collection·{description}을 확인하세요."
-                }, None
+            except LabError as error:
+                return {"ready": False, "error": str(error)}, None
+            except TimeoutError as error:
+                failure = self._collection_error(f"{mode.value.upper()} 준비 상태 확인", error)
+                return {"ready": False, "error": str(failure)}, None
 
         # 한 검색 방식의 준비 실패가 다른 방식을 막지 않습니다. Hybrid는 둘 다 필요합니다.
         dense, bm25 = await asyncio.gather(inspect(RetrievalMode.DENSE), inspect(RetrievalMode.BM25))
@@ -384,7 +412,7 @@ class LabRuntime:
             raise LabError(404, "시나리오에 없는 작품입니다.")
         
         if self.store is None:
-            raise LabError(503, "RAG 실험실 설정이 없습니다.")
+            raise LabError(503, self.error or "연결 자료 조회용 Qdrant 저장소가 설정되지 않았습니다.")
         
         scope = StaticArtworkResolver({artwork_id: (artwork_id,)}).resolve(artwork_id)
         try:
@@ -393,8 +421,8 @@ class LabRuntime:
                 # 존재하지 않는 collection의 scroll 오류는 아래에서 명시적으로 보고합니다.
                 return await self.store.list_documents(scope)
             
-        except (RagAdapterError, TimeoutError) as error:
-            raise LabError(503, "연결 자료를 읽지 못했습니다. Qdrant 연결과 collection을 확인하세요.") from error
+        except (RagAdapterError, RagConfigurationError, TimeoutError) as error:
+            raise self._collection_error(f"작품 {artwork_id} 연결 자료 조회", error) from error
 
     def start_run(
             self,
@@ -616,7 +644,7 @@ class LabRuntime:
             terminal_kind, terminal_data = "run_cancelled", {"status": "cancelled"}
         except TimeoutError:
             terminal_data = {"status": "error", "message": "RAG 실행 시간이 초과됐습니다."}
-        except RagAdapterError as error:
+        except (RagAdapterError, LabError) as error:
             # 어댑터는 민감한 공급자 오류 본문을 제거한 메시지만 반환합니다.
             terminal_data = {"status": "error", "message": str(error)}
         except asyncio.QueueFull:

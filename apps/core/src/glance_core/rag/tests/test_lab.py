@@ -512,6 +512,7 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(status["modes"]["dense"]["ready"])
         self.assertFalse(status["modes"]["bm25"]["ready"])
         self.assertIn("BM25", status["modes"]["bm25"]["error"])
+        self.assertIn("no BM25 index", status["modes"]["bm25"]["error"])
         self.assertFalse(status["modes"]["hybrid"]["ready"])
         events = await self.collect(self.start_run(retrieval_mode="bm25", preset="baseline"))
         self.assertEqual(events[-1]["type"], "run_error")
@@ -522,6 +523,61 @@ class LabTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(not entry["ready"] for entry in status["modes"].values()))
         with self.assertRaises(LabError):
             self.start_run(retrieval_mode="bm25", preset="baseline")
+
+    async def test_qdrant_failures_reach_status_documents_and_run_without_private_details(self):
+        detail = "private-provider-body"
+
+        def handle(request):
+            if isinstance(failure, int):
+                return httpx.Response(failure, json={"status": {"error": detail}})
+            raise failure(detail, request=request)
+
+        settings = replace(self.lab.settings, qdrant_url="http://private-qdrant-host:6333",
+                           qdrant_api_key="private-qdrant-key", qdrant_collection="glance_text_hybrid_v3")
+        lab = LabRuntime(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+        self.addAsyncCleanup(lab.aclose)
+        app = FastAPI()
+        app.state.rag_lab = lab
+        app.include_router(router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for failure, expected in ((404, "HTTP 404"), (401, "HTTP 401"), (403, "HTTP 403"), (500, "HTTP 500"),
+                                      (httpx.ConnectError, "연결하지 못했습니다"), (httpx.ReadTimeout, "시간이 초과")):
+                with self.subTest(failure=failure):
+                    response = await client.get("/api/rag-lab/status")
+                    self.assertEqual(response.status_code, 200)
+                    modes = response.json()["modes"]
+                    for mode in ("dense", "bm25", "hybrid"):
+                        self.assertFalse(modes[mode]["ready"])
+                        self.assertIn(expected, modes[mode]["error"])
+                    docs = await client.get("/api/rag-lab/exhibits/760_27001/documents")
+                    self.assertEqual(docs.status_code, 503)
+                    self.assertIn("760_27001", docs.json()["detail"])
+                    self.assertIn(settings.qdrant_collection, docs.json()["detail"])
+                    self.assertIn(expected, docs.json()["detail"])
+                    self.assertNotIn("private-", response.text + docs.text)
+
+            failure = 404
+            sid = lab.create_session("760_27001")["session_id"]
+            events = await self.collect(lab.start_run(sid, run_id=str(uuid4()), kind="question",
+                                                      question="질문", preset="baseline"))
+            self.assertEqual(events[-1]["type"], "run_error")
+            self.assertIn("HTTP 404", events[-1]["data"]["message"])
+            self.assertNotIn("private-", json.dumps(events))
+
+    async def test_qdrant_schema_errors_display_the_local_validation_reason(self):
+        def handle(request):
+            if request.method == "GET":
+                return httpx.Response(200, json=collection_info())
+            return httpx.Response(200, json={"result": {"points": "private-payload", "next_page_offset": None}})
+
+        lab = LabRuntime(self.lab.settings, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+        self.addAsyncCleanup(lab.aclose)
+        status = await lab.status()
+        self.assertIn("임베딩 모델·차원·벡터 설정", status["modes"]["dense"]["error"])
+        self.assertIn("full-text 인덱스", status["modes"]["bm25"]["error"])
+        with self.assertRaisesRegex(LabError, "연결 자료 payload 또는 페이지 형식 오류") as raised:
+            await lab.documents("760_27001")
+        self.assertNotIn("private-payload", str(raised.exception))
 
     async def test_payload_listing_and_bm25_do_not_require_a_compatible_dense_index(self):
         class IncompatibleDense(Store):
