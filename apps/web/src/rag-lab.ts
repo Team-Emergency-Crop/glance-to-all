@@ -544,9 +544,10 @@ async function replaceSession(): Promise<void> {
     if (epoch !== selectionEpoch || disposed) { if (created) releaseSession(created.session_id); return; }
     if (error instanceof DOMException && error.name === "AbortError") return;
     element("document-count").textContent = "조회 실패";
-    element("documents").replaceChildren(node("p", "자료를 불러오지 못했습니다. 연결 상태를 확인한 뒤 새 대화를 눌러 다시 시도하세요.", "empty-copy"));
+    const message = error instanceof Error ? error.message : "실험 세션을 준비하지 못했습니다.";
+    element("documents").replaceChildren(node("p", message, "empty-copy"));
     element("session-label").textContent = session ? `세션 ${session.session_id.slice(0, 8)}` : "세션 생성 실패";
-    notice(error instanceof Error ? error.message : "실험 세션을 준비하지 못했습니다.", true);
+    notice(message, true);
   } finally {
     if (epoch === selectionEpoch) { preparing = false; updateControls(); }
   }
