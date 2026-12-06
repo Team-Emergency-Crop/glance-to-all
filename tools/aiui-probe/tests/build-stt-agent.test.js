@@ -142,11 +142,6 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     gatedChange({ part: "output", state: "completed" });
     gatedChange({ part: "input", state: "recording" });
     assert.equal(gated.data.phase, "듣는 중 · 탭해서 질문 보내기");
-    // Vision pauses (loop stop + camera close) while a question is captured and resumes when input is idle.
-    assert.deepEqual(gatedLog.slice(-2), ["stop", "close camera"]);
-    gatedChange({ part: "input", state: "idle" });
-    assert.equal(gatedLog.at(-1), "start");
-    gatedChange({ part: "input", state: "recording" });
     gatedChange({ part: "input", state: "completed", outcome: "submitted" });
     assert.equal(gated.data.phase, "답변 준비 중");
     gatedChange({ part: "output", state: "receiving" });
@@ -154,9 +149,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.equal(gated.data.turnNo, 2);
     gated.onHide();
     assert.equal(typeof loopOptions.takeRecognition, "function");
-    // pause (stop, close) → resume (start) → pause again for the next question → page hide (stop, close)
-    assert.deepEqual(gatedLog, ["fetch function", "start", "session s2", "stop", "close camera", "start", "stop", "close camera",
-      "stop", "close camera", "session null", "disconnect"]);
+    assert.deepEqual(gatedLog, ["fetch function", "start", "session s2", "stop", "close camera", "session null", "disconnect"]);
     await assert.rejects(buildAgent(join(dir, "bad-url"), "wss://host/ws/session", "", "aiui_stt", false, { frameHttpUrl: "wss://host" }));
     await assert.rejects(buildAgent(join(dir, "bad-interval"), "wss://host/ws/session", "", "aiui_stt", false, { frameIntervalMs: 0 }));
   } finally {

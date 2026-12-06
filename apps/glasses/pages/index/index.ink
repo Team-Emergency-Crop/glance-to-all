@@ -88,9 +88,6 @@ export default {
         this.setData(update);
         const ui = { [state.part]: state.error ? 'error' : state.state };
         if (state.part === 'input') {
-          // Mic opening was slower with the camera/sensors busy (input_ready_ms 1.0 s voice-only vs 1.6–3 s with Vision):
-          // Vision pauses while a question is being captured and resumes once the input is idle again.
-          if (state.state === 'idle') this.resumeVision(); else this.pauseVision();
           if (state.state === 'recording' || state.state === 'starting') ui.submitted = false;
           if (state.outcome === 'submitted') { ui.submitted = true; ui.auto = false; this.setData({ turnNo: this.data.turnNo + 1 }); }
         }
@@ -119,22 +116,8 @@ export default {
     this.client.connect();
   },
   onShow() {
-    this.hidden = false;
     if (this.client && this.client.session.snapshot().state === 'idle') this.client.connect();
-    if (!this.visionPaused) { if (this.frameLoop) this.frameLoop.start(); this.startSensors(); }
-  },
-  pauseVision() {
-    if (this.visionPaused || !this.frameLoop) return;
-    this.visionPaused = true;
-    this.stopSensors();
-    this.frameLoop.stop();
-    closeCamera();
-  },
-  resumeVision() {
-    if (!this.visionPaused) return;
-    this.visionPaused = false;
-    if (this.hidden || !this.frameLoop) return;
-    this.frameLoop.start();
+    if (this.frameLoop) this.frameLoop.start();
     this.startSensors();
   },
   // Frames share the voice session over HTTP; no second WebSocket. Failures only change frameStatus.
@@ -197,9 +180,6 @@ export default {
     const state = this.client.session.snapshot().state;
     if (state === 'error' || state === 'idle') { this.client.connect(); return; }
     if (state !== 'ready') return;
-    // Free the camera before the microphone opens (the input state change would come a moment later).
-    const input = this.client.input;
-    if (input && input.snapshot().state === 'idle') this.pauseVision();
     // Start both operations inside the user gesture; do not await resume before microphone access.
     void this.client.prepare();
     void this.client.tap();
@@ -227,7 +207,6 @@ export default {
   onKeyUp(event) { if (event && event.code === 'Enter') event.preventDefault(); },
   onVoiceWakeup(event) { if (event && event.keyword === 'assistant') event.preventDefault(); },
   onHide() {
-    this.hidden = true;
     this.stopSensors();
     if (this.frameLoop) this.frameLoop.stop();
     closeCamera();
