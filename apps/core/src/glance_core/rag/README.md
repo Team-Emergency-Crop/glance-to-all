@@ -57,8 +57,8 @@ def stream_answer(
 - 빈 질문은 모델/검색 호출 없이 종료합니다. 이는 Core가 빈 STT를 건너뛰는 정책과 일치합니다.
 - `CancelledError`는 전파합니다. 검색·임베딩·재작성·생성 오류를 근거 부족으로 바꾸지 않습니다.
 
-자동 해설 시작·재방문·재생 중단은 Core 담당입니다. 후속 Core가 확정 문맥과 명시적인 해설 질문을
-같은 호출 계약으로 전달하면 검색 흐름을 재사용할 수 있습니다. 별도 자동 해설 이벤트는 구현하지 않았습니다.
+자동 해설 시작·재방문·재생 중단은 Core 담당입니다. Core는 확정 문맥과 고정 해설 질문을
+`is_auto_commentary=True`로 전달합니다. 외부 WebSocket에서는 기존 `turn_start(trigger=auto_commentary)`와 WAV 출력을 사용합니다.
 
 ### 사전 자동 해설
 
@@ -140,8 +140,7 @@ flowchart TD
 목록·마크다운·JSON·출처 ID/URL과 불필요한 서론·마무리는 발화 본문에서 제외합니다.
 이는 프롬프트상의 목표이며 코드가 강제하는 길이 제한은 아닙니다. 실제 모델의 길이 준수와
 TTS 재생 시간은 후속 API 연결 후 평가합니다. 일반 관람용 Core가 사용하는 `ANSWER_INSTRUCTIONS_FEW_SHOT`에는
-AI Hub 전시 공연 도슨트 자료를 바탕으로 고미나루 설화와 이를 소재로 한 조각을 구분하는 문답,
-화분에서 작가의 배움으로 관심이 옮겨가는 후속 질문, 수상 사실만 확인되는 복합 질문의 예시가 있습니다.
+같은 질문에서 근거의 범위가 달라지는 경우, 형태를 짚어 설명하는 경우, 제작자 미상이 명시된 경우의 답변 예시가 있습니다.
 
 ## RAG 내부 판단·생성 계약
 
@@ -198,9 +197,9 @@ OpenAI의 일반 `OPENAI_API_KEY`, TypeSafe의 일반 `TYPESAFE_API_KEY`를 자�
 | `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 검색 경로에서 재작성 / `conditional` 필요할 때만 |
 | `RAG_RETRIEVAL_MODE` | `hybrid` | `dense` / `bm25` / `hybrid` |
 | `RAG_SEARCH_SCOPE` | `room` | `room`: 현재 전시관·전시실 / `corpus`: 설정한 컬렉션 전체 |
-| `RAG_RERANK_ENABLED` | `false` | 독립 검색기의 설정. 답변 턴의 재정렬 여부는 `stream_answer()`에 전달합니다. |
+| `RAG_RERANK_ENABLED` | `true`(독립 검색기), `false`(답변 설정) | `from_answer_env()`는 답변 설정에 `false`를 사용합니다. 답변 턴의 재정렬 여부는 `stream_answer()`에 전달합니다. |
 | `RAG_DENSE_CANDIDATES`, `RAG_BM25_CANDIDATES` | 각 `20` | 검색기별 최대 후보 수 |
-| `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `5` | 재정렬 후보 수와 최종 근거 수 |
+| `RAG_RERANK_CANDIDATES`, `RAG_FINAL_K` | `20`, `10` | 재정렬 후보 수와 최종 근거 수 |
 | `RAG_RRF_K` | `2` | 0부터 시작하는 순위에 적용하는 RRF 상수 |
 | `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | 조건부 검색·재작성을 생략할 때 필요한 최소 confidence. 각각 독립 적용 |
 | `RAG_BM25_FIELD` | `bm25_text` | Kiwi 토큰 문자열을 저장한 BM25 payload 필드 |

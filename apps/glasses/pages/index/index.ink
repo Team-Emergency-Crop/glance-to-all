@@ -6,6 +6,7 @@
 import { createAiuiVoiceClient } from '../../lib/aiui-voice-client.js';
 import { createFrameUploader, httpBaseFromCoreWs } from '../../lib/frame-uploader.js';
 import { createFrameCaptureLoop } from '../../lib/frame-capture-loop.js';
+import { createAttentionFrameLoop, recognitionFetch } from '../../lib/attention-frame-loop.js';
 import { captureJpeg, closeCamera } from '../../camera.js';
 import { CORE_WS, METRICS_URL, INPUT_MODE, INCLUDE_TRANSCRIPT } from '../../config.js';
 // Optional flags: an older config.js without them uses the measured final setting (no cue, early submit, hold 700 ms, stable 150 ms).
@@ -15,6 +16,9 @@ const EARLY_SUBMIT = config.EARLY_SUBMIT !== false;
 const HOLD_FIRST_MS = Number.isFinite(config.HOLD_FIRST_MS) ? config.HOLD_FIRST_MS : 700;
 const STABLE_MS = Number.isFinite(config.STABLE_MS) ? config.STABLE_MS : 150;
 const FRAMES_ENABLED = config.FRAMES_ENABLED === true;
+// true: the camera opens only while the wearer aims (IMU attention gate). false or missing: fixed FRAME_INTERVAL_MS loop.
+const VISION_ATTENTION = config.VISION_ATTENTION === true;
+const SENSOR_HZ = 100;
 
 const labels = { connecting: '서버 연결 중', ready: '연결됨', error: '오류', idle: '대기 중',
   starting: '마이크 준비 중', recording: '듣는 중 · 다시 탭해 제출', recognized: '인식 완료 · 탭해 제출',
@@ -54,6 +58,8 @@ export default {
         } else {
           update[state.part + 'Status'] = state.error ? '오류: ' + state.error : label;
         }
+        // Vision is off while the microphone is in use and comes back once the input is idle again.
+        if (state.part === 'input') { if (state.state === 'idle') this.resumeVision(); else this.pauseVision(); }
         if (state.part === 'input' && state.outcome === 'submitted') update.inputStatus = '제출 완료';
         if (state.part === 'input' && state.text) update.transcript = state.text.slice(0, 70);
         this.setData(update);
@@ -73,8 +79,28 @@ export default {
     this.client.connect();
   },
   onShow() {
+    this.hidden = false;
     if (this.client && this.client.session.snapshot().state === 'idle') this.client.connect();
+    if (this.visionPaused) return;
     if (this.frameLoop) this.frameLoop.start();
+    this.startSensors();
+  },
+  // Camera and sensors stay off during a question so the microphone opens without waiting on them.
+  pauseVision() {
+    if (this.visionPaused || !this.frameLoop) return;
+    this.visionPaused = true;
+    console.log('[gta-vision]', JSON.stringify({ at: Date.now(), state: 'paused-for-mic' }));
+    this.stopSensors();
+    this.frameLoop.stop();
+    closeCamera();
+  },
+  resumeVision() {
+    if (!this.visionPaused) return;
+    this.visionPaused = false;
+    console.log('[gta-vision]', JSON.stringify({ at: Date.now(), state: 'resumed' }));
+    if (this.hidden || !this.frameLoop) return;
+    this.frameLoop.start();
+    this.startSensors();
   },
   // Frames share the voice session over HTTP; no second WebSocket. Failures only change frameStatus.
   setupFrames() {
@@ -87,10 +113,42 @@ export default {
       console.log('[gta-frame]', JSON.stringify({ at: Date.now(), status }));
       this.setData({ frameStatus: status });
     };
-    this.frames = createFrameUploader({ baseUrl,
+    const recognitions = VISION_ATTENTION ? recognitionFetch() : null;
+    this.frames = createFrameUploader({ baseUrl, ...(recognitions ? { fetch: recognitions.fetch } : {}),
       onStatus: result => show([result.status, result.httpStatus || result.reason].filter(Boolean).join(' ')) });
-    this.frameLoop = createFrameCaptureLoop({ uploader: this.frames, captureJpeg,
-      intervalMs: config.FRAME_INTERVAL_MS, onError: show });
+    if (!VISION_ATTENTION) {
+      this.frameLoop = createFrameCaptureLoop({ uploader: this.frames, captureJpeg,
+        intervalMs: config.FRAME_INTERVAL_MS, onError: show });
+      return;
+    }
+    // Capture only while aiming (IMU gate) on the burst/follow schedule; Core still owns artwork confirmation.
+    this.frameLoop = createAttentionFrameLoop({ uploader: this.frames, captureJpeg, closeCamera,
+      takeRecognition: recognitions.take, onError: show,
+      onState: s => console.log('[gta-vision]', JSON.stringify({ at: Date.now(), state: s.state, attention: s.gate })),
+      onResult: r => console.log('[gta-vision]', JSON.stringify({ at: Date.now(), seq: r.seq, status: r.status,
+        outcome: r.recognition.outcome, artwork: r.recognition.artworkId, sinceAimMs: r.sinceAimMs })) });
+  },
+  // Gyroscope drives the attention gate; the latest accelerometer reading rides along (walking detection).
+  startSensors() {
+    if (this.sensors || !this.frameLoop || typeof this.frameLoop.pushMotion !== 'function') return;
+    this.sensors = [];
+    const make = (Ctor, onReading) => {
+      if (typeof Ctor === 'undefined') return;
+      try {
+        const sensor = new Ctor({ frequency: SENSOR_HZ });
+        sensor.addEventListener('reading', () => onReading(sensor));
+        sensor.start();
+        this.sensors.push(sensor);
+      } catch (e) { console.log('[gta-vision]', JSON.stringify({ at: Date.now(), error: 'sensor ' + String(e && e.message || e) })); }
+    };
+    make(typeof Accelerometer === 'undefined' ? undefined : Accelerometer, s => { this.lastAccel = { x: s.x, y: s.y, z: s.z }; });
+    make(typeof Gyroscope === 'undefined' ? undefined : Gyroscope, s => {
+      if (this.frameLoop) this.frameLoop.pushMotion(Date.now(), this.lastAccel || null, { x: s.x, y: s.y, z: s.z });
+    });
+  },
+  stopSensors() {
+    (this.sensors || []).forEach(sensor => { try { sensor.stop(); } catch { /* already stopped */ } });
+    this.sensors = null;
   },
   syncFrameSession() {
     if (this.frames) this.frames.setSession(this.client.session.snapshot().sessionId);
@@ -100,9 +158,15 @@ export default {
     const state = this.client.session.snapshot().state;
     if (state === 'error' || state === 'idle') { this.client.connect(); return; }
     if (state !== 'ready') return;
+    // Free the camera at the tap itself; the input state change arrives a moment later.
+    const input = this.client.input;
+    if (input && input.snapshot().state === 'idle') this.pauseVision();
     // Start both operations inside the user gesture; do not await resume before microphone access.
     void this.client.prepare();
-    void this.client.tap();
+    // If the microphone never opened (start refused or failed), bring Vision back.
+    Promise.resolve(this.client.tap()).catch(() => {}).then(() => {
+      if (input && input.snapshot().state === 'idle') this.resumeVision();
+    });
   },
   onCancel() { if (this.client) this.client.cancel(); },
   onStop() { if (this.client) this.client.stop(); },
@@ -127,12 +191,15 @@ export default {
   onKeyUp(event) { if (event && event.code === 'Enter') event.preventDefault(); },
   onVoiceWakeup(event) { if (event && event.keyword === 'assistant') event.preventDefault(); },
   onHide() {
+    this.hidden = true;
+    this.stopSensors();
     if (this.frameLoop) this.frameLoop.stop();
     closeCamera();
     if (this.frames) this.frames.setSession(null);
     if (this.client) this.client.disconnect();
   },
   onUnload() {
+    this.stopSensors();
     if (this.frameLoop) this.frameLoop.stop();
     closeCamera();
     if (this.frames) this.frames.setSession(null);

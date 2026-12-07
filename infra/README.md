@@ -1,7 +1,7 @@
 # Compose 실행과 서버 운영
 
 Docker Compose 2.39 이상을 사용합니다. 명령은 모두 저장소 루트에서 실행합니다.
-기본 Compose는 Web 정적 빌드+Caddy / Core / Vision 세 컨테이너이며 CPU로 실행됩니다.
+기본 Compose는 Web 정적 빌드+Caddy / Core / Vision / Qdrant 네 컨테이너이며 CPU로 실행됩니다.
 Python 실행 관리자 대신 Compose가 시작·종료·로그·health·의존 순서를 관리합니다.
 
 ## 로컬 실행
@@ -23,7 +23,7 @@ Web은 http://localhost:8080 입니다. Core·Vision은 Compose 내부 네트워
 docker compose exec -T -e SMOKE_BASE_URL=http://web -e SMOKE_CHECK_WEB=1 core python /app/scripts/smoke.py
 ```
 
-세 HTML 페이지·VAD 자산·HTTP·WebSocket·Core→Vision gRPC·세션 정리를 확인합니다.
+Web HTML·VAD 자산·HTTP·WebSocket·Core→Vision gRPC·세션 정리를 확인합니다.
 이 검사는 실제 모델 추론·음성 API·브라우저 권한·GPU 성능을 검증하지 않습니다.
 
 ## 수정하며 개발
@@ -161,9 +161,11 @@ Secrets에는 CD 전용 `DEPLOY_SSH_KEY`와 신뢰된 서버 host key인 `DEPLOY
 설정값은 로그·원격 명령 인자로 출력하지 않습니다. 접속 검사에서는 앱 설정을 전달하지 않습니다.
 Secret 또는 Variable 변경 후에는 CD를 `check_only=false`로 수동 실행합니다.
 
-`infra/deploy.sh`는 `rag` 프로필을 함께 실행해 내부 Qdrant를 시작합니다.
-Qdrant 데이터는 기존 `qdrant_storage` 볼륨에 보관합니다. `RAG_QDRANT_API_KEY`는 외부의 인증된 Qdrant에
-접속할 때 쓰는 클라이언트 키이며, 내부 Qdrant의 인증 설정은 별도로 구성해야 합니다.
+Qdrant는 기본 서비스이므로 별도 프로필 없이 함께 시작합니다. `infra/deploy.sh`의 `--profile rag`는 남아 있지만 현재 Qdrant 서비스에는 프로필 조건이 없습니다.
+Qdrant 데이터는 저장소의 `./data/qdrant`를 컨테이너 `/qdrant/storage`에 bind mount해 보관합니다.
+백업은 Qdrant 스냅샷 또는 서비스를 중지한 뒤 해당 호스트 폴더를 복사하는 방식으로 수행합니다.
+`down -v`는 이 bind mount 폴더를 삭제하지 않지만 `core-data` 등 named volume은 삭제하므로 서버에서는 사용하지 않습니다.
+`RAG_QDRANT_API_KEY`는 외부의 인증된 Qdrant에 접속할 때 쓰는 클라이언트 키이며, 내부 Qdrant의 인증 설정은 별도로 구성해야 합니다.
 
 서버 첫 배포 확인 후에만 `DEPLOY_ENABLED=true`로 자동 배포를 활성화합니다.
 
@@ -262,5 +264,5 @@ VISION_MODELS_HOST_PATH=/home/gta_training/shared/vision-models/releases/<이전
 다음 일반 CD는 다시 고정 입력 경로에서 모델을 가져옵니다. 롤백을 유지하려면 비전 담당자가
 입력 링크를 이전 모델로 돌려둡니다. 현재 사용 중이거나 롤백할 릴리스는 삭제하지 않습니다.
 
-Core의 `/api/vision/status`와 `/api/ready`는 아직 scaffold 상태를 고정 반환합니다.
+Core의 `/api/vision/status`는 실제 gRPC 전송 상태를 조회하지만 `recognition_ready=false`와 `mode=scaffold`는 고정값입니다. `/api/ready`도 503을 고정 반환합니다.
 이 배포의 모델 준비 여부는 Vision gRPC health로 판정합니다. GPU 접근·인식 정확도 검증은 별도입니다.

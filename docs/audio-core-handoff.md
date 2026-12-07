@@ -1,21 +1,21 @@
 # 오디오–Core 연동
 
-2026-11-11 Web의 [해설 보류·복귀 모의 실험과 Core 전달 사항](audio-intent-handoff.md)을 추가했다. 수동 판별 실험은 기존 Core 이벤트를 요청 O 선택 뒤에만 전송한다. 아래 기본 즉시 취소·제공 처리 정책은 유지하며, 실제 의도 판별 연결에 필요한 변경은 전달 문서에서 구분한다.
+Core가 세션·현재 작품·턴·취소를 소유하며 Voice·RAG는 Core 내부에서 호출한다.
+RAG는 `open_rag()`의 실제 검색·생성 구현을 사용하고, 초기화 실패 시 `RAG_NOT_CONFIGURED`로 거절한다.
+`FakeRag`는 테스트 대역이다. 현재 시스템 구조는 [아키텍처](architecture.md)를 따른다.
 
-Web은 [Core PR #6](https://github.com/Team-Emergency-Crop/glance-to-all/pull/6)의 `/ws/session`에 맞춰 연결한다.
-2026-10-31 검증 대상 Core는 `9ce972c`였으며, 당시 미병합 코드 실행은 `.runtime/core-voice-ws-qa` worktree로 분리했다.
-2026-11-02 작업 브랜치에 `origin/main`의 `bd28496`을 merge했다. Core 음성 턴·작품 문맥·RAG 호출 연결이 포함되며, 기본 RAG 구현은 아직 FakeRag다.
-Core가 세션·턴·취소를 소유하며 Web은 VAD 입력과 수신 WAV를 기존 재생 큐에 연결한다.
+- Web 일반 질문: VAD → `speech_start` → PCM → `speech_end` → Core STT·RAG·TTS → WAV 재생.
+- AIUI 기본 질문: 탭 → `speech_start` → AIUI STT → `question_text` → Core RAG·TTS → WAV 재생.
+- Web 관람 화면의 후보 발화: `candidate_*`로 기존 해설을 보류하고, 빈 전사면 이어 듣는다.
+  안경 탭 경로는 `candidate_*`를 쓰지 않으며 빈 전사 후 기존 해설의 재생 위치로 복귀하지 않는다.
 
-이 문서는 Web–Core와 초기 AIUI Agent의 PCM/WAV 연동을 기록한다.
-최종 AIUI의 전사 입력·텍스트 구절 출력·해설 보류 정책은 [GTA 최종 아키텍처](architecture.md)를 참고한다.
-작업 전 현재 입력·출력 계약과 [자동 해설 정책](#자동-해설-정책)을 확인하고, 합의된 정책과 미구현인 연결을 구분한다.
-초기 안경 앱의 PCM/WAV 입출력은 [AIUI 안경 클라이언트](#aiui-안경-클라이언트)에 정리한다.
-통합 클라이언트 담당자는 카메라·통합 화면을, Audio 담당자는 마이크·VAD·음성 수신·재생과 결과 전달을 맡는다.
-2026-11-03 연결 소유권 합의: WS 연결은 기존 `CoreAudioSocket`이 소유하고, 카메라는 읽기 전용 `core.sessionId`로 Core가 발급한 ID를 받아 HTTP 업로드에 사용한다. 별도 WS를 만들지 않는다.
-`core.sessionId`는 `session.created`를 받은 열린 연결에서만 문자열이며, 연결 전·연결 대기·종료·실패·dispose 후에는 `null`이다. 재연결은 새 ID를 사용한다.
-카메라 담당자는 `onState(state, message, sessionId)` 알림으로 업로드를 시작·중단하고, 종료 시 진행 중 요청을 취소하며 이전 세션의 늦은 응답을 버린다.
-오디오 실험실에 카메라를 추가하는 것은 필수 구현이 아니다.
+입력·출력의 정본은 [Core 이벤트 정의](../apps/core/src/glance_core/api/events.py)와
+[WebSocket 계약 요약](../contracts/client-events/README.md)이다.
+Web의 `CoreAudioSocket`이 WebSocket 연결 하나를 소유한다. 카메라는 읽기 전용 `core.sessionId`로
+Core가 발급한 ID를 받아 같은 세션의 HTTP 업로드에 사용하며 별도 WebSocket을 만들지 않는다.
+`core.sessionId`는 `session.created`를 받은 열린 연결에서만 문자열이며, 연결 전·연결 대기·종료·실패·dispose 후에는 `null`이다.
+재연결은 새 ID를 사용한다. 카메라는 `onState(state, message, sessionId)` 알림으로 업로드를 시작·중단하고,
+종료 시 진행 중 요청을 취소하며 이전 세션의 늦은 응답을 버린다.
 
 ## 관람 시작의 Web 준비
 
@@ -36,14 +36,14 @@ Core 연결과 작품 문맥, 이미 제출한 질문의 응답·수신 큐를 �
 새 WebSocket 이벤트나 Core 턴 처리 변경은 없으며, Core에 입력 가능 상태를 통지할지는 자동 해설 연결에서 별도로 결정한다.
 
 이 준비 완료는 작품 확정·관측 후 자동 해설이나 실제 응답 재생 허용을 뜻하지 않는다.
-Web 준비 상태의 Core 통지, 작품 미확정 시 질문 처리와 작품 문맥 이벤트는 후속 통합에서 연결한다. 발화 없는 턴의 Web 수용 조건은 아래와 같다.
+작품 미확정 질문은 Core와 RAG의 식별 필요 안내로 처리한다. 별도 Web 준비 통지·작품 문맥 버전 이벤트는 없으며, 발화 없는 턴의 Web 수용 조건은 아래와 같다.
 이번 변경은 새 WebSocket 이벤트나 Core 상태 정책을 추가하지 않는다.
 
 ## 현재 입력 계약
 
 | 단계 | Web이 보내는 내용 |
 | --- | --- |
-| 최소 발화 조건 충족 | VAD의 `onSpeechRealStart`에서 `{ type: "speech_start", client_utterance_id }`. Web이 발화 UUID를 만들고 로컬 출력을 먼저 중단한다. 후보 감지 `onSpeechStart`에서는 전송·출력 중단을 하지 않는다. |
+| 일반 질문의 최소 발화 조건 충족 | VAD의 `onSpeechRealStart`에서 `{ type: "speech_start", client_utterance_id }`. Web이 발화 UUID를 만들고 로컬 출력을 먼저 중단한다. 후보 감지 `onSpeechStart`에서는 전송·출력 중단을 하지 않는다. |
 | 정상 완료 음성 | 16,000Hz·mono·PCM16 little-endian raw binary 한 메시지. WAV 헤더 없이 패딩 포함 최대 480,000바이트다. |
 | 발화 종료 | `{ type: "speech_end", client_utterance_id, byte_length }`. binary를 보낸 다음 실제 바이트 수로 보낸다. |
 | 짧은 오탐 | `onVADMisfire`에서 후보만 폐기한다. Core 이벤트·PCM을 보내지 않고 기존 해설·응답을 유지한다. |
@@ -51,6 +51,8 @@ Web 준비 상태의 Core 통지, 작품 미확정 시 질문 처리와 작품 �
 | 진행 중 마이크 종료 | 미제출 입력만 같은 `speech_misfire`로 닫는다. 이미 제출한 응답은 받을 수 있다. |
 | 응답 중단·재생 오류 | 로컬 큐를 비우고 해당 턴의 후속 출력을 무시한다. 진행 중인 질문은 같은 발화 ID의 `speech_misfire`도 보낸다. 현재 턴의 재생 오류는 `playback_abort(error)`, 사용자가 직접 누른 중단은 `playback_abort(stopped)`로 턴당 한 번 알린다. |
 | 정상 재생 완료 | `{ type: "playback_end", turn_id }`. `turn_end`의 구절 수를 대조하고 마지막 정상 `ended`까지 확인한 뒤 턴당 한 번 보낸다. 취소·오류에는 보내지 않는다. |
+
+위 표는 일반 `speech_*` 경로다. 관람 화면의 보류·복귀는 [후보 입력 계약](audio-intent-handoff.md#core-후보-입력)을 사용한다.
 
 입력 이벤트에 별도 `session_id`나 포맷 필드를 추가하지 않는다. Core 모델은 추가 필드를 거절한다.
 일반 PCM 질문의 STT는 발화 종료 후 단발 호출이며 발화 중 PCM 청크 전송은 구현하지 않았다.
@@ -154,14 +156,13 @@ Web의 검사만으로 서버 WS의 수신 전 최대 메시지 크기를 보장
 
 ## 자동 해설 정책
 
-2026-11-02 정리하고 2026-11-03 재확인한 **합의된 동작 정책**이다.
-자동 해설의 시작 조건·발화 ID 생략·재방문 규칙은 합의된 내용이다. Web은 무발화 턴 수용과 정상 완료의 `playback_end` 송신을 지원한다. Core의 자동 해설 시작·작품별 제공 기록은 PR #60에서 구현했으며 실제 통합 검증은 남아 있다.
-이 절은 위의 현재 송수신 계약과 검증 결과를 변경하지 않는다. 이벤트 이름·payload·취소 요청 형식은 Core와 Web이 구현에 맞춰 연결하며, 동작 정책 자체를 다시 미정으로 두지 않는다.
+Core가 자동 해설 시작·작품별 제공 기록과 재시도 정책을 구현한다. Web과 AIUI는 발화 ID 없는 턴을 수용하고 정상 재생 완료를 `playback_end`로 알린다.
+이 절의 이벤트 이름·payload는 현재 Core 수신 처리와 클라이언트 재생 계약을 따른다. 코드 연결은 실기기 E2E 검증 완료를 뜻하지 않는다.
 
 Core는 세션 안에서 현재 작품·문맥 버전, 턴·취소 상태, 작품별 대화 이력과 자동 해설의 진행·제공 처리 여부를 관리한다.
 RAG·Voice는 Core가 전달한 작품 문맥·질문·텍스트를 처리하며 관람 세션 상태를 직접 소유하지 않는다.
 
-- 자동 해설: 작품 확정 → Core가 해당 `artwork_id`의 자동 해설 진행·제공 기록 확인 → 미제공이고 진행 중이 아니면 새 `turn_id` 발급 → RAG 해설 생성 → TTS → Core 전송 → Web 재생. 발화가 없으므로 `client_utterance_id`는 없으며 Web이 가짜 발화 ID를 만들지 않는다.
+- 자동 해설: 작품 확정 → Core가 해당 `artwork_id`의 자동 해설 진행·제공 기록 확인 → 미제공이고 진행 중이 아니면 새 `turn_id` 발급 → RAG 사전 해설 우선(미적중 시 실시간 RAG) → TTS → Core 전송 → 클라이언트 재생. 발화가 없으므로 `client_utterance_id`는 없으며 Web이 가짜 발화 ID를 만들지 않는다.
 - 추가 질의: Web VAD 최소 발화 조건 충족에서 발화 ID 생성 → Core 새 턴과 연결 → 질문 PCM·`speech_end` 제출 → STT → 작품 문맥·전사 텍스트로 RAG 호출 → TTS → Web 재생.
 - 두 출력은 같은 턴 기반 수신·재생 경로를 사용한다. 별도 종류 필드는 필수로 두지 않되, Core는 턴과 작품·작업 목적의 연결을 기억한다.
 
@@ -186,7 +187,7 @@ A가 이미 자동 제공 처리됐다면 반복하지 않고, 미제공이고 �
 TTS 생산 버퍼나 재생 큐가 잠깐 비었거나, 취소·오류로 큐를 비운 사실만으로 정상 완료를 판단하지 않는다.
 재생 결과·중단 사유를 세션·턴·문맥에 연결해 Core가 해당 작품의 제공 여부를 갱신하며, 중복·이전 턴의 통지가 새 턴을 변경하지 않도록 한다.
 
-자동 해설 중 사용자 발화가 `onSpeechRealStart`로 확인되면 Web은 Core 응답 전에 현재 재생·대기 큐를 정리한다. 후보·짧은 오탐에서는 해설과 Core의 자동 제공 상태를 건드리지 않는다.
+일반 `speech_*` 경로에서 사용자 발화가 `onSpeechRealStart`로 확인되면 Web은 Core 응답 전에 현재 재생·대기 큐를 정리한다. 관람 화면의 `candidate_*`는 대신 출력을 보류하고 판정 결과를 기다린다. 후보·짧은 오탐에서는 해설과 Core의 자동 제공 상태를 건드리지 않는다.
 Core는 이전 생성 작업을 취소하고 `turn_cancel`로 알린 뒤 새 발화 ID에 연결한 턴을 발급한다. `turn_end`는 서버 전송 종료 의미로 유지한다.
 RAG·TTS 생성 중이거나 전송·재생 대기 중인 이전 출력은 폐기하며, 취소가 늦게 반영돼 도착한 출력도 전달·재생하지 않는다.
 서버 전송이 끝났더라도 Web 재생이 남아 있으면 같은 중단 정책을 적용한다.
@@ -195,12 +196,12 @@ RAG·TTS 생성 중이거나 전송·재생 대기 중인 이전 출력은 폐�
 이 안내를 특정 작품의 자동 해설 제공 기록으로 남기지 않는다. UNKNOWN·UNCERTAIN은 내부적으로 구분하고 UNKNOWN 작품으로 새 해설을 생성하지 않는다.
 
 명시적 관람 종료·탭 숨김과 연결 실패를 구분해 전달해야 한다. Core가 알 수 없는 Web 재생 오류·중단도 결과 통지에 포함하며, 연결 실패를 정상 중단으로 간주하지 않는다.
-미식별 안내의 시점·반복 억제와 오류 후 재시도 조건은 추가로 정한다.
-구현 시 검증할 항목은 [자동 해설 연동 검증 예정](../apps/web/tests/README.md#자동-해설-연동-검증-예정)에 정리한다.
+미식별 안내는 NO_ARTWORK 전까지 반복하지 않으며 오류 재시도 조건은 아래 Core 규칙을 따른다.
+통합 검증 항목은 [자동 해설 연동 검증 예정](../apps/web/tests/README.md#자동-해설-연동-검증-예정)에 정리한다.
 
 ## 자동 해설 이벤트 계약
 
-2026-11-03 [Core PR #60](https://github.com/Team-Emergency-Crop/glance-to-all/pull/60)의 `093e8f4`에서 문서와 `api/events.py`·수신 처리를 확인했다. 이 브랜치는 Web 변경을 반영하며, 배포 시 `playback_end`를 수용하는 Core 버전이 먼저 준비돼야 한다. 이전 Core는 이 이벤트를 거절한다.
+Core와 Web·AIUI가 `playback_end`·`playback_abort`로 재생 결과를 연결한다.
 이벤트 봉투는 기존과 같고 `seq`를 공유한다. 이벤트 이름 정본은 Core `api/events.py`다.
 
 | 방향 | 이벤트 | 계약 |
@@ -232,7 +233,7 @@ Core는 `playback_abort`도 현재 자동 해설 턴의 `turn_id`일 때만 처�
 
 Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 
-- 작품이 확정되고 `auto_done`에 없고 진행 중인 사용자 턴이 없으면 고정 질문 → RAG → TTS로 자동 해설 턴을 시작한다(`trigger=auto_commentary`). 이미 `auto_done`인 작품은 다시 확정돼도 해설하지 않는다.
+- 작품이 확정되고 `auto_done`에 없고 진행 중인 사용자 턴이 없으면 고정 질문 → RAG(사전 문안 우선) → TTS로 자동 해설 턴을 시작한다(`trigger=auto_commentary`). 이미 `auto_done`인 작품은 다시 확정돼도 해설하지 않는다.
 - `playback_end`의 `turn_id`가 현재 자동 해설 턴일 때만 그 작품을 `auto_done`에 넣는다. 교체·취소된 턴의 늦은 통지와 사용자 턴의 통지는 무시한다.
 - `speech_start`로 자동 해설이 끊기면(`barge_in`) 그 작품을 `auto_done`에 넣고, 새 턴은 `trigger=user_speech`와 그 `client_utterance_id`로 발급한다.
 - 자동 해설 중 다른 작품이 확정되면 이전 턴을 `artwork_changed`로 취소하고 이전 작품을 `auto_done`에 넣은 뒤, 새 작품이 `auto_done`에 없으면 새 해설을 시작한다.
@@ -241,80 +242,62 @@ Core 규칙(세션별 상태 `auto_done`, `auto_attempts`)
 - 첫 인식이 UNKNOWN·UNCERTAIN(확정 작품 없음)이면 RAG 없이 고정 안내 "식별할 수 없습니다."를 TTS로 보낸다. NO_ARTWORK가 나오기 전까지 한 번만 보내며 `auto_done`에는 넣지 않는다.
   이 턴은 `trigger=auto_commentary`, `artwork_id=null`이다.
 - 질문 턴에서 RAG가 `ArtworkIdentificationRequired`를 보내면 같은 안내를 TTS로 보내고 `turn_end`로 정상 종료한다. 사용자 질문은 history에 남기고 안내는 넣지 않는다. 재생 대기는 다른 답변과 같다. 이 안내도 `NO_ARTWORK` 전까지의 미식별 안내 한 번으로 세어, 재생 뒤 UNKNOWN·UNCERTAIN 관측이 같은 문구를 다시 읽지 않는다.
-- 음성 설정(`GEMINI_API_KEY`)이 없으면 해설 턴을 시작하지 않는다.
+- 음성 설정(`GEMINI_API_KEYS` 또는 `GEMINI_API_KEY`)이 없으면 해설 턴을 시작하지 않는다.
 - 확정·해제 기준은 환경 변수 `ARTWORK_CONFIRM_FRAMES`(기본 1)와 `ARTWORK_CLEAR_FRAMES`(기본 5)로 바꾼다. 세션을 만들 때 읽는다.
 
 사용자 턴이 서버에서 생성·전송 중이면 자동 해설을 시작하지 않고(작품은 `auto_done`에 넣지 않는다), 전송이 끝난 턴은 `playback_end` 또는 `playback_abort`를 받을 때까지(또는 남은 재생 길이에 `PLAYBACK_END_GRACE_SECONDS`를 더한 한계 시각까지) 자동 해설 시작을 보류한다.
 
-### Audio 쪽에 남은 연결
+### Web 자동 해설 연결
 
-2026-11-03 구현 커밋 `0dcae67` (`feat/web-auto-guide-audio`)의 Core 전달 내용이다.
-Web은 발화 ID가 `null`이거나 생략된 `turn_start`를 수용하고 기존 `AudioReceiver`·WAV 재생 큐를 사용한다. 질문 턴의 발화 ID 대조는 유지한다.
-녹음·질문 응답 전송 대기 중에는 자동 해설로 질문을 덮어쓰지 않으며, 질문의 서버 전송 종료·취소·오류 후에는 다음 자동 해설을 수용한다.
-사용자 발화·취소·턴 오류에서 현재 수신 턴을 무효화해 늦은 WAV·종료·취소·오류를 무시한다. 자동 해설을 멈출 때 이전 질문의 발화 ID를 재사용하지 않는다.
-같은 브랜치의 후속 변경은 위 계약대로 정상 재생 완료 통지를 연결했다. PR #60·#62가 포함된 main을 반영한 뒤 가짜 WS·재생 sink를 사용하는 Core 소켓 검사 30개를 포함한 Web 전체 테스트 170개와 TypeScript 검사·Vite 빌드를 통과했다. 실제 Core 자동 해설 송신·청취·작품 문맥 연결은 미검증이다.
+Web은 발화 ID가 없거나 `null`인 자동 해설 턴을 수용하고 기존 `AudioReceiver`·WAV 재생 큐를 사용한다.
+질문 턴의 발화 ID 대조는 유지하며, 질문 입력·답변 대기 중에는 자동 해설로 질문을 덮어쓰지 않는다.
+사용자 발화·취소·턴 오류에서 현재 수신 턴을 무효화해 늦은 WAV·종료·취소·오류를 무시한다.
 
-Core 담당자가 연결할 내용:
+`visit-lab.ts`는 `VisitSession`으로 마이크·VAD와 Core를 준비한다.
+`PlaybackQueue.onChange` → `receiver.observePlaybackState`, `onEvent` → `receiver.observePlaybackEvent`,
+`AudioReceiver.onChange` → `core.observeReceiverState`가 연결돼 있다.
+정상 완료는 `playback_end`, 재생·수신 오류는 `playback_abort(error)`를 통지한다.
+오디오 실험실의 명시적 중단 버튼은 `core.notifyStopped(reason)`를 먼저 호출해 `playback_abort(stopped)`를 알린다.
+작품 문맥 버전은 아직 WebSocket으로 전달하지 않아 Web 내부 버전은 0이다.
 
-- PR #60의 자동 해설 발급·작품별 제공 기록·`playback_end` 수신과 이 Web 변경을 연결해 검증한다. Web에 작품별 제공 플래그를 추가하지 않는다.
-- 명시적 중단·재생 오류는 `playback_abort`로 구현했다(위 계약). 실제 Core·브라우저를 연결한 통합 검증은 남아 있다.
-- 자동 해설을 사용자가 중단하는 별도 턴 기반 취소 요청은 두지 않았다. 중단은 `playback_abort(stopped)`로 알리고 Core가 생성 중이면 정리한다.
-- 작품 문맥 버전·작품 전환 이벤트를 Web과 연결한다. 현재 Web 내부 버전은 0이다.
-
-Audio 담당자의 후속 구현:
-
-- 통합 클라이언트의 수신 상태 콜백을 `core.observeReceiverState(snapshot)`에 연결한다. 정상 재생 완료는 `playback_end`, 재생·수신 오류는 `playback_abort(error)`로 같은 호출에서 통지한다. 오류를 `playback_end`로 통지하지 않는다. 사용자 중단 버튼은 `core.notifyStopped(reason)`을 `cancel()`·`receiver.stop()` 전에 호출한다(오디오 실험실만 적용, 관람 화면에는 중단 버튼이 없다).
-- 현재 `visit-lab.ts`는 `VisitSession`으로 마이크·VAD와 Core를 준비하며, `PlaybackQueue.onChange` → `receiver.observePlaybackState`, `onEvent` → `receiver.observePlaybackEvent`, `AudioReceiver.onChange` → `core.observeReceiverState`도 연결돼 있다. 첫 RECOGNIZED 수신 이후 최소 발화 조건을 충족한 음성을 Core에 전달한다.
-- 사용자 질의의 `speech_start`와 로컬 즉시 중단은 이미 구현돼 있다.
-- 실제 Core 자동 해설 수신·마지막 구절 재생 완료·끼어들기 후 질문 응답 전환을 함께 검증한다.
-
-Core의 재생 결과 입력 이벤트는 `playback_end`(정상 완료)와 `playback_abort`(오류·명시적 중단)다. `playback_end`로 오류나 중단을 대신 알리지 않는다.
-같은 작업의 PR이 열려 있다면 이 브랜치에서 이어서 구현하고, 먼저 병합됐다면 최신 `origin/main`의 후속 브랜치에서 연결한다.
+관람 화면의 해설 보류·복귀는 [후보 입력](audio-intent-handoff.md)의 capability를 확인해 사용한다.
+실제 Core 자동 해설 수신·최종 재생 완료·끼어들기 후 질문 전환의 통합 검증은 클라이언트·기기별로 수행한다.
 
 ## AIUI 안경 클라이언트
 
-2026-11-29 기준이다. 안경 클라이언트는 Rokid AIUI 0.20 JS 런타임에서 Wi-Fi로 Core에 직접 연결하며 폰을 거치지 않는다.
-Core wire 계약은 위 Web 계약과 같고 새 이벤트·필드는 없다. 아래 모듈은 PC 테스트만 통과했으며 안경 실기기 실행과 실제 Core 왕복은 미검증이다.
+안경 앱은 Rokid AIUI JS 런타임에서 Wi-Fi로 Core에 직접 연결한다.
+Hi Rokid는 기기 연결·리소스 업데이트에 사용하며 관람 중 질문이나 WAV가 폰을 경유하지 않는다.
+실행·패키징·수집·지연 정의는 [안경 앱 README](../apps/glasses/README.md)를 따른다.
 
 | 모듈 | 역할 | Web 대응 |
 | --- | --- | --- |
-| `modules/audio-input-js` | 안경테 탭 토글 질문 입력 | `playback/speech-input.ts`, VAD |
-| `modules/core-session-js` | Core WebSocket 하나를 소유하고 수신 이벤트를 입력·출력으로 나눔 | `playback/core-socket.ts` |
+| `modules/audio-input-js` | 탭 토글·AIUI STT의 `question_text`, 비교용 `core_stt` PCM 입력 | `playback/speech-input.ts`, VAD |
+| `modules/core-session-js` | Core WebSocket·세션·수신 분기·측정 기록, 같은 세션의 HTTP 프레임 업로더 | `playback/core-socket.ts` |
 | `modules/audio-output-js` | WAV 검사·리샘플·예약 재생, `playback_end`/`playback_abort` | `playback/receiver.ts`, `playback/queue.ts` |
+| `modules/vision-capture-js` | 카메라·IMU 주시 촬영 루프 | `capture/attention.ts` 등 |
 
-입력에서 Web과 다른 점:
+- 기본 `aiui_stt`는 첫 탭에서 로컬 출력 중단·`speech_start`·AIUI 인식을 시작하고, 두 번째 탭에서 전사를 `question_text`로 제출한다.
+  `core_stt`는 같은 턴 계약에 raw PCM 한 메시지와 `speech_end`를 보내 Core에서 STT를 수행한다.
+- 후보 발화(`candidate_*`)는 사용하지 않는다. 빈 전사·취소는 `speech_misfire`로 입력을 닫으며 중단한 해설을 재생 위치부터 복원하지 않는다.
+- 첫 탭부터 15초 안에 두 번째 탭이 없으면 질문을 버린다. 녹음·전사 대기 상한과 EARLY_SUBMIT 조건은 안경 앱 안내를 따른다.
+- 출력은 기본 AudioContext의 실제 sampleRate에 맞춰 WAV를 리샘플한다. 첫 청크 보류(`HOLD_FIRST_MS`, 기본 700ms)로 구절 사이 공백을 줄이며,
+  서버 전송 완료·청크 개수·정상 `ended` 확인 뒤 `playback_end`를 보낸다. 재생 예약 시각은 실제 스피커 첫 소리와 다르다.
+- 카메라 업로드는 `FRAMES_ENABLED=false`가 기본이며 켜면 질문과 같은 `session_id`를 사용한다.
+  주시 촬영은 `VISION_ATTENTION=true`가 기본이고, 화면에는 작품 인식 결과를 표시하지 않는다.
+- 연결 교체·페이지 숨김·종료는 입력·출력과 촬영을 정리한다. 재연결은 새 세션이므로 대화·자동 제공 기록도 새로 시작한다.
 
-- VAD 대신 탭으로 경계를 정한다. 첫 탭은 로컬 출력 중단 → `speech_start` → 녹음 시작, 두 번째 탭은 녹음 정지·마지막 PCM 수신 → PCM binary 한 메시지 → `speech_end(byte_length)`다. 앞 여유·말끝 대기는 없다.
-- 후보 발화(`candidate_*`)와 STT 미리 시작은 쓰지 않는다. Core에서 `candidate_input`·`early_stt`가 켜져 있어도 `speech_*` 경로와 충돌하지 않는다.
-- 첫 탭부터 벽시계 15초 안에 두 번째 탭이 없으면 PCM 없이 `speech_misfire`로 닫고 마이크를 끈다. 자동 제출하지 않으며 Core 상한(480,000바이트)보다 먼저 끊긴다. 녹음 취소·녹음 오류·연결 교체도 미제출 발화만 같은 방식으로 닫는다.
-- 녹음 중이거나 질문 응답을 기다리는 동안 자동 해설 `turn_start`를 무시하는 규칙은 Web과 같다.
+## 담당 파트와 검증 범위
 
-출력에서 Web과 다른 점:
-
-- 팀원 실측에서 24kHz `AudioContext` 생성이 실패해, 기본 Context의 실제 `sampleRate`(팀원 기기 44.1kHz)로 선형 보간 리샘플한 뒤 예약한다. Web은 24kHz Context에 그대로 예약한다.
-- 예약 최대 3개, 첫 시작·버퍼 부족 후 30ms 여유, `turn_end` 개수와 마지막 정상 `ended`를 확인한 뒤의 `playback_end`, 사용자 중단 `playback_abort(stopped)`, 재생·수신 실패 `playback_abort(error)`, 끼어들기·Core 취소의 무통지는 Web과 같다.
-
-연결:
-
-- `core-session-js`가 `binaryType = "arraybuffer"`로 연결하고 `session.created`를 받은 연결만 입력·출력에 넘긴다. 자동 재연결은 하지 않으며 앱이 다시 연결한다.
-- 재연결은 새 Core 세션이다. 세션 안의 대화 이력과 작품별 자동 해설 제공 기록(`auto_done`)도 새로 시작한다.
-- 카메라 업로드(`POST /api/sessions/{session_id}/frames`)는 HTTP이며 세션 모듈의 `snapshot().sessionId`를 쓴다. 작품 문맥 버전은 Web과 같이 0이다.
-
-[PR #131](https://github.com/Team-Emergency-Crop/glance-to-all/pull/131)에서 `apps/glasses`에 PCM/WAV 앱 폴더·탭·화면 상태·페이지 수명을 연결했다. 카메라와 실기기 왕복 검증은 별도다.
-실험 결과 분석은 `tools/aiui-probe`를, Studio 가져오기·탭 연결 절차는 [AIUI Audio 시작](aiui-audio-start.md)을 따른다.
-
-## 담당 파트와 남은 연결
-
-| 파트 | 주고받을 것 |
+| 파트 | 현재 연결과 확인할 것 |
 | --- | --- |
-| Core ↔ AIUI | Core 계약 변경 없음. 통합 앱 연결, 실제 Core 왕복·지연·실기기 청취 검증이 남아 있다. |
-| Core ↔ Web | 무발화 턴 수용·정상 완료 `playback_end` 송신에 PR #60의 Core를 연결해 검증한다. 재생 오류·명시적 중단은 `playback_abort`로 연결했고 통합 검증은 남아 있다. 작품 문맥 버전은 후속 연결 대상이다. Web의 상한 폐기는 기존 `speech_misfire`로 연결했다. |
-| Core ↔ RAG | 더미 문장을 `AsyncIterable[str]`의 누적되지 않는 `text_delta`로 바꾸고 작품 문맥·sources·UNKNOWN 처리와 취소를 연결한다. |
-| Core ↔ Voice | 완성 PCM으로 STT 후 구절별 TTS를 연결한다. 공급자 호출 ID와 Core 턴 ID는 별개다. 빈 전사 후 생성은 막고 `VoiceError`는 공개 오류로 매핑한다. |
-| Web ↔ 실기기 | AirPods 입력 장치·출력 경로, 마이크 사용 중 음질·첫음절·말끝·끼어들기 지연을 직접 확인한다. |
+| Core ↔ AIUI | 전사 입력·Core RAG/TTS·WAV 재생·측정 기록과 카메라 업로드가 연결돼 있다. 현재 main 기반 빌드의 동시 촬영·음성·실제 업로드·스피커 지연은 실기기로 검증한다. |
+| Core ↔ Web | 자동 해설 수신과 `playback_end`·`playback_abort`, 관람 화면의 후보 입력이 연결돼 있다. 작품 문맥 버전의 명시적 WebSocket 전달은 없다. |
+| Core ↔ RAG | 실제 `open_rag()`·작품 문맥·출처·history·취소와 자동 해설 플래그가 연결돼 있다. 사전 문안 미적중은 실시간 RAG로 진행한다. |
+| Core ↔ Voice | PCM STT 또는 전사 텍스트로 시작해 구절별 스트리밍 TTS·WAV 전송·오류·취소를 처리한다. 공급자 호출 ID와 Core 턴 ID는 별개다. |
+| Web ↔ 실기기 | 입력 장치·출력 경로, 마이크 사용 중 음질·첫음절·말끝·끼어들기 지연은 해당 기기로 확인한다. |
 
-현재 구절 TTS는 완성 WAV를 반환한다. 공급자 PCM 스트리밍·Web 재정렬/재전송·자동 재연결은 구현하지 않았다.
-RAG/작품 인식의 E2E 완료로 해석하지 않는다.
+공급자 PCM 출력 스트리밍은 연결돼 있다. 일반 발화의 연속 입력 STT 스트리밍·Web 재정렬/재전송·자동 재연결은 구현하지 않았다.
+실험·PC 검사·실기기 E2E를 구분해 기록한다.
 
 ## 검증
 
@@ -338,3 +321,6 @@ VisitSession·CoreAudioSocket·AudioReceiver 결합 검사에서 제출한 응�
 복구 권한 거부·재시도·실제 VAD 재준비, 합성 장치 mute, 권한 대기 중 관람 종료와 늦은 입력 해제,
 Core 오류·합성 탭 숨김 시 전체 종료도 확인했다. 결과는 `.runtime/input-recovery/results.json`이다.
 Core는 가짜 WebSocket이며 실제 Core/Gemini·TTS 청취·물리 마이크·이어폰·모바일 검증을 대신하지 않는다.
+
+2026-11-03 자동 해설 수신 연결은 PR #60·#62를 반영한 뒤 가짜 WS·재생 sink를 사용하는 Core 소켓 검사 30개를 포함한 Web 전체 테스트 170개와 TypeScript 검사·Vite 빌드를 통과했다.
+이 기록은 실제 Core 자동 해설 송신·청취·작품 문맥을 함께 검증한 결과가 아니다.

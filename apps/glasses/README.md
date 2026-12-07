@@ -1,6 +1,6 @@
 # AIUI 안경 앱 — 기본 STT → Core RAG·LLM → Core TTS
 
-탭으로 인식을 시작하고 다시 탭해 최종 질문 텍스트를 제출하는 오디오 실험용 에이전트다.
+탭 질문·Core 음성 재생과 선택적 카메라 프레임 업로드를 연결한 AIUI 에이전트다. 탭으로 인식을 시작하고 다시 탭해 질문 전사를 제출한다.
 Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력 모듈로 듣는다.
 `core_stt`로 패키징하면 기존 PCM 입력을 같은 출력·기록 코드와 비교할 수 있다. 추가 패키지 설치는 없다.
 
@@ -40,16 +40,23 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
 - `camera.js`가 [AIUI 카메라 촬영 모듈](../../modules/vision-capture-js/README.md)을 연결한다. 한 번의 촬영이 10초 안에
   끝나지 않으면 실패로 처리하고 카메라 인스턴스를 새로 만든다. `app.json`에는 `CAMERA` 권한이 있다.
 - `config.js`: `FRAMES_ENABLED`(기본 `false`), `FRAME_HTTP_URL`(비우면 `CORE_WS`의 `wss://host/ws/session`에서 `https://host`로 유도,
-  `ws`는 `http`. 경로 접두사가 필요하면 직접 지정), `FRAME_INTERVAL_MS`(기본 1000, 최소 100).
-  패키징할 때는 `--frames`, `--frame-http-url=URL`, `--frame-interval-ms=N`을 덧붙인다.
+  `ws`는 `http`. 경로 접두사가 필요하면 직접 지정), `VISION_ATTENTION`(기본 `true`), `FRAME_INTERVAL_MS`(기본 1000, 최소 100).
+  패키징할 때는 `--frames`, `--frame-http-url=URL`을 덧붙인다. `--no-vision-attention`이면 고정 간격 촬영(`--frame-interval-ms=N`)을 쓴다.
+- `VISION_ATTENTION`이 켜져 있으면 평소 카메라를 끄고, 가속도·자이로(100Hz)로 주시(AIMING)를 판정한 동안에만 켠다.
+  한 번의 주시에서 3장(결과 수신 후 200ms 간격) → 1초 → 3초 간격으로 보내고, NO_ARTWORK 2회면 그 주시에서는 멈춘다.
+  주시가 끝나고 2초 안에 다시 주시하지 않으면 카메라를 끈다. 규칙은 [주시 촬영 루프](../../modules/vision-capture-js/README.md#주시-촬영-루프)를 따른다.
+  판정 상태와 결과는 `[gta-vision]` 로그에만 남고 화면에는 표시하지 않는다.
+- 질문 탭으로 마이크를 쓰는 동안(입력이 `idle`이 아닌 동안)은 센서·촬영 루프·카메라를 모두 끈다. 탭 순간에 끄고,
+  제출·취소·실패로 입력이 `idle`로 돌아오면 다시 켠다. 고정 간격 촬영에도 같은 규칙을 쓴다.
+  Vision을 켠 상태에서 탭→마이크 준비가 음성만일 때(약 1.0초)보다 1.6~3초로 늘었던 것을 줄이기 위해서다.
 - 질문과 같은 `session_id`로 `POST /api/sessions/{session_id}/frames?frame_seq=N`(`image/jpeg`, 4MiB 이하)을 보낸다.
   `frame_seq`는 세션마다 0부터 증가한다. 요청이나 촬영이 진행 중이면 건너뛰고, 세션이 바뀌면 진행 중 요청을 버린다.
-- 페이지 `onShow`에서 시작하고 `onHide`·`onUnload`에서 중지한 뒤 카메라를 끈다. 선명도·센서 선별은 하지 않는다.
+- 페이지 `onShow`에서 루프와 센서를 시작하고 `onHide`·`onUnload`에서 센서와 루프를 중지한 뒤 카메라를 끈다. 선명도 선별은 하지 않는다.
 - 오류(HTTP 거절, 네트워크 실패, 15초 시간 초과, 크기 초과, 촬영 실패)는 페이지 데이터 `frameStatus`와
   `[gta-frame]` 로그에만 남는다. 화면에는 표시하지 않는다.
 - 미확인: 이 앱에서의 실기기 촬영·음성 동시 동작, AIUI `fetch`의 바이너리 본문·`AbortController` 지원, 실제 Core 업로드.
 
-Core에는 `question_text`를 처리하는 이 브랜치의 서버와 RAG·TTS 설정이 필요하다. `text_input: true`를
+Core에는 `question_text`를 처리하는 서버와 RAG·TTS 설정이 필요하다. `text_input: true`를
 알리지 않는 서버에는 텍스트 질문을 보내지 않는다. RAG/LLM 키를 안경 코드에 넣지 않는다.
 
 ## 실제 답변을 만드는 서버 연결
@@ -61,14 +68,14 @@ Core에는 `question_text`를 처리하는 이 브랜치의 서버와 RAG·TTS �
 ```
 
 안경 앱에서 Python 서버를 import하지 않는다. Core 진입점 `glance_core.main:app`은 이미 RAG를
-`open_rag`로 열고 Voice를 초기화한다. 이번 변경은 텍스트 이벤트를 기존 `run_transcribed_turn`에 연결한다.
+`open_rag`로 열고 Voice를 초기화한다. 텍스트 이벤트는 `run_transcribed_turn`에 연결돼 있다.
 Core 담당자가 올린 RAG·TTS 코드를 별도 서버로 다시 띄우거나 안경에 복사할 필요가 없다.
 
 실제 연결에는 다음이 필요하다.
 
-1. `question_text`가 추가된 **이 worktree의 Core**를 실행한다. 기존 실행은 [infra 안내](../../infra/README.md)를 따른다.
+1. 현재 main의 Core를 실행한다. 기존 실행은 [infra 안내](../../infra/README.md)를 따른다.
    호스트 직접 실행 시에는 환경변수를 주입한 뒤 `glance_core.main:app`을 uvicorn으로 실행하며, `.env`는 자동으로 읽지 않는다.
-2. 기존 Core 서버의 Voice·RAG 키와 Qdrant 설정을 그대로 사용한다. 이번 변경은 키·DB 설정 변경을 요구하지 않는다.
+2. 기존 Core 서버의 Voice·RAG 키와 Qdrant 설정을 그대로 사용한다. 서버의 키·DB 설정을 안경에 복사하지 않는다.
    새 worktree에서 Core를 별도로 실행할 때만 [Core 환경 예시](../core/.env.example)를 참고해 해당 실행 환경에 설정을 주입한다.
    키 없이 서버가 떠도 실제 답변이 준비됐다는 뜻은 아니다.
 3. 안경에서 접근 가능한 `/ws/session` 주소를 설정한다. Compose 프록시를 통하면 보통 8080,
@@ -82,6 +89,27 @@ Core 담당자가 올린 RAG·TTS 코드를 별도 서버로 다시 띄우거나
 작품 확정 시 자동 해설을 시작하는 서버 정책은 유지하며, 안경은 발화 ID 없는 턴도 같은 출력·측정 경로로 처리한다.
 
 ## 패키징과 수집
+
+### GitHub 자동 릴리스
+
+[AIUI Release](../../.github/workflows/aiui-release.yml)는 main에 앱 또는 패키징 입력이 변경되면
+공식 `@yodaos-pkg/aix-cli`로 `.aix`를 만들고 [GitHub Releases](https://github.com/Team-Emergency-Crop/glance-to-all/releases)에 배포한다.
+`modules/audio-input-js`, `audio-output-js`, `core-session-js`, `vision-capture-js`와 빌드 스크립트·Node 버전 변경도 포함한다.
+PR에서는 같은 테스트와 패키징만 실행하며 릴리스를 게시하지 않는다. Actions에서 수동 실행할 때는 main을 선택한다.
+
+- 최초 버전은 `package.json`의 `1.0.0`, 태그는 `glasses-v1.0.0`이다. 이후 버전의 정본은 `glasses-v*` 태그이며 소스의 버전 파일을 매번 커밋하지 않는다.
+- 이전 태그 이후 main의 앱 관련 커밋을 모아 `feat:`/`feat(glasses):`는 minor, `type!:`/`BREAKING CHANGE:`는 major, 나머지 변경은 patch를 올린다. 여러 변경이 있으면 가장 큰 증가를 한 번 적용한다. Squash merge 제목도 이 규칙을 따른다.
+- 공용 모듈을 다시 묶고 배포본 `package.json`에 계산한 버전을 넣는다. Core 주소 외의 `config.js` 설정은 보존한다.
+- Core 주소는 GitHub Actions repository variable `AIUI_CORE_WS`로 설정한다. 미설정 시 기존 공개 서버 `wss://gta.cspc.me/ws/session`을 사용한다. 주소에 인증정보·쿼리·fragment를 넣지 않는다. 키는 Core에 둔다.
+- 릴리스에는 `.aix`, 소스 커밋과 버전이 담긴 `release.json`, `SHA256SUMS`를 첨부한다. 게시 전에는 draft로 유지하고 첨부가 끝나면 공개한다(저장소의 접근 권한은 그대로 적용).
+- 같은 커밋의 재실행은 버전을 다시 올리지 않으며 게시된 바이너리를 교체하지 않는다. 실패한 draft는 재실행으로 복구한다. 관련 변경이 없는 수동 실행은 새 버전을 게시하지 않는다.
+
+GitHub Packages에는 AIX 전용 레지스트리가 없어 다운로드 가능한 Releases를 사용한다.
+이 자동화는 AIX 생성·GitHub 게시까지이며, Hi Rokid 클라우드 업로드·스토어 심사·안경 설치는 수행하지 않는다.
+AIX 내부의 `VERSION`은 CLI가 생성하는 UUID이며 배포 SemVer와 별개다. 실기기 실행은 따로 검증한다.
+CLI 사용법은 [Rokid 공식 문서](https://open.rokid.com/aiui/tools/cli?lang=en-US&version=0.20.0)를 참고한다.
+
+### 로컬 실험용 프로젝트 생성
 
 저장소 루트에서 Node 버전은 `.node-version`을 따른다. `CORE_HOST`와 `PC_IP`를 실제 접근 가능한 주소로 바꾼다.
 안경의 localhost는 안경 자신이다. 아래 출력 경로는 새 폴더여야 하며 기존 폴더는 덮어쓰지 않는다.

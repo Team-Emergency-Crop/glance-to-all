@@ -1,8 +1,8 @@
 # Glance-To-All
 
 Glance-To-All(GTA)은 **Rokid 스마트 글라스용 AI 도슨트**입니다. 최종 설계에서 글라스의
-AIUI Agent는 카메라·안경테 탭과 STT/TTS를 맡고, 서버는 작품 인식과 세션 문맥,
-작품별 사전 해설과 근거 기반 답변을 제공합니다.
+AIUI Agent는 IMU 주시 판정·카메라·안경테 탭과 STT, 수신 WAV 재생을 맡습니다.
+서버는 작품 인식과 세션 문맥, 작품별 사전 해설과 근거 기반 답변, TTS 음성 합성을 제공합니다.
 
 - [최종 아키텍처와 구현 상태](docs/architecture.md)
 - [Glasses](apps/glasses/) · Rokid AIUI Agent와 Core 연결

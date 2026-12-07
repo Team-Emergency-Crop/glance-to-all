@@ -16,7 +16,7 @@ API 키·원본 이미지/영상·가중치·큰 색인은 Git에 넣지 않고 
 최신 origin/main에서 작업 브랜치를 만들고 PR로 Squash merge합니다.
 리뷰는 공통 영역·계약 변경 시 권장하며 필수 병합 조건으로 두지 않습니다.
 GitHub 저장소는 Team-Emergency-Crop/glance-to-all이며 origin은 해당 저장소를 가리킵니다.
-GitHub Free 비공개 저장소를 유지하며 필요한 협업 절차를 agent 지침으로 안내합니다.
+공개 GitHub 저장소에서 필요한 협업 절차를 agent 지침으로 안내합니다.
 CODEOWNERS·브랜치 보호·Rulesets를 전제로 하지 않습니다.
 CI는 기존 단위 테스트·Web 빌드·Vision import·실제 전송 smoke·계약 생성 코드 일치·Compose 설정을 검사합니다.
 문서 변경만 있으면 생략합니다. GPU/외부 API/컨테이너 빌드와 필수 리뷰·병합 보호 규칙은 추가하지 않습니다.
