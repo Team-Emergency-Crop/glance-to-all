@@ -40,11 +40,15 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
 - `camera.js`가 [AIUI 카메라 촬영 모듈](../../modules/vision-capture-js/README.md)을 연결한다. 한 번의 촬영이 10초 안에
   끝나지 않으면 실패로 처리하고 카메라 인스턴스를 새로 만든다. `app.json`에는 `CAMERA` 권한이 있다.
 - `config.js`: `FRAMES_ENABLED`(기본 `false`), `FRAME_HTTP_URL`(비우면 `CORE_WS`의 `wss://host/ws/session`에서 `https://host`로 유도,
-  `ws`는 `http`. 경로 접두사가 필요하면 직접 지정), `FRAME_INTERVAL_MS`(기본 1000, 최소 100).
-  패키징할 때는 `--frames`, `--frame-http-url=URL`, `--frame-interval-ms=N`을 덧붙인다.
+  `ws`는 `http`. 경로 접두사가 필요하면 직접 지정), `VISION_ATTENTION`(기본 `true`), `FRAME_INTERVAL_MS`(기본 1000, 최소 100).
+  패키징할 때는 `--frames`, `--frame-http-url=URL`을 덧붙인다. `--no-vision-attention`이면 고정 간격 촬영(`--frame-interval-ms=N`)을 쓴다.
+- `VISION_ATTENTION`이 켜져 있으면 평소 카메라를 끄고, 가속도·자이로(100Hz)로 주시(AIMING)를 판정한 동안에만 켠다.
+  한 번의 주시에서 3장(결과 수신 후 200ms 간격) → 1초 → 3초 간격으로 보내고, NO_ARTWORK 2회면 그 주시에서는 멈춘다.
+  주시가 끝나고 2초 안에 다시 주시하지 않으면 카메라를 끈다. 규칙은 [주시 촬영 루프](../../modules/vision-capture-js/README.md#주시-촬영-루프)를 따른다.
+  질문 탭이나 음성 입력과는 무관하게 동작한다. 판정 상태와 결과는 `[gta-vision]` 로그에만 남고 화면에는 표시하지 않는다.
 - 질문과 같은 `session_id`로 `POST /api/sessions/{session_id}/frames?frame_seq=N`(`image/jpeg`, 4MiB 이하)을 보낸다.
   `frame_seq`는 세션마다 0부터 증가한다. 요청이나 촬영이 진행 중이면 건너뛰고, 세션이 바뀌면 진행 중 요청을 버린다.
-- 페이지 `onShow`에서 시작하고 `onHide`·`onUnload`에서 중지한 뒤 카메라를 끈다. 선명도·센서 선별은 하지 않는다.
+- 페이지 `onShow`에서 루프와 센서를 시작하고 `onHide`·`onUnload`에서 센서와 루프를 중지한 뒤 카메라를 끈다. 선명도 선별은 하지 않는다.
 - 오류(HTTP 거절, 네트워크 실패, 15초 시간 초과, 크기 초과, 촬영 실패)는 페이지 데이터 `frameStatus`와
   `[gta-frame]` 로그에만 남는다. 화면에는 표시하지 않는다.
 - 미확인: 이 앱에서의 실기기 촬영·음성 동시 동작, AIUI `fetch`의 바이너리 본문·`AbortController` 지원, 실제 Core 업로드.
