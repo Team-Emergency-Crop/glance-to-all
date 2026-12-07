@@ -16,12 +16,15 @@ Core의 RAG·턴 관리·Web 전송은 `iter_streamed_speech(deltas, voice.strea
 
 Google AI Studio에서 Gemini API 프로젝트와 키 하나를 준비합니다. STT/TTS 전용 키를 따로 만들 필요는 없습니다.
 무료 티어 여부와 모델별 실제 quota는 AI Studio에서 확인하세요. 모델명이 무료 사용을 강제하지는 않습니다.
-자동 공급자 전환·재시도는 하지 않으며, 한도 오류는 `RATE_LIMIT`으로 반환합니다.
+공급자와 SDK의 자동 재시도는 사용하지 않습니다. `GEMINI_API_KEYS`에 여러 키를 설정하면 한도 오류 때 가용한 다음 키로 전환합니다. 모든 키가 한도에 도달하면 `RATE_LIMIT`으로 반환합니다. TTS 스트림에서 이미 음성을 전달한 뒤에는 같은 구절을 다른 키로 재합성하지 않습니다.
 
 실제 값은 Git에서 제외되는 `apps/core/.env`에 작성합니다. `.env.example`은 설정 이름 참고용입니다.
 
 ```dotenv
 GEMINI_API_KEY=발급한_키를_로컬에만_작성
+# 여러 키를 사용할 때 설정. 비어 있으면 GEMINI_API_KEY 사용
+GEMINI_API_KEYS=
+VOICE_KEY_COOLDOWN_SECONDS=60
 GEMINI_STT_MODEL=gemini-3.5-transcribe
 GEMINI_STT_LANGUAGE=ko-KR
 GEMINI_TTS_MODEL=gemini-3.8-flash-lite-tts
@@ -34,7 +37,7 @@ VOICE_TIMEOUT_SECONDS=30
 `TTS_FIRST_PHRASE_MIN_CHARS`(선택, 1 이상 `max_chars`(120) 미만의 정수)는 Core가 턴마다 첫 구절에만 적용하는 최소 글자 수(`PhraseSettings.first_min_chars`)이며, 이후 구절은 `min_chars`를 씁니다. 설정하지 않거나 빈 값·공백만 있는 값이면 경고 없이 첫 구절도 `min_chars`를 씁니다. 숫자가 아닌 값·범위를 벗어난 값은 경고 로그를 남기고 적용하지 않으며 기동은 계속합니다. 프로세스에서 한 번 읽으므로 변경하면 Core를 다시 시작해야 합니다. 호출부가 `phrase_settings`를 직접 넘기면 그 설정이 우선합니다.
 
 저장소는 `.env`를 자동으로 읽지 않습니다. 아래 명령은 **프로젝트 루트 PowerShell**에서
-`--env-file`로 이 파일을 명시적으로 읽습니다. `GEMINI_API_KEY`를 직접 사용하며
+`--env-file`로 이 파일을 명시적으로 읽습니다. `GEMINI_API_KEYS` 또는 `GEMINI_API_KEY`를 사용하며
 다른 용도의 `GOOGLE_API_KEY`나 Vertex AI 설정으로 자동 전환하지 않습니다.
 
 `GEMINI_STT_LANGUAGE=ko-KR`은 요청의 `transcription_config.language_codes`에 넣는 한국어 입력 힌트입니다.
@@ -191,8 +194,9 @@ async def generate_answer_audio(deltas, consume_audio):
 
 작업 중첩·유한 큐·오류·취소 검증은 `tests/test_pipeline.py`에 있습니다.
 모의 TTS 검증은 실제 API의 속도 개선이나 브라우저 재생 지연을 측정한 결과가 아닙니다.
-브라우저 오디오 실험실에 로컬 WAV의 순차 재생·중단·큐 비우기를 구현했습니다. 다음 단계는 Core 음성 전송과 턴 취소를 연결하는 것입니다.
-공급자 오디오 청크 수신과 발화 중 STT 입력 스트리밍도 후속 작업입니다.
+Core의 음성 턴은 RAG 텍스트·구절별 스트리밍 TTS·WAV 전송·턴 취소를 연결하며, Web과 AIUI는 같은 WAV 계약을 사용합니다.
+공급자의 오디오 청크는 `stream_synthesize()`가 받아 첫 250ms·이후 1초 WAV로 전달합니다.
+일반 PCM 질문은 발화 종료 후 STT를 호출합니다. Web 후보 발화의 선택적 `candidate_draft`는 중간 PCM 스냅샷으로 STT를 먼저 요청하는 경로이며, 연속 입력 STT 스트리밍과는 다릅니다.
 Core의 세션·턴·취소 책임은 [아키텍처](../../../../../docs/architecture.md)를 참고합니다.
 
 공식 문서: [API 키](https://ai.google.dev/gemini-api/docs/api-key),

@@ -5,7 +5,7 @@
 
 2026-11-28 기준. [팀원 노션](https://app.notion.com/p/4269bf34cd29806fa668c5738a41f183)의 `glasses-kit.zip`(Probe 4.1) 소스와 측정 기록을 읽어 정리했다. 아래 실기기 결과는 팀원 보고이며, 이 작업에서 안경을 재측정하지 않았다.
 
-이 문서는 Probe와 초기 PCM/WAV 연동의 작업 기록입니다. [GTA 최종 아키텍처](architecture.md)에서 AIUI STT/TTS의 목표 흐름과 저장소 구현 범위를 확인할 수 있습니다.
+이 문서는 Probe와 초기 PCM/WAV 연동의 작업 기록입니다. [GTA 최종 아키텍처](architecture.md)에서 AIUI STT·Core TTS의 현재 흐름과 저장소 구현 범위를 확인할 수 있습니다.
 
 ## 지금 받은 것
 

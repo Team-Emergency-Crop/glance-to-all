@@ -1,6 +1,6 @@
 # AIUI 안경 앱 — 기본 STT → Core RAG·LLM → Core TTS
 
-탭으로 인식을 시작하고 다시 탭해 최종 질문 텍스트를 제출하는 오디오 실험용 에이전트다.
+탭 질문·Core 음성 재생과 선택적 카메라 프레임 업로드를 연결한 AIUI 에이전트다. 탭으로 인식을 시작하고 다시 탭해 질문 전사를 제출한다.
 Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력 모듈로 듣는다.
 `core_stt`로 패키징하면 기존 PCM 입력을 같은 출력·기록 코드와 비교할 수 있다. 추가 패키지 설치는 없다.
 
@@ -53,7 +53,7 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
   `[gta-frame]` 로그에만 남는다. 화면에는 표시하지 않는다.
 - 미확인: 이 앱에서의 실기기 촬영·음성 동시 동작, AIUI `fetch`의 바이너리 본문·`AbortController` 지원, 실제 Core 업로드.
 
-Core에는 `question_text`를 처리하는 이 브랜치의 서버와 RAG·TTS 설정이 필요하다. `text_input: true`를
+Core에는 `question_text`를 처리하는 서버와 RAG·TTS 설정이 필요하다. `text_input: true`를
 알리지 않는 서버에는 텍스트 질문을 보내지 않는다. RAG/LLM 키를 안경 코드에 넣지 않는다.
 
 ## 실제 답변을 만드는 서버 연결
@@ -65,14 +65,14 @@ Core에는 `question_text`를 처리하는 이 브랜치의 서버와 RAG·TTS �
 ```
 
 안경 앱에서 Python 서버를 import하지 않는다. Core 진입점 `glance_core.main:app`은 이미 RAG를
-`open_rag`로 열고 Voice를 초기화한다. 이번 변경은 텍스트 이벤트를 기존 `run_transcribed_turn`에 연결한다.
+`open_rag`로 열고 Voice를 초기화한다. 텍스트 이벤트는 `run_transcribed_turn`에 연결돼 있다.
 Core 담당자가 올린 RAG·TTS 코드를 별도 서버로 다시 띄우거나 안경에 복사할 필요가 없다.
 
 실제 연결에는 다음이 필요하다.
 
-1. `question_text`가 추가된 **이 worktree의 Core**를 실행한다. 기존 실행은 [infra 안내](../../infra/README.md)를 따른다.
+1. 현재 main의 Core를 실행한다. 기존 실행은 [infra 안내](../../infra/README.md)를 따른다.
    호스트 직접 실행 시에는 환경변수를 주입한 뒤 `glance_core.main:app`을 uvicorn으로 실행하며, `.env`는 자동으로 읽지 않는다.
-2. 기존 Core 서버의 Voice·RAG 키와 Qdrant 설정을 그대로 사용한다. 이번 변경은 키·DB 설정 변경을 요구하지 않는다.
+2. 기존 Core 서버의 Voice·RAG 키와 Qdrant 설정을 그대로 사용한다. 서버의 키·DB 설정을 안경에 복사하지 않는다.
    새 worktree에서 Core를 별도로 실행할 때만 [Core 환경 예시](../core/.env.example)를 참고해 해당 실행 환경에 설정을 주입한다.
    키 없이 서버가 떠도 실제 답변이 준비됐다는 뜻은 아니다.
 3. 안경에서 접근 가능한 `/ws/session` 주소를 설정한다. Compose 프록시를 통하면 보통 8080,
