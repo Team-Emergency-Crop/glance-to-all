@@ -9,6 +9,8 @@ export default defineConfig({
     name: "lab-routes",
     configureServer(server) {
       const pages: Record<string, string> = {
+        "/docent": "/docent.html",
+        "/docent/": "/docent.html",
         "/audio_lab": "/audio-lab.html",
         "/audio_lab/": "/audio-lab.html",
         "/vision_lab": "/capture-lab.html",
@@ -32,6 +34,7 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        docent: fileURLToPath(new URL("./docent.html", import.meta.url)),
         audioLab: fileURLToPath(new URL("./audio-lab.html", import.meta.url)),
         captureLab: fileURLToPath(new URL("./capture-lab.html", import.meta.url)),
         s1Lab: fileURLToPath(new URL("./s1-lab.html", import.meta.url)),

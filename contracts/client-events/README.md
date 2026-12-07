@@ -3,6 +3,14 @@
 연결: `/ws/session`. 정본은 `apps/core/src/glance_core/api/events.py`이며, 이 문서는 그 요약이다.
 새 이벤트는 정본에서 먼저 정하고 생산자·소비자를 함께 맞춘다. 별도 JSON Schema 파일은 아직 없다.
 
+참가자용 `/docent` 페이지는 `GET /api/docent/artworks`의 `introduction`을 선택한 작품 제목 아래에 표시하고
+`/ws/docent/{artwork_id}`에 연결한다. 서버의 `ready` 수신 후 클라이언트가 질문을 평문 텍스트로 보내면
+`text` 이벤트의 `text` 필드에 새 답변 조각이 오고 `done`으로 끝난다. 실패는 `error`와 관람객용 문구,
+진행 중 중복 요청은 `busy`로 알린다. 서버는 연결마다 해당 작품의 사전 해설을 첫 assistant 이력으로 넣는다.
+탭은 방문한 작품별 연결을 재사용한다. 전체 초기화나 페이지 종료 시 모든 연결을 닫고 진행 중인 생성을 취소한다.
+재연결하면 그 작품의 해설만 있는 새 이력에서 시작한다.
+이 텍스트 경로의 정의는 [참가자 채팅 API](../../apps/core/src/glance_core/api/docent.py)에 있다.
+
 ## Web → Core (JSON 텍스트, flat)
 
 | type | 필드 | 상태 |

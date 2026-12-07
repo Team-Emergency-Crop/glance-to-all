@@ -5,6 +5,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <h1>개발 연결 확인</h1>
   <p>Web · Core · Vision의 최소 실행 환경입니다.<br>작품 인식과 음성 대화는 각 파트에서 연결할 예정입니다.</p>
   <nav class="actions lab-links" aria-label="실험실 이동">
+    <a class="button-link" href="/docent">전시품 도슨트와 대화하기</a>
     <a class="button-link" href="/audio_lab">오디오 실험실</a>
     <a class="button-link" href="/vision_lab">Vision · 카메라 실험실</a>
     <a class="button-link" href="/visit_lab">카메라 · Core 통합</a>
