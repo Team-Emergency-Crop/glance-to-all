@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#204d40" />
+    <title>전시품 도슨트 · Glance-To-All</title>
+  </head>
+  <body>
+    <header class="masthead"><div class="wrap brand"><span class="glasses" aria-hidden="true"><i></i><i></i></span>Glance-To-All
+      <a id="docent-back" class="back-link" href="/">뒤로가기</a>
+    </div></header>
+    <main class="wrap">
+      <h1>전시품 도슨트</h1>
+      <p class="lead">궁금한 작품을 선택해 질문해 보세요. 작품마다 대화를 이어갈 수 있습니다.</p>
+      <section aria-label="전시품 선택" class="selection">
+        <div id="choices" class="choices" role="group" aria-label="대화할 작품"></div>
+        <p id="catalog-status" role="status">전시품을 불러오는 중입니다.</p>
+        <button id="reload" class="quiet" type="button" hidden>다시 불러오기</button>
+      </section>
+      <div id="gallery" class="gallery" hidden>
+        <figure class="artwork">
+          <div class="mat"><img id="photo" alt="" /></div>
+          <figcaption><span id="room" class="room"></span><h2 id="art-title"></h2>
+            <p id="introduction"></p>
+          </figcaption>
+        </figure>
+        <section class="chat" aria-labelledby="chat-title">
+          <header class="chat-heading"><div class="guide-mark" aria-hidden="true">✦</div>
+            <div><h2 id="chat-title">도슨트와 대화</h2><p id="connection" role="status"></p></div>
+            <button id="reconnect" class="quiet" type="button" hidden>다시 연결</button>
+            <button id="reset" class="quiet" type="button">전체 대화 초기화</button>
+          </header>
+          <div id="transcripts"></div>
+          <p id="announcement" class="sr-only" role="status"></p>
+          <form id="composer">
+            <label class="sr-only" for="question">작품에 관한 질문</label>
+            <textarea rows="2" id="question" maxlength="2000" placeholder="궁금한 점을 적어 주세요" disabled></textarea>
+            <button id="send" type="submit" disabled>보내기</button>
+          </form>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/src/docent.ts"></script>
+  </body>
+</html>

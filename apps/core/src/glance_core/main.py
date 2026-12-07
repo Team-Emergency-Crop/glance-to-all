@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket,
 from google.protobuf.json_format import MessageToDict
 from pydantic import BaseModel, ValidationError
 
+from glance_core.api.docent import router as docent_router
 from glance_core.api.events import (
     MAX_SPEECH_BYTES,
     Capabilities,
@@ -161,6 +162,7 @@ app = FastAPI(title="Glance-To-All Core", version="0.1.0", lifespan=lifespan)
 
 # [RAG 실험실] 경로 등록. 기존 /ws/session 이벤트 계약은 사용하지 않습니다.
 app.include_router(rag_lab_router)
+app.include_router(docent_router)
 app.include_router(turn_records_router)
 
 
