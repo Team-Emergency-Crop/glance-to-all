@@ -113,9 +113,10 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
       stop() { glog.push(`stop ${this.kind}`); }
     }
     let loopOptions;
+    let gatedChange;
     const gated = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config",
       "createFrameUploader", "httpBaseFromCoreWs", "createFrameCaptureLoop", "createAttentionFrameLoop", "recognitionFetch",
-      "captureJpeg", "closeCamera", "Accelerometer", "Gyroscope", script)({}, () => ({ connect() {},
+      "captureJpeg", "closeCamera", "Accelerometer", "Gyroscope", script)({}, options => (gatedChange = options.onChange, { connect() {},
       session: { snapshot: () => ({ state: "ready", sessionId: null }) }, disconnect() {}, dispose() {} }),
     "wss://host/ws/session", "", "aiui_stt", false, gatedConfig,
     options => { glog.push(typeof options.fetch === "function" ? "uploader wrapped" : "uploader plain"); return { setSession() {} }; },
@@ -136,9 +137,24 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.deepEqual(sensors.map(s => [s.kind, s.frequency]), [["accel", 100], ["gyro", 100]]);
     sensors[0].x = 0; sensors[0].y = 0; sensors[0].z = 9.8; sensors[0].listener();
     sensors[1].x = 0.1; sensors[1].y = 0; sensors[1].z = 0; sensors[1].listener();
+    // Microphone in use: sensors, loop and camera stop; idle input brings them back.
+    gatedChange({ part: "input", state: "starting" });
+    gatedChange({ part: "input", state: "recording" }); // already paused
+    assert.equal(gated.visionPaused, true);
+    gatedChange({ part: "input", state: "idle", outcome: "submitted" });
+    gatedChange({ part: "input", state: "idle" }); // already running
+    // Hidden while paused: input ending does not restart Vision; onShow does.
+    gatedChange({ part: "input", state: "recording" });
     gated.onHide();
+    gatedChange({ part: "input", state: "idle", outcome: "cancelled" });
     assert.deepEqual(glog, ["uploader wrapped", "loop start", "start accel", "start gyro", "loop start", "motion 9.8 0.1",
-      "stop accel", "stop gyro", "loop stop", "close camera"]);
+      "stop accel", "stop gyro", "loop stop", "close camera",
+      "loop start", "start accel", "start gyro",
+      "stop accel", "stop gyro", "loop stop", "close camera",
+      "loop stop", "close camera"]);
+    gated.onShow();
+    assert.deepEqual(glog.slice(-3), ["loop start", "start accel", "start gyro"]);
+    gated.onHide();
     await assert.rejects(buildAgent(join(dir, "bad-url"), "wss://host/ws/session", "", "aiui_stt", false, { frameHttpUrl: "wss://host" }));
     await assert.rejects(buildAgent(join(dir, "bad-interval"), "wss://host/ws/session", "", "aiui_stt", false, { frameIntervalMs: 0 }));
   } finally {
