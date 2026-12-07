@@ -20,6 +20,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.match(config, /FRAMES_ENABLED = false/);
     assert.match(config, /FRAME_HTTP_URL = ""/);
     assert.match(config, /FRAME_INTERVAL_MS = 1000/);
+    assert.match(config, /VISION_ATTENTION = true/);
     await access(join(target, "lib/ack-cue.js"));
     await access(join(target, "camera.js"));
     await access(join(target, "lib/recognition-input.js"));
@@ -30,7 +31,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     const appDir = fileURLToPath(new URL("../../../apps/glasses/", import.meta.url));
     for (const name of ["ack-cue.js", "audio-frame.js", "button-speech-input.js", "core-audio-output.js", "core-session.js",
       "recognition-input.js", "aiui-voice-client.js", "turn-metrics.js", "frame-uploader.js", "frame-capture-loop.js",
-      "capture-jpeg.js", "glasses-camera.js"]) {
+      "capture-jpeg.js", "glasses-camera.js", "attention-frame-loop.js", "attention-gate.js", "capture-schedule.js"]) {
       assert.equal(await readFile(join(target, "lib", name), "utf8"), await readFile(join(appDir, "lib", name), "utf8"),
         `${name}: run build-stt-agent.mjs --sync-lib after editing modules`);
     }
@@ -72,10 +73,11 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
 
     // Enabled frames follow the shared session and the page lifecycle.
     const framesDir = join(dir, "frames");
-    await buildAgent(framesDir, "wss://host/ws/session", "", "aiui_stt", false, { framesEnabled: true, frameIntervalMs: 500 });
+    await buildAgent(framesDir, "wss://host/ws/session", "", "aiui_stt", false, { framesEnabled: true, frameIntervalMs: 500, visionAttention: false });
     const built = await import(pathToFileURL(join(framesDir, "config.js")));
     assert.equal(built.FRAMES_ENABLED, true);
     assert.equal(built.FRAME_INTERVAL_MS, 500);
+    assert.equal(built.VISION_ATTENTION, false);
     const log = [];
     let sessionId = null, change;
     const framed = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config",
@@ -96,6 +98,47 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     framed.onUnload();
     assert.deepEqual(log, ["https://host", "interval 500", "start", "session s1", "stop", "close camera", "session null",
       "disconnect", "stop", "close camera", "session null", "dispose"]);
+
+    // Vision attention (default): the gated loop shares the uploader, reads results through the wrapped fetch,
+    // and gets IMU samples only between onShow and onHide.
+    const gatedDir = join(dir, "gated");
+    await buildAgent(gatedDir, "wss://host/ws/session", "", "aiui_stt", false, { framesEnabled: true });
+    const gatedConfig = await import(pathToFileURL(join(gatedDir, "config.js")));
+    assert.equal(gatedConfig.VISION_ATTENTION, true);
+    const glog = [], sensors = [];
+    class FakeSensor {
+      constructor(kind, options) { this.kind = kind; this.frequency = options.frequency; sensors.push(this); }
+      addEventListener(name, fn) { this.listener = fn; }
+      start() { glog.push(`start ${this.kind}`); }
+      stop() { glog.push(`stop ${this.kind}`); }
+    }
+    let loopOptions;
+    const gated = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config",
+      "createFrameUploader", "httpBaseFromCoreWs", "createFrameCaptureLoop", "createAttentionFrameLoop", "recognitionFetch",
+      "captureJpeg", "closeCamera", "Accelerometer", "Gyroscope", script)({}, () => ({ connect() {},
+      session: { snapshot: () => ({ state: "ready", sessionId: null }) }, disconnect() {}, dispose() {} }),
+    "wss://host/ws/session", "", "aiui_stt", false, gatedConfig,
+    options => { glog.push(typeof options.fetch === "function" ? "uploader wrapped" : "uploader plain"); return { setSession() {} }; },
+    () => "https://host",
+    () => { throw new Error("fixed loop must not be used"); },
+    options => { loopOptions = options; return { start: () => glog.push("loop start"), stop: () => glog.push("loop stop"),
+      pushMotion: (t, accel, gyro) => glog.push(`motion ${accel ? accel.z : "none"} ${gyro.x}`) }; },
+    () => ({ fetch: () => {}, take: () => null }),
+    async () => new Uint8Array([1]), () => glog.push("close camera"),
+    class extends FakeSensor { constructor(o) { super("accel", o); } },
+    class extends FakeSensor { constructor(o) { super("gyro", o); } });
+    gated.setData = values => Object.assign(gated.data, values);
+    gated.onLoad();
+    assert.equal(typeof loopOptions.closeCamera, "function");
+    assert.equal(typeof loopOptions.takeRecognition, "function");
+    gated.onShow();
+    gated.onShow(); // sensors are not started twice
+    assert.deepEqual(sensors.map(s => [s.kind, s.frequency]), [["accel", 100], ["gyro", 100]]);
+    sensors[0].x = 0; sensors[0].y = 0; sensors[0].z = 9.8; sensors[0].listener();
+    sensors[1].x = 0.1; sensors[1].y = 0; sensors[1].z = 0; sensors[1].listener();
+    gated.onHide();
+    assert.deepEqual(glog, ["uploader wrapped", "loop start", "start accel", "start gyro", "loop start", "motion 9.8 0.1",
+      "stop accel", "stop gyro", "loop stop", "close camera"]);
     await assert.rejects(buildAgent(join(dir, "bad-url"), "wss://host/ws/session", "", "aiui_stt", false, { frameHttpUrl: "wss://host" }));
     await assert.rejects(buildAgent(join(dir, "bad-interval"), "wss://host/ws/session", "", "aiui_stt", false, { frameIntervalMs: 0 }));
   } finally {
