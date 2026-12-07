@@ -1,10 +1,10 @@
 # 지식 색인 구축
 
-RAG 문서 정제·분할·텍스트 임베딩·색인 갱신을 담당자가 구현할 위치입니다. artwork_id로 작품 카탈로그와 연결합니다.
+RAG 문서 정제·분할·텍스트 임베딩·Qdrant 적재 스크립트를 제공합니다. Core의 artwork_id와 KB record_ids의 매핑으로 작품 카탈로그와 연결합니다.
 
 ## Preprocessing
 
-`rag-preprocessing.py`는 [KB 계획](../../docs/knowledge_base.md)에 따라 입력 검증,
+`rag-preprocessing.py`는 [KB 데이터 형식](../../docs/knowledge_base.md)에 따라 입력 검증,
 문자·확인된 각주 정리, 규칙 기반 품질 검토, 해시·상태 갱신을 수행합니다.
 진행률은 `tqdm`으로 표시하며 스크립트 메타데이터에 독립 의존성을 고정했습니다.
 Core·Vision 환경은 변경하지 않습니다.
@@ -94,7 +94,7 @@ max는 제목·문맥·선택적인 `--document-prefix`를 포함한 최종 `emb
 부모의 출처·해시는 유지하고 `context_refs`에 실제 사용한 공통 문서의 필드만 추가합니다.
 청크 본문·임베딩 입력 해시, 결정적 청크 ID, 최종 토큰 수와 문서별 처리 개수를 기록합니다.
 제목이 너무 길면 실패하고, 선택 속성을 생략한 경우에는 보고서에 그 필드를 기록합니다.
-실제 임베딩 API 호출은 아래 `rag-embedding.py` 단계에서 수행하며 Qdrant 적재는 후속 작업입니다.
+실제 임베딩 API 호출은 아래 `rag-embedding.py`, Qdrant 적재는 `rag-indexing.py` 단계에서 수행합니다.
 각 청크의 `embedding_text`를 그대로 전달하고, 사용자 질문도 동일 모델·차원으로 임베딩합니다.
 모델 기본 출력 차원 1,536을 사용할 경우 Qdrant 벡터 크기도 1,536으로 맞춥니다.
 
@@ -433,9 +433,10 @@ uv run --with tqdm==4.67.3 python -m unittest discover \
 ```
 
 Qdrant만 중지할 때는 `docker compose stop qdrant`를 사용합니다.
-볼륨까지 제거하는 `docker compose down -v`는 DB 데이터도 삭제하므로 재사용하려면 사용하지 않습니다.
-현재 적재는 검색 가능한 DB를 만드는 단계이며, 후속 Core RAG 구현과 실제 질문을 통한 검색 품질
-검증은 별도로 진행합니다. 질의 임베딩에도 문서와 같은 모델·차원을 사용해야 합니다.
+현재 Qdrant 데이터는 `./data/qdrant`를 `/qdrant/storage`에 bind mount합니다. `docker compose down -v`로 이 호스트 폴더가 삭제되지는 않지만 Core 턴 기록 등의 named volume은 삭제됩니다.
+DB 백업은 Qdrant 스냅샷 또는 서비스를 중지한 뒤 호스트 데이터 폴더를 복사하는 방식으로 수행합니다.
+Core의 실제 RAG 연결은 [연동 안내](../../docs/rag-core-handoff.md), 검색 품질 측정은
+[평가 안내](../../apps/core/src/glance_core/rag/evaluation/README.md)를 따릅니다. 질의 임베딩에도 문서와 같은 모델·차원을 사용해야 합니다.
 
 동작 기준은 [Qdrant Collection API](https://api.qdrant.tech/v-1-19-x/api-reference/collections/create-collection),
 [point upsert](https://qdrant.tech/documentation/manage-data/points/),

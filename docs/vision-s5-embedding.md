@@ -174,4 +174,4 @@ DINOv2 코드·가중치는 PyTorch Hub(facebookresearch/dinov2)에서 서버 `~
 - 현장 사진 DB는 한 번의 방문에서 찍은 자료라 test 100%는 실제보다 높을 수 있다. 다른 날·조명에서 다시 확인해야 한다.
 - 목록 밖 전시품(trash) 쿼리가 26장뿐이다.
 - 증강은 이번 설정에서 효과가 없었다. 원인(강도·DB 쏠림)은 확인하지 않았다.
-- gRPC 파이프라인(`pipeline.py`)에는 아직 연결하지 않았다. S6 판정과 함께 연결한다.
+- [gRPC 파이프라인](../apps/vision/src/glance_vision/pipeline.py)에 S2 검출 → S3 타깃 → S5 임베딩 검색 → S6 판정을 연결했다. 모델·갤러리 파일은 실행 환경에서 별도로 준비한다.

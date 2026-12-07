@@ -32,7 +32,7 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 | 이름 | 코드 기본값 | 용도·설정 조건 |
 | --- | --- | --- |
 | `RAG_QDRANT_URL` | `http://localhost:6333` | Core 컨테이너에서는 `http://qdrant:6333`, 호스트 직접 실행에서는 기본 주소를 사용합니다. |
-| `RAG_QDRANT_COLLECTION` | `glance_text_v1` | 미리 적재한 Dense collection 이름입니다. |
+| `RAG_QDRANT_COLLECTION` | `glance_text_hybrid_v4` | 미리 적재한 컬렉션 이름입니다. 검색 방식에 맞는 Dense/BM25 계약이 필요합니다. |
 | `RAG_QDRANT_API_KEY` | 빈 문자열 | 인증을 사용하는 Qdrant 서버에서만 필요합니다. 현재 로컬 구성은 비워 둡니다. |
 | `RAG_EMBEDDING_MODEL` | `text-embedding-3-small` | 질의 임베딩 모델. 문서 색인의 모델과 같아야 합니다. |
 | `RAG_EMBEDDING_DIMENSIONS` | `1536` | 질의·문서 벡터 차원과 collection 설정이 같아야 합니다. |
@@ -59,20 +59,22 @@ Compose는 서버의 `apps/core/.env`를 Core 컨테이너에 주입하며, 호�
 | --- | --- | --- |
 | `RAG_RETRIEVAL_POLICY` | `conditional` | `always` 항상 검색 / `conditional` Jev가 필요하다고 판단할 때 검색 |
 | `RAG_REWRITE_MODE` | `conditional` | `off` 원질의 / `always` 항상 재작성 / `conditional` Jev가 필요하다고 판단할 때 재작성 |
-| `RAG_RETRIEVAL_MODE` | `dense` | `dense` / `bm25` / `hybrid`. BM25에는 1.20 full-text 색인과 Kiwi 계약이 필요합니다. |
+| `RAG_RETRIEVAL_MODE` | `hybrid` | `dense` / `bm25` / `hybrid`. BM25에는 1.20 full-text 색인과 Kiwi 계약이 필요합니다. |
 | `RAG_DENSE_CANDIDATES` | `20` | Dense 검색 후보 수입니다. |
-| `RAG_FINAL_K` | `5` | Core가 고정 작품 설명과 함께 생성기에 전달할 추가 검색 근거의 최대 개수입니다. |
+| `RAG_FINAL_K` | `10` | Core가 고정 작품 설명과 함께 생성기에 전달할 추가 검색 근거의 최대 개수입니다. |
 | `RAG_MIN_DECISION_CONFIDENCE` | `0.7` | 조건부 작업의 생략을 허용할 최소 confidence입니다. 검색·재작성에 각각 적용하며 정답 확률은 아닙니다. |
-| `RAG_RERANK_ENABLED` | `false` | 검색기 설정. Core의 `open_rag()`에서는 함수 인자 `rerank_enabled`로 결정합니다. |
+| `RAG_RERANK_ENABLED` | `true`(독립 검색기) | 독립 검색기 설정. Core 답변 경로의 `from_answer_env()`는 `false`를 사용하며, 답변 턴의 재정렬은 `stream_answer(..., rerank_enabled=True)`로 선택합니다. |
 
 Core용 `open_rag()`는 실험실과 같은 공통 workflow를 사용하며, 환경변수로 검색·재작성 정책을 선택합니다.
 검색 방식은 Dense/BM25/Hybrid를 지원합니다. 아래는 기본 설정이며 BM25·Hybrid를 사용하려면
-준비한 컬렉션과 `RAG_RETRIEVAL_MODE`를 함께 선택합니다. Dense 기본값은 BM25 준비를 요구하지 않습니다.
+준비한 컬렉션과 `RAG_RETRIEVAL_MODE`를 함께 선택합니다. 기본 Hybrid에는 BM25 색인이 필요하며, Dense만 사용할 때는 `dense`로 지정합니다.
 
 ```dotenv
 RAG_RETRIEVAL_POLICY=conditional
 RAG_REWRITE_MODE=conditional
-RAG_RETRIEVAL_MODE=dense
+RAG_RETRIEVAL_MODE=hybrid
+RAG_QDRANT_COLLECTION=glance_text_hybrid_v4
+RAG_FINAL_K=10
 RAG_RERANK_ENABLED=false
 ```
 
@@ -86,7 +88,7 @@ Core에서도 실험실의 조건부 질의응답 workflow를 사용하려면 �
 RAG_RETRIEVAL_POLICY=conditional
 RAG_REWRITE_MODE=conditional
 RAG_RETRIEVAL_MODE=hybrid
-RAG_QDRANT_COLLECTION=glance_text_hybrid_v1
+RAG_QDRANT_COLLECTION=glance_text_hybrid_v4
 ```
 
 Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략하면 전시실 조회·임베딩·검색·재작성도
@@ -114,9 +116,9 @@ Jev는 검색·재작성 여부를 한 번에 판단합니다. 검색을 생략�
 `RAG_BM25_CANDIDATES`(20), `RAG_RRF_K`(2), `RAG_BM25_FIELD`(`bm25_text`),
 `RAG_BM25_K1`(1.2), `RAG_BM25_B`(0.75)로 검색·결합을 설정합니다.
 BM25 검색 자체에는 임베딩 API 키가 필요하지 않으며, 답변 생성에는 LLM 키가 필요합니다.
-Core에서는 `open_rag(mapping, rerank_enabled=True)`로 Cohere 재정렬을 켭니다. 기본값은 `False`입니다.
-켤 때는 `RAG_RERANKER_API_KEY`가 필요하며 `RAG_RERANKER_MODEL`이 비어 있으면 `rerank-v5.0-fast`를 사용합니다.
-이 설정은 인스턴스 내 모든 턴에 적용되며, 사전 해설 적중이나 검색 생략·빈 후보에서는 Cohere 호출을 건너뜁니다.
+답변 재정렬은 `rag.stream_answer(context, question, rerank_enabled=True)`로 턴마다 선택합니다. 기본값은 `False`이며 현재 Core 음성 턴은 이를 생략합니다.
+`open_rag()`는 `rerank_enabled` 인자를 받지 않습니다. 재정렬을 실제 호출하려면 `RAG_RERANKER_API_KEY`가 필요하며 `RAG_RERANKER_MODEL`이 비어 있으면 `rerank-v5.0-fast`를 사용합니다.
+사전 해설 적중이나 검색 생략·빈 후보에서는 Cohere 호출을 건너뜁니다.
 폐기된 `RAG_ROUTING_MODE`, `RAG_REWRITE_DECIDER`가 환경에 있으면 빈 값이어도 설정 오류가 납니다.
 
 ## 실제 RAG 인스턴스 생성·종료
@@ -187,8 +189,8 @@ async with open_rag(artwork_to_record_ids) as rag:
 
 ## 호출·history·취소 계약
 
-아래는 RAG 구현체가 제공하는 호출 형태입니다. Core의 `orchestration/rag_port.py` 계약 선언과
-호출부는 아직 기존 두 인자 형태이며, 해당 파일과 호출부의 수정은 Core 담당자가 진행합니다.
+아래는 Core의 `RagAnswerer` 계약과 음성 턴 호출부가 사용하는 형태입니다.
+RAG 구현체는 여기에 턴별 `rerank_enabled`, `include_display_summary` 선택 인자를 추가로 제공합니다.
 
 ```python
 def stream_answer(
@@ -200,16 +202,12 @@ def stream_answer(
 ```
 
 Core는 반환 스트림을 순회하며 `await stream_answer(...)`로 호출하지 않습니다.
-현재 [voice_turn.py](../apps/core/src/glance_core/orchestration/voice_turn.py)는 이 계약으로
-RAG 이벤트를 받아 신규 텍스트 조각을 TTS에 전달합니다. 인스턴스를 바꾸더라도 기본 호출 형태는 같습니다.
-
-`is_auto_commentary`는 keyword-only boolean이며 기본값은 `False`입니다. 현재 Core 호출부는
-기존 두 인자 호출을 유지하므로 자동 해설도 실시간 RAG를 사용합니다. 후속 Core 통합에서는
-`run_auto_turn()` → `_answer()` → `rag.stream_answer(..., is_auto_commentary=True)`로 전달하고,
-사용자 질문은 기본값을 유지하면 됩니다. 질문 문자열이 같은지는 플래그 선택 기준이 아닙니다.
+[voice_turn.py](../apps/core/src/glance_core/orchestration/voice_turn.py)의 `run_auto_turn()`은
+`_answer()`를 통해 `rag.stream_answer(..., is_auto_commentary=True)`를 호출합니다.
+사용자 질문은 `False`이며, 질문 문자열이 같은지는 플래그 선택 기준이 아닙니다.
+[RagAnswerer](../apps/core/src/glance_core/orchestration/rag_port.py)와 테스트 대역도 이 keyword를 받습니다.
 이 인자는 Core 내부 Python 계약이며 `.proto`·WebSocket 변경을 요구하지 않습니다.
-Core 담당자는 새 keyword를 전달하기 전에 `RagAnswerer` 계약 선언과 Core 테스트의 RAG 대역·래퍼에도 인자를 맞춥니다.
-RAG 실험실은 `kind=intro`에만 이미 `True`를 전달합니다. 이는 정식 Core 자동 해설 호출부와 독립적입니다.
+RAG 실험실은 `kind=intro`에만 `True`를 전달합니다.
 
 `True` 요청은 RAG 패키지의 `auto_commentaries.jsonl`에서 작품·언어와 현재 KB 매핑이 맞는 문안을
 찾으면 출처와 `TextDelta`로 바로 반환합니다. 16점의 `ko-KR` 문안이 있고 `760_29938`은 KB 근거가 없어
