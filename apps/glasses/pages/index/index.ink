@@ -58,6 +58,8 @@ export default {
         } else {
           update[state.part + 'Status'] = state.error ? '오류: ' + state.error : label;
         }
+        // Vision is off while the microphone is in use and comes back once the input is idle again.
+        if (state.part === 'input') { if (state.state === 'idle') this.resumeVision(); else this.pauseVision(); }
         if (state.part === 'input' && state.outcome === 'submitted') update.inputStatus = '제출 완료';
         if (state.part === 'input' && state.text) update.transcript = state.text.slice(0, 70);
         this.setData(update);
@@ -77,8 +79,27 @@ export default {
     this.client.connect();
   },
   onShow() {
+    this.hidden = false;
     if (this.client && this.client.session.snapshot().state === 'idle') this.client.connect();
+    if (this.visionPaused) return;
     if (this.frameLoop) this.frameLoop.start();
+    this.startSensors();
+  },
+  // Camera and sensors stay off during a question so the microphone opens without waiting on them.
+  pauseVision() {
+    if (this.visionPaused || !this.frameLoop) return;
+    this.visionPaused = true;
+    console.log('[gta-vision]', JSON.stringify({ at: Date.now(), state: 'paused-for-mic' }));
+    this.stopSensors();
+    this.frameLoop.stop();
+    closeCamera();
+  },
+  resumeVision() {
+    if (!this.visionPaused) return;
+    this.visionPaused = false;
+    console.log('[gta-vision]', JSON.stringify({ at: Date.now(), state: 'resumed' }));
+    if (this.hidden || !this.frameLoop) return;
+    this.frameLoop.start();
     this.startSensors();
   },
   // Frames share the voice session over HTTP; no second WebSocket. Failures only change frameStatus.
@@ -137,9 +158,15 @@ export default {
     const state = this.client.session.snapshot().state;
     if (state === 'error' || state === 'idle') { this.client.connect(); return; }
     if (state !== 'ready') return;
+    // Free the camera at the tap itself; the input state change arrives a moment later.
+    const input = this.client.input;
+    if (input && input.snapshot().state === 'idle') this.pauseVision();
     // Start both operations inside the user gesture; do not await resume before microphone access.
     void this.client.prepare();
-    void this.client.tap();
+    // If the microphone never opened (start refused or failed), bring Vision back.
+    Promise.resolve(this.client.tap()).catch(() => {}).then(() => {
+      if (input && input.snapshot().state === 'idle') this.resumeVision();
+    });
   },
   onCancel() { if (this.client) this.client.cancel(); },
   onStop() { if (this.client) this.client.stop(); },
@@ -164,6 +191,7 @@ export default {
   onKeyUp(event) { if (event && event.code === 'Enter') event.preventDefault(); },
   onVoiceWakeup(event) { if (event && event.keyword === 'assistant') event.preventDefault(); },
   onHide() {
+    this.hidden = true;
     this.stopSensors();
     if (this.frameLoop) this.frameLoop.stop();
     closeCamera();
