@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeCoreAudioFrame, decodeHeaderText, resamplePcm16, OUTPUT_LIMITS } from "../audio-frame.js";
+import { CAPTION_MAX_CHARS, decodeCoreAudioFrame, decodeHeaderText, resamplePcm16, OUTPUT_LIMITS } from "../audio-frame.js";
 import { frame } from "./fixtures.js";
 
 test("decodes Web-compatible WAV, owns the PCM and explicitly reads little-endian samples", () => {
@@ -77,4 +77,17 @@ test("resamples 24k to device rates preserving duration and interpolating values
   assert.throws(() => resamplePcm16(new ArrayBuffer(1), 24000, 44100));
   assert.throws(() => resamplePcm16(pcm, 0, 44100));
   assert.throws(() => resamplePcm16(new ArrayBuffer(OUTPUT_LIMITS.phraseBytes), 8000, 96000));
+});
+
+test("subtitle text arrives \\uXXXX-escaped, decodes without TextDecoder, and is optional", () => {
+  const original = globalThis.TextDecoder;
+  try {
+    globalThis.TextDecoder = undefined;
+    assert.equal(decodeCoreAudioFrame(frame(0, { text: " 아테나 여신상입니다. " }, undefined, undefined, true)).text, "아테나 여신상입니다.");
+  } finally {
+    globalThis.TextDecoder = original;
+  }
+  assert.equal(decodeCoreAudioFrame(frame(0)).text, null);
+  assert.equal(decodeCoreAudioFrame(frame(0, { text: 5 })).text, null);
+  assert.equal(decodeCoreAudioFrame(frame(0, { text: "가".repeat(400) })).text.length, CAPTION_MAX_CHARS);
 });

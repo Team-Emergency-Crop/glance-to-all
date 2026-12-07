@@ -2,6 +2,8 @@ export const OUTPUT_LIMITS = Object.freeze({
   headerBytes: 4096, phraseBytes: 10 * 1024 * 1024,
   heldBytes: 32 * 1024 * 1024, items: 256, scheduled: 3,
 });
+/** Longest subtitle text kept from a chunk header (Core caps it at the same length). */
+export const CAPTION_MAX_CHARS = 300;
 export const validId = value => typeof value === "string" && value.length > 0 && value.length <= 128;
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -67,7 +69,9 @@ export function decodeCoreAudioFrame(frame) {
   if (!format || dataOffset < 0) throw new Error("Missing WAV fmt or data chunk");
   // Own the bytes: callers may reuse the incoming frame after receive() returns.
   return { sessionId: h.session_id, turnId: h.turn_id, index: h.chunk_seq,
-    sampleRate: h.sample_rate_hz, pcm: frame.slice(dataOffset, dataOffset + dataLength), timings: h.timings };
+    sampleRate: h.sample_rate_hz, pcm: frame.slice(dataOffset, dataOffset + dataLength), timings: h.timings,
+    // Optional phrase this chunk speaks (subtitle). Core sends it \uXXXX-escaped so the header stays ASCII.
+    text: typeof h.text === "string" && h.text.trim() ? h.text.trim().slice(0, CAPTION_MAX_CHARS) : null };
 }
 
 export function outputSampleCount(pcm, from, to) {

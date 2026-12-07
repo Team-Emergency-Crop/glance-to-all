@@ -47,6 +47,8 @@ export function createCoreAudioOutput({
       playbackState: turn?.paused ? "paused" : !context ? "idle" : context.state === "running" ? "ready" : "blocked",
       receivedCount: turn?.received ?? 0, completedCount: turn?.completed ?? 0,
       totalChunks: turn?.total ?? null, heldBytes: turn?.bytes ?? 0,
+      // Subtitle: the phrase of the chunk playing now (the first scheduled one not yet ended).
+      caption: live(turn) && !turn.paused ? turn.scheduled.find(entry => !entry.ended)?.text ?? null : null,
       pendingCount: turn?.pending.length ?? 0, scheduledCount: turn?.scheduled.length ?? 0,
       underrunCount: turn?.underruns ?? 0, error: turn?.error ?? deviceError,
       notificationError: turn?.notificationError ?? null };
@@ -138,7 +140,7 @@ export function createCoreAudioOutput({
           if (start > 0) t.underruns++;
           start = Math.max(now + 0.03, cue ? cueEnd : 0);
         }
-        const entry = { source, bytes, ended: false, unlisten: () => {} };
+        const entry = { source, bytes, ended: false, text: item.text ?? null, unlisten: () => {} };
         t.pending.shift();
         t.bytes += bytes - item.pcm.byteLength;
         t.scheduled.push(entry);

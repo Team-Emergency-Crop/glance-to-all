@@ -1,12 +1,15 @@
 import { encodeMonoWav } from "../../../apps/web/src/vad/wav.ts";
 
 export const ref = (turnId = "t1", sessionId = "s1", artworkContextVersion = 0) => ({ sessionId, turnId, artworkContextVersion });
-export function frame(index = 0, overrides = {}, pcm = new ArrayBuffer(480), editWav = wav => wav) {
+// ascii: escape non-ASCII as \uXXXX like Core's json.dumps(ensure_ascii=True).
+export function frame(index = 0, overrides = {}, pcm = new ArrayBuffer(480), editWav = wav => wav, ascii = false) {
   const rate = overrides.sample_rate_hz ?? 24000;
   const wav = editWav(encodeMonoWav(pcm, rate));
-  const header = Buffer.from(JSON.stringify({ session_id: "s1", turn_id: "t1", chunk_seq: index,
+  let json = JSON.stringify({ session_id: "s1", turn_id: "t1", chunk_seq: index,
     mime_type: "audio/wav", sample_rate_hz: rate, sample_count: pcm.byteLength / 2,
-    duration_ms: pcm.byteLength / 2 * 1000 / rate, ...overrides }));
+    duration_ms: pcm.byteLength / 2 * 1000 / rate, ...overrides });
+  if (ascii) json = json.replace(/[^\x00-\x7f]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  const header = Buffer.from(json);
   const out = new Uint8Array(4 + header.length + wav.byteLength);
   new DataView(out.buffer).setUint32(0, header.length, false);
   out.set(header, 4);

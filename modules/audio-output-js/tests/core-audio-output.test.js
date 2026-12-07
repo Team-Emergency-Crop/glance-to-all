@@ -427,3 +427,24 @@ test("stopping a held turn clears the hold timer and plays nothing", async () =>
   assert.equal(timers.size, 0);
   assert.equal(context.sources.length, 0);
 });
+
+test("caption follows the chunk that is playing and clears when the turn ends or stops", () => {
+  const { output, context } = fixture();
+  output.receive(frame(0, { text: "첫 문장." }));
+  output.receive(frame(1, { text: "둘째 문장." }));
+  output.receive(frame(2));
+  assert.equal(output.snapshot().caption, "첫 문장.");
+  context.sources[0].end();
+  assert.equal(output.snapshot().caption, "둘째 문장.");
+  context.sources[1].end();
+  assert.equal(output.snapshot().caption, null); // a chunk without text shows nothing
+  output.finish(ref(), 3);
+  context.sources[2].end();
+  assert.equal(output.snapshot().state, "completed");
+  assert.equal(output.snapshot().caption, null);
+  output.activate(ref("t2"));
+  output.receive(frame(0, { turn_id: "t2", text: "다음 해설." }));
+  assert.equal(output.snapshot().caption, "다음 해설.");
+  output.stop();
+  assert.equal(output.snapshot().caption, null);
+});
