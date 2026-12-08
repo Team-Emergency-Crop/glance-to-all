@@ -7,7 +7,10 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
 ## 화면과 앱의 구분
 
 - **안경 AIUI 앱 화면**: 안경 디스플레이에 이 프로젝트의 `pages/index/index.ink`를 표시한다.
-  연결·입력·출력 상태, 질문 전사, 세션 ID, 기록 수와 질문·입력 취소·재생 중단·기록 저장 버튼은 모두 이 화면에 속한다.
+  기본(`HUD_MODE = "demo"`)은 시연용 화면이다. 좌측 상단에 Vision이 RECOGNIZED로 확정한 작품명, 우측 하단에 자막(켰을 때),
+  맨 아래에 현재 턴 한 줄(예: 작품 보는 중·작품 해설 중·듣는 중·답변 중)과 턴 번호·비전 상태만 보인다.
+  `HUD_MODE = "debug"`(패키징 `--debug-hud`)는 연결·입력·출력 상태, 질문 전사, 세션 ID, 기록 수와
+  질문·입력 취소·재생 중단·기록 저장 버튼이 있는 기존 상세 화면이다.
 - **Hi Rokid 앱 화면**: 휴대폰/태블릿에서 안경 연결과 개발자 리소스 업데이트에 사용한다.
   이 프로젝트는 Hi Rokid 앱에 질문 화면이나 조작 버튼을 추가하지 않는다.
 - **Studio 화면**: PC 웹에서 코드 편집·Preview·패키징에 사용한다. Preview는 안경 AIUI 앱 화면을 시뮬레이션한다.
@@ -19,10 +22,10 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
 
 - 안경테 탭/Enter: 질문 시작, 다시 탭하면 인식을 종료하고 확정 전사를 한 번 제출한다.
 - 인식이 먼저 끝나면 ‘인식 완료 · 탭해 제출’에서 기다린다. 자동 제출하지 않는다.
-- 안경 AIUI 앱 화면에 입력 취소·재생 중단 버튼을 제공한다. 스와이프 배정은 통합 앱에서 결정한다.
+- 상세 화면(`debug`)에 입력 취소·재생 중단 버튼을 제공한다. 스와이프 배정은 통합 앱에서 결정한다.
 - 안경테 길게 누르기: 해설 자막 켜기/끄기(기본 꺼짐). 길게 누르면 `GlobalHook`와 `onVoiceWakeup('assistant')`가 함께 오므로
   wakeup 하나만 토글에 쓰고 기본 어시스턴트는 막는다. 1초 안에 다시 온 wakeup은 같은 누름으로 보고 `[gta-key]` 로그를 남긴다.
-  켜면 화면 우측 하단(기록·세션 두 줄 자리)에 지금 재생 중인 TTS 구절을 보여 주고, 턴이 끝나거나 중단되면 지운다.
+  켜면 화면 우측 하단(시연용 화면은 턴 줄 위, 상세 화면은 기록·세션 두 줄 자리)에 지금 재생 중인 TTS 구절을 보여 주고, 턴이 끝나거나 중단되면 지운다.
   구절은 Core 음성 헤더의 `text`에서 온다([클라이언트 이벤트 계약](../../contracts/client-events/README.md)).
 - 첫 탭부터 15초 안에 두 번째 탭이 없으면 질문을 버린다.
 - 기본 `aiui_stt`는 두 번째 탭 뒤 최종 인식 결과와 `end`를 최대 15초 기다린다. 이 시간은 녹음 제한과 별개이며, 결과·종료 확인 전에 제출하지 않는다. `core_stt`의 기존 15초 전체 입력 제한은 유지한다.
@@ -43,7 +46,7 @@ Core가 기존 턴에서 RAG와 TTS를 실행하고, 안경은 기존 WAV 출력
 
 - `camera.js`가 [AIUI 카메라 촬영 모듈](../../modules/vision-capture-js/README.md)을 연결한다. 한 번의 촬영이 10초 안에
   끝나지 않으면 실패로 처리하고 카메라 인스턴스를 새로 만든다. `app.json`에는 `CAMERA` 권한이 있다.
-- `config.js`: `FRAMES_ENABLED`(기본 `false`), `FRAME_HTTP_URL`(비우면 `CORE_WS`의 `wss://host/ws/session`에서 `https://host`로 유도,
+- `config.js`: `FRAMES_ENABLED`(저장소 기본 `true`. 자동 릴리스 AIX는 이 값을 그대로 쓴다. `build-stt-agent.mjs`는 `--frames`일 때만 켠다), `FRAME_HTTP_URL`(비우면 `CORE_WS`의 `wss://host/ws/session`에서 `https://host`로 유도,
   `ws`는 `http`. 경로 접두사가 필요하면 직접 지정), `VISION_ATTENTION`(기본 `true`), `FRAME_INTERVAL_MS`(기본 1000, 최소 100).
   패키징할 때는 `--frames`, `--frame-http-url=URL`을 덧붙인다. `--no-vision-attention`이면 고정 간격 촬영(`--frame-interval-ms=N`)을 쓴다.
 - `VISION_ATTENTION`이 켜져 있으면 평소 카메라를 끄고, 가속도·자이로(100Hz)로 주시(AIMING)를 판정한 동안에만 켠다.
