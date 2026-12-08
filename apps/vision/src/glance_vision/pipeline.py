@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 
 TIMING_METADATA_KEY = "vision-timing"
 TIMING_STAGES = ("decode", "detect", "embed", "decide", "total")
+# S3가 고른 대상 박스(화면 비율 0~1, x1,y1,x2,y2,conf). 시연 화면(/live) 표시용이라 timing처럼 trailing metadata로 보낸다.
+TARGET_METADATA_KEY = "vision-target"
 
 
 @dataclass(frozen=True)
@@ -49,10 +51,19 @@ class FrameResult:
     detections: int
     # 단계별 처리 시간(ms). decode=JPEG 디코드, detect=S2, embed=S3 크롭+S5 검색, decide=S6, total=process() 전체.
     timings: dict[str, float]
+    # S3 대상 박스(화면 비율 x1, y1, x2, y2, conf). 대상이 없으면 None.
+    target_box: tuple[float, float, float, float, float] | None = None
 
     @property
     def elapsed_ms(self) -> float:
         return self.timings["total"]
+
+
+def format_target(box: tuple[float, float, float, float, float] | None) -> str | None:
+    """trailing metadata 값. 예: 0.1250,0.2000,0.6000,0.9000,0.912"""
+    if box is None:
+        return None
+    return ",".join(f"{value:.4f}" for value in box[:4]) + f",{box[4]:.3f}"
 
 
 def format_timings(timings: dict[str, float]) -> str:
@@ -136,7 +147,12 @@ class VisionPipeline:
             decision = decide(matches, self.catalog, self.decision)
             timings["decide"] = lap()
         timings["total"] = (time.perf_counter() - started) * 1000
-        return FrameResult(decision, len(detections), timings)
+        box = None
+        if target.target is not None:
+            d = target.target.detection
+            clip = lambda value, size: min(1.0, max(0.0, value / size))  # noqa: E731
+            box = (clip(d.x1, width), clip(d.y1, height), clip(d.x2, width), clip(d.y2, height), float(d.conf))
+        return FrameResult(decision, len(detections), timings, box)
 
     def recognize(self, request: vision_pb2.RecognizeFrameRequest) -> vision_pb2.RecognizeFrameResponse:
         return self.recognize_with_timings(request)[0]
@@ -145,6 +161,13 @@ class VisionPipeline:
         self, request: vision_pb2.RecognizeFrameRequest,
     ) -> tuple[vision_pb2.RecognizeFrameResponse, dict[str, float]]:
         """응답과 단계별 시간. 시간은 proto 계약이 아니라 gRPC trailing metadata로 Core에 알린다."""
+        response, timings, _ = self.recognize_with_details(request)
+        return response, timings
+
+    def recognize_with_details(
+        self, request: vision_pb2.RecognizeFrameRequest,
+    ) -> tuple[vision_pb2.RecognizeFrameResponse, dict[str, float], tuple[float, float, float, float, float] | None]:
+        """응답, 단계별 시간, S3 대상 박스. 시간·박스는 trailing metadata로 Core에 알린다."""
         result = self.process(request.image)
         decision = result.decision
         response = vision_pb2.RecognizeFrameResponse(
@@ -161,4 +184,4 @@ class VisionPipeline:
                  top.artwork_key if top else "-", f"{top.score:.3f}" if top else "-",
                  f"{decision.margin:.3f}" if decision.margin is not None else "-", result.detections, result.elapsed_ms,
                  format_timings(result.timings))
-        return response, result.timings
+        return response, result.timings, result.target_box

@@ -35,9 +35,33 @@ class LiveTurn:
     status: str | None = None
 
 
+@dataclass(frozen=True)
+class LiveFrame:
+    """마지막으로 작품을 인식(RECOGNIZED)한 안경 프레임. 메모리에만 두고 파일로 저장하지 않는다."""
+
+    version: int
+    session_id: str
+    frame_seq: int
+    artwork_id: str
+    title: str | None
+    box: tuple[float, float, float, float, float] | None
+    image: bytes = field(repr=False)
+    at: float = field(default_factory=time.time)
+
+
 class LiveStore:
+    def record_frame(self, session_id, frame_seq, artwork_id, title, box, image: bytes) -> None:
+        """요청 경로에서 부르므로 복사·인코딩 없이 참조만 바꾼다. 실패해도 인식 응답에 영향을 주지 않는다."""
+        try:
+            version = self.frame.version + 1 if self.frame else 1
+            self.frame = LiveFrame(version, session_id, frame_seq, artwork_id, title or None, box, image)
+        except Exception:
+            logger.exception("live frame record failed")
+
     def __init__(self) -> None:
         self.session_id: str | None = None
+        # 마지막 인식 프레임 1장. 세션과 무관하게 가장 최근 것만 둔다(시연 화면용).
+        self.frame: LiveFrame | None = None
         self.turns: deque[LiveTurn] = deque(maxlen=MAX_TURNS)
 
     def _turn(self, session_id: str, turn_id: str, trigger: str, artwork_id: str | None) -> LiveTurn:

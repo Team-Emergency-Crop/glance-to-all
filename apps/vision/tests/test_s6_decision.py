@@ -22,7 +22,9 @@ from glance_vision.decision import (
 from glance_vision.decision.config import config_from_dict
 from glance_vision.embedding import Match
 from glance_vision.grpc_server import VisionService
-from glance_vision.pipeline import TIMING_METADATA_KEY, VisionPipeline, format_timings, parse_timings
+from glance_vision.pipeline import (
+    TARGET_METADATA_KEY, TIMING_METADATA_KEY, VisionPipeline, format_timings, parse_timings,
+)
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 CATALOG = {
@@ -94,10 +96,12 @@ class FakeContext:
 class FakePipeline:
     ready = True
 
-    def recognize_with_timings(self, request):
+    box = None
+
+    def recognize_with_details(self, request):
         response = vision_pb2.RecognizeFrameResponse(metadata=request.metadata, frame_seq=request.frame_seq,
                                                      outcome=vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK)
-        return response, {"decode": 2.04, "detect": 38.0, "embed": 0.0, "decide": 0.16, "total": 40.3}
+        return response, {"decode": 2.04, "detect": 38.0, "embed": 0.0, "decide": 0.16, "total": 40.3}, self.box
 
 
 def request(image=b"\xff\xd8\xff\xd9"):
@@ -116,6 +120,13 @@ class ServiceTest(unittest.TestCase):
         response = asyncio.run(VisionService(FakePipeline()).RecognizeFrame(request(), context))
         self.assertEqual(context.trailing, {TIMING_METADATA_KEY: "decode=2.0;detect=38.0;embed=0.0;decide=0.2;total=40.3"})
         self.assertEqual(set(response.DESCRIPTOR.fields_by_name) & {"timings"}, set())
+
+    def test_target_box_goes_to_trailing_metadata_when_present(self):
+        pipeline = FakePipeline()
+        pipeline.box = (0.125, 0.2, 0.6, 0.9, 0.91234)
+        context = FakeContext()
+        asyncio.run(VisionService(pipeline).RecognizeFrame(request(), context))
+        self.assertEqual(context.trailing[TARGET_METADATA_KEY], "0.1250,0.2000,0.6000,0.9000,0.912")
 
 
 class TimingFormatTest(unittest.TestCase):
@@ -181,3 +192,27 @@ class PipelineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TargetBoxTest(unittest.TestCase):
+    """모델 없이 가짜 검출기로 S3 대상 박스가 화면 비율 좌표로 나오는지 본다."""
+
+    def test_target_box_is_normalized_and_clipped(self):
+        from glance_vision.detection import Detection
+        from glance_vision.pipeline import CONFIG_DIR, format_target
+        from glance_vision.targeting import load_targeting_config
+
+        pipeline = VisionPipeline()
+        pipeline.targeting = load_targeting_config(CONFIG_DIR / "s3_targeting.yaml")
+        pipeline.embedder = mock.Mock(search=lambda crop: [])
+        pipeline.decision = mock.Mock()
+        pipeline.catalog = {}
+        pipeline.detector = mock.Mock(detect=lambda frame: [Detection(240.0, 108.0, 1000.0, 540.0, 0.9)])
+        jpeg = cv2.imencode(".jpg", np.full((540, 960, 3), 128, np.uint8))[1].tobytes()
+        result = pipeline.process(jpeg)
+        self.assertEqual(result.target_box, (0.25, 0.2, 1.0, 1.0, 0.9))
+        self.assertEqual(format_target(result.target_box), "0.2500,0.2000,1.0000,1.0000,0.900")
+
+        pipeline.detector = mock.Mock(detect=lambda frame: [])
+        self.assertIsNone(pipeline.process(jpeg).target_box)
+        self.assertIsNone(format_target(None))

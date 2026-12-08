@@ -10,6 +10,7 @@ import grpc
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from google.protobuf.json_format import MessageToDict
+from glance.v1 import vision_pb2
 from pydantic import BaseModel, ValidationError
 
 from glance_core.api.docent import router as docent_router
@@ -237,9 +238,8 @@ async def recognize_frame(
         return (time.perf_counter() - since) * 1000
 
     try:
-        reply = await request.app.state.vision.recognize(
-            session_id, str(uuid4()), frame_seq, bytes(image)
-        )
+        jpeg = bytes(image)
+        reply = await request.app.state.vision.recognize(session_id, str(uuid4()), frame_seq, jpeg)
     except grpc.aio.AioRpcError as error:
         vision_ms = elapsed_ms(started)
         status = {
@@ -258,6 +258,9 @@ async def recognize_frame(
     response = reply.response
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
     change = session.artwork.observe(response.outcome, selected)
+    if response.outcome == vision_pb2.RECOGNITION_OUTCOME_RECOGNIZED and selected is not None:
+        # /live 시연 화면용 마지막 인식 프레임. 이미 받은 바이트의 참조만 바꾸며 그리기·인코딩은 브라우저가 한다.
+        live_store.record_frame(session_id, frame_seq, selected.artwork_id, selected.title, reply.target_box, jpeg)
     session.invalidate_stale_candidate()  # 작품이 바뀌면 후보 발화(수신·판별 중 포함)를 폐기한다.
     # 자동해설은 WebSocket 연결이 붙인 실행기가 처리한다.
     if session.auto is not None:
