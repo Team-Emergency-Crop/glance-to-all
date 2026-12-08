@@ -47,6 +47,7 @@ from glance_core.orchestration.candidate_audio import (
     candidate_stt_timeout,
     early_stt_enabled,
 )
+from glance_core.orchestration.live_state import live_store
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.tts_audio import TtsAudioWriter
 from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecorder
@@ -432,7 +433,8 @@ async def session_socket(websocket: WebSocket):
                     )
                 )
             elif isinstance(event, ClientMetricsEvent):
-                # 측정 기록만 남기고 턴 상태는 바꾸지 않는다. 기록 DB가 없으면 버린다(응답 없음).
+                # 측정 기록만 남기고 턴 상태는 바꾸지 않는다(응답 없음). 기록 DB가 없으면 DB 저장은 버린다.
+                live_store.record_client_metrics(session.session_id, event.turn_id, event.timings)
                 recorder = getattr(websocket.app.state, "turn_recorder", None)
                 if recorder is not None:
                     recorder.record(ClientMetricsRecord(

@@ -21,23 +21,54 @@ test("representative bars stay independent and add STT only when measured", () =
   const bars = timingBars({ rag_first_text_ms: 800, server_first_audio_ms: 2100 }, "user_speech");
   assert.deepEqual(bars.map(bar => [bar.key, bar.ms, bar.text]), [
     ["rag_first_text_ms", 800, "0.8초"], ["first_phrase_ms", null, "측정 중"],
-    ["tts_first_chunk_ms", null, "측정 중"], ["server_first_audio_ms", 2100, "2.1초"],
+    ["tts_first_chunk_ms", null, "측정 중"], ["tap_to_first_sound_ms", null, "측정 중"],
+    ["stop_to_submit_ms", null, "측정 중"], ["submit_to_first_audio_ms", null, "측정 중"],
+    ["server_first_audio_ms", 2100, "2.1초"],
   ]);
   const spoken = timingBars({ stt_ms: 640 }, "user_speech");
-  assert.equal(spoken.length, 5);
-  assert.deepEqual(spoken[4], { key: "stt_ms", label: "음성 인식(Core STT)", ms: 640, text: "0.6초" });
+  assert.equal(spoken.length, 8);
+  assert.deepEqual(spoken[3], { key: "stt_ms", label: "음성 인식(Core STT)", ms: 640, text: "0.6초" });
+});
+
+const voiceBars = (timings, trigger = "user_speech") =>
+  timingBars(timings, trigger).filter(bar => bar.label.startsWith("Voice · "));
+
+test("glasses voice bars add only the two consecutive intervals", () => {
+  const bars = voiceBars({
+    stop_to_submit_ms: 600, submit_to_first_schedule_ms: 1500, submit_to_first_audio_ms: 1400,
+    server_first_audio_ms: 1100,
+  });
+  assert.deepEqual(bars.map(bar => [bar.label, bar.ms, bar.text]), [
+    ["Voice · 두 번째 탭 → 첫 소리 (재생이 끝난 뒤 표시)", 2100, "2.1초"],
+    ["Voice · 질문 제출 (재생이 끝난 뒤 표시)", 600, "0.6초"],
+    ["Voice · 제출 → 첫 음성 수신 (재생이 끝난 뒤 표시)", 1400, "1.4초"],
+    ["Voice · 서버 첫 음성 송신 (턴 시작부터 누적)", 1100, "1.1초"],
+  ]);
+  for (const timings of [{ stop_to_submit_ms: 600 }, { submit_to_first_schedule_ms: 1500 }]) {
+    assert.deepEqual([voiceBars(timings)[0].ms, voiceBars(timings)[0].text], [null, "측정 중"]);
+  }
+  assert.equal(voiceBars({ stop_to_submit_ms: 0, submit_to_first_schedule_ms: 0 })[0].ms, 0);
+});
+
+test("auto commentary has no question submission values", () => {
+  const bars = voiceBars({ aim_to_first_schedule_ms: 900 }, "auto_commentary");
+  assert.deepEqual(bars.map(bar => [bar.ms, bar.text]),
+    [[null, "해당 없음"], [null, "해당 없음"], [null, "해당 없음"], [null, "측정 중"]]);
 });
 
 test("the prepared script note applies only to near-zero text stages of auto commentary", () => {
   const timings = { rag_first_text_ms: 0.4, first_phrase_ms: 0, tts_first_chunk_ms: 0, server_first_audio_ms: 900 };
   assert.deepEqual(timingBars(timings, "auto_commentary").map(bar => bar.text),
-    ["0.0초 (준비된 원고)", "0.0초 (준비된 원고)", "0.0초", "0.9초"]);
-  assert.deepEqual(timingBars(timings, "user_speech").map(bar => bar.text), ["0.0초", "0.0초", "0.0초", "0.9초"]);
+    ["0.0초 (준비된 원고)", "0.0초 (준비된 원고)", "0.0초", "해당 없음", "해당 없음", "해당 없음", "0.9초"]);
+  assert.deepEqual(timingBars(timings, "user_speech").map(bar => bar.text),
+    ["0.0초", "0.0초", "0.0초", "측정 중", "측정 중", "측정 중", "0.9초"]);
   assert.equal(timingBars({ rag_first_text_ms: 700 }, "auto_commentary")[0].text, "0.7초");
 });
 
 test("labels map known keys, keep unknown ones and do not treat counts as time", () => {
   assert.equal(timingLabel("server_first_audio_ms"), "서버 첫 음성 송신 (턴 시작부터 누적)");
+  assert.deepEqual(["stop_to_submit_ms", "submit_to_first_audio_ms", "submit_to_first_schedule_ms", "aim_to_first_schedule_ms"]
+    .map(timingLabel), ["질문 제출(안경 측정)", "제출 → 첫 음성 수신(안경 측정)", "제출 → 첫 재생 예약(안경 측정)", "해설 시작(안경 측정)"]);
   assert.equal(timingLabel("new_stage_ms"), "new_stage_ms");
   assert.equal(timingLabel("constructor"), "constructor");
   assert.equal(timingValue("tts_ms", 12.5), "12.5 ms");
