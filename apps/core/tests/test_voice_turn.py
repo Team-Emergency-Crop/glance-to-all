@@ -12,8 +12,8 @@ from fake_rag import FakeRag
 from glance_core.orchestration.rag_port import TextDelta
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.voice_turn import (
-    INSUFFICIENT_EVIDENCE_MESSAGE, UNKNOWN_ARTWORK_MESSAGE,
-    run_auto_turn, run_fixed_speech_turn, run_transcribed_turn, run_voice_turn,
+    AUDIO_TEXT_MAX_CHARS, INSUFFICIENT_EVIDENCE_MESSAGE, UNKNOWN_ARTWORK_MESSAGE,
+    pack_audio_frame, run_auto_turn, run_fixed_speech_turn, run_transcribed_turn, run_voice_turn,
 )
 from glance_core.voice import AudioFileResult, AudioPayload, PhraseSettings, TranscriptResult, VoiceError
 
@@ -127,6 +127,8 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
         for expected_seq, frame in enumerate(frames):
             header, wav = unpack(frame)
             self.assertIn("server_first_audio_ms", header.pop("timings"))
+            # 각 청크는 자기가 읽는 구절을 자막용 text로 싣는다.
+            self.assertEqual(header.pop("text"), voice.synthesized[expected_seq].strip())
             self.assertEqual(
                 header,
                 {
@@ -421,3 +423,27 @@ class RagNotConfiguredTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["payload"]["code"] for e in errors], ["RAG_NOT_CONFIGURED"])
         self.assertFalse(any(isinstance(e, bytes) for e in out))
         self.assertEqual(session.history.snapshot(), [])
+
+
+class AudioFrameTextTest(unittest.TestCase):
+    def test_header_carries_phrase_text_as_ascii_json(self):
+        from glance_core.voice.pipeline import SynthesizedPhrase
+
+        frame = pack_audio_frame("s1", "t1", 0, SynthesizedPhrase(0, "  아테나 여신상입니다.  ", wav_result()))
+        (length,) = struct.unpack(">I", frame[:4])
+        raw = frame[4 : 4 + length]
+        # TextDecoder가 없는 안경 런타임은 ASCII 헤더만 해석한다.
+        self.assertTrue(raw.isascii())
+        header, wav = unpack(frame)
+        self.assertEqual(header["text"], "아테나 여신상입니다.")
+        self.assertTrue(wav.startswith(b"RIFF"))
+
+    def test_blank_text_is_omitted_and_long_text_is_capped(self):
+        from glance_core.voice.pipeline import SynthesizedPhrase
+
+        header, _ = unpack(pack_audio_frame("s1", "t1", 0, SynthesizedPhrase(0, "  ", wav_result())))
+        self.assertNotIn("text", header)
+        frame = pack_audio_frame("s1", "t1", 1, SynthesizedPhrase(1, "가" * 1000, wav_result()))
+        (length,) = struct.unpack(">I", frame[:4])
+        self.assertLessEqual(length, 4096)
+        self.assertEqual(unpack(frame)[0]["text"], "가" * AUDIO_TEXT_MAX_CHARS)

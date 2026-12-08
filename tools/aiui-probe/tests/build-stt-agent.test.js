@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { mkdtemp, readFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -68,6 +68,33 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     screen.onKeyDown({ code: "Enter", repeat: false, preventDefault() {} });
     screen.onKeyUp({ code: "Enter", preventDefault() {} });
     screen.onKeyDown({ code: "Enter", repeat: true, preventDefault() {} });
+    // Long press (onVoiceWakeup 'assistant') toggles subtitles; a repeat within 1 s is the same press.
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10_000 });
+    try {
+      let prevented = 0;
+      const press = () => screen.onVoiceWakeup({ keyword: "assistant", preventDefault() { prevented++; } });
+      callbacks.onChange({ part: "output", state: "draining", caption: "첫 문장." });
+      assert.equal(screen.data.caption, ""); // off by default
+      press(); press();
+      assert.equal(prevented, 2);
+      assert.equal(screen.data.captionOn, true);
+      assert.equal(screen.data.caption, "자막 켜짐");
+      mock.timers.tick(1500);
+      assert.equal(screen.data.caption, "첫 문장.");
+      callbacks.onChange({ part: "output", state: "draining", caption: "둘째 문장." });
+      assert.equal(screen.data.caption, "둘째 문장.");
+      callbacks.onChange({ part: "output", state: "completed", caption: null });
+      assert.equal(screen.data.caption, "");
+      mock.timers.tick(1000);
+      press();
+      assert.equal(screen.data.captionOn, false);
+      assert.equal(screen.data.caption, "자막 꺼짐");
+      mock.timers.tick(1500);
+      callbacks.onChange({ part: "output", state: "draining", caption: "셋째 문장." });
+      assert.equal(screen.data.caption, "");
+      screen.onVoiceWakeup({ keyword: "other", preventDefault() { prevented++; } });
+      assert.equal(prevented, 3);
+    } finally { mock.timers.reset(); }
     screen.onHide();
     assert.equal(taps, 1); assert.equal(connects, 1); assert.equal(disconnected, 1); assert.equal(closed, 1);
 

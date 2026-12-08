@@ -19,6 +19,10 @@ const FRAMES_ENABLED = config.FRAMES_ENABLED === true;
 // true: the camera opens only while the wearer aims (IMU attention gate). false or missing: fixed FRAME_INTERVAL_MS loop.
 const VISION_ATTENTION = config.VISION_ATTENTION === true;
 const SENSOR_HZ = 100;
+// Long press fires GlobalHook and onVoiceWakeup('assistant') together; only the wakeup toggles subtitles.
+// A second wakeup within this window is treated as the same press.
+const CAPTION_TOGGLE_GAP_MS = 1000;
+const CAPTION_NOTICE_MS = 1500;
 
 const labels = { connecting: '서버 연결 중', ready: '연결됨', error: '오류', idle: '대기 중',
   starting: '마이크 준비 중', recording: '듣는 중 · 다시 탭해 제출', recognized: '인식 완료 · 탭해 제출',
@@ -35,7 +39,8 @@ function createUuid() {
 
 export default {
   data: { status: '연결 준비', inputStatus: '대기 중', outputStatus: '대기 중',
-    transcript: '', sessionId: '', records: 0, metricStatus: '', frameStatus: '', mode: INPUT_MODE },
+    transcript: '', sessionId: '', records: 0, metricStatus: '', frameStatus: '', mode: INPUT_MODE,
+    captionOn: false, caption: '' },
   onLoad() {
     if (!CORE_WS) { this.setData({ status: 'Core 주소를 설정해 주세요' }); return; }
     this.client = createAiuiVoiceClient({
@@ -57,6 +62,11 @@ export default {
           update.sessionId = state.sessionId || '';
         } else {
           update[state.part + 'Status'] = state.error ? '오류: ' + state.error : label;
+        }
+        // Subtitle: the phrase of the answer chunk playing now (Core audio header text). Empty between turns.
+        if (state.part === 'output') {
+          this.lastCaption = state.caption || '';
+          if (this.data.captionOn && !this.captionNotice) update.caption = this.lastCaption;
         }
         // Vision is off while the microphone is in use and comes back once the input is idle again.
         if (state.part === 'input') { if (state.state === 'idle') this.resumeVision(); else this.pauseVision(); }
@@ -189,9 +199,31 @@ export default {
     }
   },
   onKeyUp(event) { if (event && event.code === 'Enter') event.preventDefault(); },
-  onVoiceWakeup(event) { if (event && event.keyword === 'assistant') event.preventDefault(); },
+  onVoiceWakeup(event) {
+    if (!event || event.keyword !== 'assistant') return;
+    event.preventDefault();
+    this.toggleCaption();
+  },
+  toggleCaption() {
+    const at = Date.now();
+    const repeated = this.lastCaptionToggle !== undefined && at - this.lastCaptionToggle < CAPTION_TOGGLE_GAP_MS;
+    console.log('[gta-key]', JSON.stringify({ at, key: 'long-press', repeated }));
+    if (repeated) return;
+    this.lastCaptionToggle = at;
+    const on = !this.data.captionOn;
+    this.showCaptionNotice(on ? '자막 켜짐' : '자막 꺼짐', on);
+  },
+  showCaptionNotice(text, on) {
+    if (this.captionNotice) clearTimeout(this.captionNotice);
+    this.setData({ captionOn: on, caption: text });
+    this.captionNotice = setTimeout(() => {
+      this.captionNotice = null;
+      this.setData({ caption: this.data.captionOn ? this.lastCaption || '' : '' });
+    }, CAPTION_NOTICE_MS);
+  },
   onHide() {
     this.hidden = true;
+    if (this.captionNotice) { clearTimeout(this.captionNotice); this.captionNotice = null; }
     this.stopSensors();
     if (this.frameLoop) this.frameLoop.stop();
     closeCamera();
@@ -199,6 +231,7 @@ export default {
     if (this.client) this.client.disconnect();
   },
   onUnload() {
+    if (this.captionNotice) { clearTimeout(this.captionNotice); this.captionNotice = null; }
     this.stopSensors();
     if (this.frameLoop) this.frameLoop.stop();
     closeCamera();
@@ -221,8 +254,11 @@ export default {
       <button bindtap="onStop">재생 중단</button>
       <button bindtap="onExport">기록 저장</button>
     </view>
-    <text class="info">기록 {{records}}건 · {{metricStatus}}</text>
-    <text class="info">세션 {{sessionId}}</text>
+    <text class="info" ink:if="{{!captionOn && !caption}}">기록 {{records}}건 · {{metricStatus}}</text>
+    <text class="info" ink:if="{{!captionOn && !caption}}">세션 {{sessionId}}</text>
+    <view class="caption-row" ink:if="{{captionOn || caption}}">
+      <text class="caption">{{caption}}</text>
+    </view>
   </view>
 </page>
 
@@ -235,4 +271,6 @@ button { font-size: 16px; padding: 8px; margin-top: 8px; color: #40ff5e; backgro
 .actions { display: flex; flex-direction: row; }
 .actions button { margin-right: 8px; }
 .info { font-size: 14px; line-height: 20px; margin-top: 8px; }
+.caption-row { display: flex; flex-direction: row; justify-content: flex-end; margin-top: 4px; }
+.caption { width: 400px; font-size: 15px; line-height: 20px; margin-top: 4px; text-align: right; color: #a8ffb4; }
 </style>

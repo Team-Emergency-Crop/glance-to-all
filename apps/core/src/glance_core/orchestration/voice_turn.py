@@ -187,12 +187,21 @@ def _save_audio(session: Session, turn_id: str, trigger: str, chunks: list[bytes
         logger.warning("tts audio failed: turn_id=%s error=%s", turn_id, type(error).__name__)
 
 
+# 자막 text 상한. 이스케이프 후 한 글자 최대 6바이트라 클라이언트 헤더 한도(4KiB) 안에 든다.
+AUDIO_TEXT_MAX_CHARS = 300
+
+
 def pack_audio_frame(
     session_id: str, turn_id: str, chunk_seq: int, phrase: SynthesizedPhrase,
     timings: dict[str, float] | None = None,
 ) -> bytes:
-    """[4바이트 헤더 길이(빅엔디안)][UTF-8 JSON 헤더][WAV 바이트]. 헤더에는 공통 필드를 쓰지 않는다."""
+    """[4바이트 헤더 길이(빅엔디안)][UTF-8 JSON 헤더][WAV 바이트]. 헤더에는 공통 필드를 쓰지 않는다.
+
+    text는 이 청크가 읽는 구절(자막용)이다. 헤더는 ASCII로 보낸다(한글은 \\uXXXX 이스케이프):
+    TextDecoder가 없는 안경 런타임은 ASCII 헤더만 해석하므로 text를 추가해도 기존 클라이언트가 깨지지 않는다.
+    """
     audio = phrase.audio
+    text = phrase.text.strip()[:AUDIO_TEXT_MAX_CHARS]
     header = json.dumps(
         {
             "session_id": session_id,
@@ -202,9 +211,10 @@ def pack_audio_frame(
             "sample_rate_hz": audio.sample_rate_hz,
             "sample_count": audio.sample_count,
             "duration_ms": audio.duration_ms,
+            **({"text": text} if text else {}),
             **({"timings": timings} if timings is not None else {}),
         },
-        ensure_ascii=False,
+        ensure_ascii=True,
         separators=(",", ":"),
     ).encode("utf-8")
     return struct.pack(">I", len(header)) + header + audio.data
