@@ -272,5 +272,5 @@ button { font-size: 16px; padding: 8px; margin-top: 8px; color: #40ff5e; backgro
 .actions button { margin-right: 8px; }
 .info { font-size: 14px; line-height: 20px; margin-top: 8px; }
 .caption-row { display: flex; flex-direction: row; justify-content: flex-end; margin-top: 4px; }
-.caption { width: 320px; height: 60px; overflow: hidden; font-size: 15px; line-height: 20px; text-align: right; color: #a8ffb4; }
+.caption { width: 400px; font-size: 15px; line-height: 20px; margin-top: 4px; text-align: right; color: #a8ffb4; }
 </style>
