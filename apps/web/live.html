@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#204d40" />
+    <title>실시간 지연 시간 · Glance-To-All</title>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="wrap topbar">
+        <h1>실시간 지연 시간</h1>
+        <dl class="states">
+          <div><dt>연결</dt><dd id="connection" role="status">연결 중</dd></div>
+          <div><dt>턴 상태</dt><dd id="turn-status" role="status">-</dd></div>
+          <div><dt>trigger</dt><dd id="trigger">-</dd></div>
+        </dl>
+        <button id="sound" type="button" aria-pressed="false">소리 켜기</button>
+        <a href="/">뒤로가기</a>
+      </div>
+    </header>
+    <main class="wrap">
+      <p id="sound-status" role="status"></p>
+      <p id="empty">서버에 연결하는 중입니다.</p>
+      <div id="board" hidden>
+        <div class="grid">
+          <figure class="panel artwork">
+            <div class="mat"><img id="photo" alt="" hidden /><p id="photo-empty">작품 인식 대기 중</p></div>
+            <figcaption id="art-title"></figcaption>
+          </figure>
+          <section class="panel chart" aria-labelledby="chart-title">
+            <h2 id="chart-title">대표 지표</h2>
+            <ul id="bars"></ul>
+            <div class="bar-row axis" aria-hidden="true"><div id="ticks"></div></div>
+          </section>
+          <section class="panel frame" aria-labelledby="frame-title">
+            <h2 id="frame-title">작품 검출/식별 프레임</h2>
+            <div id="detection-frame">준비 중</div>
+          </section>
+          <section class="panel narration" aria-labelledby="narration-title">
+            <p id="transcript-title"></p>
+            <h2 id="narration-title">실시간 해설 전사문</h2>
+            <div id="transcript" tabindex="0"></div>
+          </section>
+        </div>
+        <details class="panel">
+          <summary>상세 측정 지표 표</summary>
+          <table>
+            <thead><tr><th scope="col">지표</th><th scope="col">값</th></tr></thead>
+            <tbody id="detail-rows"></tbody>
+          </table>
+        </details>
+      </div>
+    </main>
+    <script type="module" src="/src/live.ts"></script>
+  </body>
+</html>

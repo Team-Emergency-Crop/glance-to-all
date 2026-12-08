@@ -9,6 +9,7 @@ services:
       - ./apps/web/src:/app/apps/web/src:ro
       - ./apps/web/index.html:/app/apps/web/index.html:ro
       - ./apps/web/docent.html:/app/apps/web/docent.html:ro
+      - ./apps/web/live.html:/app/apps/web/live.html:ro
       - ./apps/web/audio-lab.html:/app/apps/web/audio-lab.html:ro
       - ./apps/web/capture-lab.html:/app/apps/web/capture-lab.html:ro
       - ./apps/web/rag-lab.html:/app/apps/web/rag-lab.html:ro
