@@ -290,11 +290,11 @@ export default {
   <view class="screen" ink:if="{{!debug}}">
     <text class="artwork">{{artwork}}</text>
     <view class="spacer"></view>
-    <view class="caption-row" ink:if="{{captionOn || caption}}">
-      <text class="caption">{{caption}}</text>
-    </view>
     <text class="phase">{{phase}}</text>
-    <text class="meta">턴 {{turnNo}} · 비전 {{visionStatus}}</text>
+    <view class="bottom-row">
+      <text class="meta">턴 {{turnNo}} · 비전 {{visionStatus}}</text>
+      <text class="caption-inline">{{caption}}</text>
+    </view>
   </view>
   <view class="screen" ink:if="{{debug}}">
     <text class="title">음성 질문 · {{mode}}</text>
@@ -325,10 +325,13 @@ button { font-size: 16px; padding: 8px; margin-top: 8px; color: #40ff5e; backgro
 .actions { display: flex; flex-direction: row; }
 .actions button { margin-right: 8px; }
 .info { font-size: 14px; line-height: 20px; margin-top: 8px; }
-.caption-row { display: flex; flex-direction: row; justify-content: flex-end; margin-top: 4px; }
+.caption-row { display: flex; flex-direction: row; justify-content: flex-start; margin-top: 4px; }
 .artwork { font-size: 24px; line-height: 32px; font-weight: bold; }
 .spacer { flex: 1; }
 .phase { font-size: 20px; line-height: 28px; margin-top: 4px; }
 .meta { font-size: 14px; line-height: 20px; margin-top: 4px; }
+.bottom-row { display: flex; flex-direction: row; align-items: flex-end; }
+/* Subtitle and its on/off notice share the bottom line. The right margin keeps the line end off the display edge, which clips it. */
+.caption-inline { flex: 1; margin-left: 12px; margin-right: 24px; font-size: 15px; line-height: 20px; text-align: right; color: #a8ffb4; }
 .caption { width: 400px; font-size: 15px; line-height: 20px; margin-top: 4px; text-align: right; color: #a8ffb4; }
 </style>
