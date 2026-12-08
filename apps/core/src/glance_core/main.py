@@ -48,7 +48,12 @@ from glance_core.orchestration.candidate_audio import (
     candidate_stt_timeout,
     early_stt_enabled,
 )
-from glance_core.orchestration.live_state import live_store
+from glance_core.orchestration.live_state import (
+    LiveRagTurns,
+    live_rag_stages_enabled,
+    live_store,
+    observe_rag_stage,
+)
 from glance_core.orchestration.sessions import SessionStore
 from glance_core.orchestration.tts_audio import TtsAudioWriter
 from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecorder
@@ -101,7 +106,11 @@ async def lifespan(app: FastAPI):
     rag_stack = AsyncExitStack()
     app.state.rag = None
     try:
-        app.state.rag = await rag_stack.enter_async_context(open_rag(ARTWORK_TO_RECORD_IDS))
+        stages = live_rag_stages_enabled()
+        rag = await rag_stack.enter_async_context(
+            open_rag(ARTWORK_TO_RECORD_IDS, observer=observe_rag_stage if stages else None)
+        )
+        app.state.rag = LiveRagTurns(rag) if stages else rag
     except Exception as error:
         # 키·URL 값이 섞일 수 있는 예외 메시지는 남기지 않고 종류·원인 클래스·상태코드만 기록한다.
         logger.error("RAG를 시작하지 못했습니다(%s). RAG 없이 기동합니다.", describe_failure(error))

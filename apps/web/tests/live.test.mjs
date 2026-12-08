@@ -20,14 +20,31 @@ test("milliseconds become second labels and bar lengths share one axis", () => {
 test("representative bars stay independent and add STT only when measured", () => {
   const bars = timingBars({ rag_first_text_ms: 800, server_first_audio_ms: 2100 }, "user_speech");
   assert.deepEqual(bars.map(bar => [bar.key, bar.ms, bar.text]), [
+    ["rag_decision_ms", null, "측정 중"], ["rag_rewrite_ms", null, "측정 중"],
+    ["rag_retrieval_ms", null, "측정 중"], ["rag_generation_ms", null, "측정 중"],
     ["rag_first_text_ms", 800, "0.8초"], ["first_phrase_ms", null, "측정 중"],
     ["tts_first_chunk_ms", null, "측정 중"], ["tap_to_first_sound_ms", null, "측정 중"],
     ["stop_to_submit_ms", null, "측정 중"], ["submit_to_first_audio_ms", null, "측정 중"],
     ["server_first_audio_ms", 2100, "2.1초"],
   ]);
   const spoken = timingBars({ stt_ms: 640 }, "user_speech");
-  assert.equal(spoken.length, 8);
-  assert.deepEqual(spoken[3], { key: "stt_ms", label: "음성 인식(Core STT)", ms: 640, text: "0.6초" });
+  assert.equal(spoken.length, 12);
+  assert.deepEqual(spoken[7], { key: "stt_ms", label: "음성 인식(Core STT)", ms: 640, text: "0.6초" });
+});
+
+test("RAG stage bars show their own values without a sum and stay pending when a stage did not run", () => {
+  const bars = timingBars({ rag_decision_ms: 300, rag_retrieval_ms: 450, rag_generation_ms: 2400 }, "user_speech");
+  assert.deepEqual(bars.slice(0, 5).map(bar => [bar.label, bar.ms, bar.text]), [
+    ["RAG · Decision Model", 300, "0.3초"],
+    ["RAG · Query Rewriting", null, "측정 중"],
+    ["RAG · Retrieval", 450, "0.5초"],
+    ["RAG · 최종 해설 생성(TTS 대기 포함)", 2400, "2.4초"],
+    ["RAG 첫 텍스트", null, "측정 중"],
+  ]);
+  assert.ok(!bars.some(bar => bar.ms === 3150));
+  assert.equal(timingLabel("rag_rewrite_ms"), "RAG · Query Rewriting");
+  assert.deepEqual(timingBars({}, "auto_commentary").slice(0, 4).map(bar => [bar.ms, bar.text]),
+    Array(4).fill([null, "측정 중"]));
 });
 
 const voiceBars = (timings, trigger = "user_speech") =>
@@ -58,11 +75,12 @@ test("auto commentary has no question submission values", () => {
 
 test("the prepared script note applies only to near-zero text stages of auto commentary", () => {
   const timings = { rag_first_text_ms: 0.4, first_phrase_ms: 0, tts_first_chunk_ms: 0, server_first_audio_ms: 900 };
+  const pending = Array(4).fill("측정 중");
   assert.deepEqual(timingBars(timings, "auto_commentary").map(bar => bar.text),
-    ["0.0초 (준비된 원고)", "0.0초 (준비된 원고)", "0.0초", "해당 없음", "해당 없음", "해당 없음", "0.9초"]);
+    [...pending, "0.0초 (준비된 원고)", "0.0초 (준비된 원고)", "0.0초", "해당 없음", "해당 없음", "해당 없음", "0.9초"]);
   assert.deepEqual(timingBars(timings, "user_speech").map(bar => bar.text),
-    ["0.0초", "0.0초", "0.0초", "측정 중", "측정 중", "측정 중", "0.9초"]);
-  assert.equal(timingBars({ rag_first_text_ms: 700 }, "auto_commentary")[0].text, "0.7초");
+    [...pending, "0.0초", "0.0초", "0.0초", "측정 중", "측정 중", "측정 중", "0.9초"]);
+  assert.equal(timingBars({ rag_first_text_ms: 700 }, "auto_commentary")[4].text, "0.7초");
 });
 
 test("labels map known keys, keep unknown ones and do not treat counts as time", () => {

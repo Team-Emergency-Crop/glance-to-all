@@ -1,7 +1,9 @@
 import logging
 import math
+import os
 import time
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
@@ -13,12 +15,25 @@ CLIENT_METRIC_KEYS = (
     "submit_to_first_audio_ms",
     "aim_to_first_schedule_ms",
 )
+# RAG observe_stage의 단계 이름과 timings 키.
+RAG_STAGE_KEYS = {
+    "routing": "rag_decision_ms",
+    "rewriting": "rag_rewrite_ms",
+    "retrieval": "rag_retrieval_ms",
+    "generation": "rag_generation_ms",
+}
+# 서버 timings 밖에서 들어오는 값이라 서버 값을 갈아 끼울 때 남긴다.
+MERGED_KEYS = (*CLIENT_METRIC_KEYS, *RAG_STAGE_KEYS.values())
+# 첫 음성이 나가기 전에 끝난 단계 값을 보관할 턴 수. 넘치면 오래된 턴부터 버린다.
+MAX_STAGE_TURNS = 32
+# stream_answer를 부른 턴 task의 (session_id, turn_id). 그 뒤에 만드는 task는 값을 복사해 간다.
+_rag_turn: ContextVar[tuple[str, str] | None] = ContextVar("live_rag_turn", default=None)
 
 
 def _server_timings(turn: "LiveTurn", timings) -> dict[str, float]:
-    # 서버 값은 통째로 갈아 끼우되, 먼저 도착한 안경 측정 값은 남긴다.
+    # 서버 값은 통째로 갈아 끼우되, 먼저 도착한 안경 측정 값과 RAG 단계 값은 남긴다.
     values = {key: float(value) for key, value in (timings or {}).items()}
-    values.update({key: turn.timings[key] for key in CLIENT_METRIC_KEYS if key in turn.timings})
+    values.update({key: turn.timings[key] for key in MERGED_KEYS if key in turn.timings})
     return values
 
 
@@ -63,6 +78,7 @@ class LiveStore:
         # 마지막 인식 프레임 1장. 세션과 무관하게 가장 최근 것만 둔다(시연 화면용).
         self.frame: LiveFrame | None = None
         self.turns: deque[LiveTurn] = deque(maxlen=MAX_TURNS)
+        self.rag_stages: dict[tuple[str, str], dict[str, float]] = {}
 
     def _turn(self, session_id: str, turn_id: str, trigger: str, artwork_id: str | None) -> LiveTurn:
         if session_id != self.session_id:
@@ -70,7 +86,7 @@ class LiveStore:
             self.turns.clear()
         if self.turns and self.turns[-1].turn_id == turn_id:
             return self.turns[-1]
-        turn = LiveTurn(turn_id, trigger, artwork_id)
+        turn = LiveTurn(turn_id, trigger, artwork_id, timings=dict(self.rag_stages.get((session_id, turn_id), {})))
         self.turns.append(turn)
         return turn
 
@@ -124,6 +140,21 @@ class LiveStore:
         except Exception:
             logger.exception("live state client metrics failed")
 
+    def record_rag_stage(self, session_id: str, turn_id: str, key: str, duration_ms: float) -> None:
+        try:
+            self.rag_stages.setdefault((session_id, turn_id), {})[key] = float(duration_ms)
+            while len(self.rag_stages) > MAX_STAGE_TURNS:
+                del self.rag_stages[next(iter(self.rag_stages))]
+            if session_id != self.session_id:
+                return
+            for turn in reversed(self.turns):
+                if turn.turn_id == turn_id:
+                    turn.timings = {**turn.timings, key: float(duration_ms)}
+                    turn.updated_at = time.time()
+                    return
+        except Exception:
+            logger.exception("live state rag stage failed")
+
     def get_audio(self, turn_id: str, seq: int) -> bytes | None:
         for turn in reversed(self.turns):
             if turn.turn_id == turn_id:
@@ -132,3 +163,37 @@ class LiveStore:
 
 
 live_store = LiveStore()
+
+
+def live_rag_stages_enabled() -> bool:
+    """LIVE_RAG_STAGES가 0/false/off/no일 때만 끈다."""
+    return os.environ.get("LIVE_RAG_STAGES", "").strip().lower() not in ("0", "false", "off", "no")
+
+
+def observe_rag_stage(kind: str, data: dict) -> None:
+    """RAG TraceObserver. 정상 종료한 네 단계의 시간만 남기며, 음성 경로로 예외를 내보내지 않는다."""
+    try:
+        if kind != "stage_finished" or data.get("status") != "completed":
+            return
+        key = RAG_STAGE_KEYS.get(data.get("stage"))
+        turn = _rag_turn.get()
+        if key is not None and turn is not None:
+            live_store.record_rag_stage(*turn, key, data["duration_ms"])
+    except Exception:
+        logger.warning("live rag stage observer failed", exc_info=True)
+
+
+class LiveRagTurns:
+    """RAG 서비스를 감싸 이번 호출의 턴을 observe_rag_stage에 알린다."""
+
+    def __init__(self, rag) -> None:
+        self.rag = rag
+
+    def stream_answer(self, context, question, **options):
+        # async 함수로 바꾸면 안 된다. 호출한 턴 task에서 바로 설정해야 이후 task들이 값을 물려받는다.
+        try:
+            _rag_turn.set((context.ref.metadata.session_id, context.ref.turn_id))
+        except Exception:
+            _rag_turn.set(None)
+            logger.warning("live rag turn context failed", exc_info=True)
+        return self.rag.stream_answer(context, question, **options)
