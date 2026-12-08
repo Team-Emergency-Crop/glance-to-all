@@ -16,6 +16,10 @@ export interface LiveSnapshot {
 }
 
 const BARS = [
+  ["rag_decision_ms", "RAG · Decision Model"],
+  ["rag_rewrite_ms", "RAG · Query Rewriting"],
+  ["rag_retrieval_ms", "RAG · Retrieval"],
+  ["rag_generation_ms", "RAG · 최종 해설 생성(TTS 대기 포함)"],
   ["rag_first_text_ms", "RAG 첫 텍스트"],
   ["first_phrase_ms", "첫 구절 완성"],
   ["tts_first_chunk_ms", "TTS 첫 조각"],
