@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { LiveAudio } from "../src/live-audio.ts";
+import { barPercent, secondsLabel, statusLabel, timeAxis, timingBars, timingLabel, timingValue } from "../src/live-view.ts";
+import { deferred, flushAudio } from "./audio-context-fixture.mjs";
+
+test("milliseconds become second labels and bar lengths share one axis", () => {
+  assert.equal(secondsLabel(0), "0.0초");
+  assert.equal(secondsLabel(1260), "1.3초");
+  assert.deepEqual(timeAxis([]).ticks.map(tick => tick.label), ["0초", "0.2초", "0.4초", "0.6초", "0.8초", "1초"]);
+  assert.deepEqual(timeAxis([2300, 900]), {
+    max: 2500, ticks: [0, 500, 1000, 1500, 2000, 2500].map(ms => ({ ms, label: `${ms / 1000}초` })),
+  });
+  assert.equal(timeAxis([61000]).max, 80000);
+  assert.equal(barPercent(500, 2000), 25);
+  assert.equal(barPercent(0, 2000), 0);
+  assert.equal(barPercent(3000, 2000), 100);
+});
+
+test("representative bars stay independent and add STT only when measured", () => {
+  const bars = timingBars({ rag_first_text_ms: 800, server_first_audio_ms: 2100 }, "user_speech");
+  assert.deepEqual(bars.map(bar => [bar.key, bar.ms, bar.text]), [
+    ["rag_first_text_ms", 800, "0.8초"], ["first_phrase_ms", null, "측정 중"],
+    ["tts_first_chunk_ms", null, "측정 중"], ["server_first_audio_ms", 2100, "2.1초"],
+  ]);
+  const spoken = timingBars({ stt_ms: 640 }, "user_speech");
+  assert.equal(spoken.length, 5);
+  assert.deepEqual(spoken[4], { key: "stt_ms", label: "음성 인식(Core STT)", ms: 640, text: "0.6초" });
+});
+
+test("the prepared script note applies only to near-zero text stages of auto commentary", () => {
+  const timings = { rag_first_text_ms: 0.4, first_phrase_ms: 0, tts_first_chunk_ms: 0, server_first_audio_ms: 900 };
+  assert.deepEqual(timingBars(timings, "auto_commentary").map(bar => bar.text),
+    ["0.0초 (준비된 원고)", "0.0초 (준비된 원고)", "0.0초", "0.9초"]);
+  assert.deepEqual(timingBars(timings, "user_speech").map(bar => bar.text), ["0.0초", "0.0초", "0.0초", "0.9초"]);
+  assert.equal(timingBars({ rag_first_text_ms: 700 }, "auto_commentary")[0].text, "0.7초");
+});
+
+test("labels map known keys, keep unknown ones and do not treat counts as time", () => {
+  assert.equal(timingLabel("server_first_audio_ms"), "서버 첫 음성 송신 (턴 시작부터 누적)");
+  assert.equal(timingLabel("new_stage_ms"), "new_stage_ms");
+  assert.equal(timingLabel("constructor"), "constructor");
+  assert.equal(timingValue("tts_ms", 12.5), "12.5 ms");
+  assert.equal(timingValue("stt_drafts", 1), "1회");
+  assert.deepEqual([null, "completed", "cancelled", "error"].map(statusLabel), ["진행 중", "완료", "취소됨", "오류"]);
+});
+
+const snapshot = (chunks, { turn = "t1", status = null, session = "s1" } = {}) =>
+  ({ session_id: session, turn: { turn_id: turn, chunks, status } });
+
+function setup(fetchChunk) {
+  const requests = [];
+  const played = [];
+  let stops = 0;
+  const audio = new LiveAudio({
+    prepare() {}, play() {},
+    enqueue: items => played.push(...items.map(item => item.id)),
+    stop: () => { stops++; played.length = 0; },
+  }, async (turnId, seq, signal) => {
+    requests.push(`${turnId}/${seq}`);
+    return fetchChunk ? fetchChunk(turnId, seq, signal) : new Blob(["wav"]);
+  });
+  const update = async value => { audio.update(value); await flushAudio(); };
+  return { audio, requests, played, update, stops: () => stops };
+}
+
+test("chunks that existed when the page opened are skipped and later ones play in order", async () => {
+  const { audio, requests, played, update } = setup();
+  audio.enable();
+  await update(snapshot(3));
+  assert.deepEqual(requests, []);
+  await update(snapshot(5));
+  await update(snapshot(5, { status: "completed" }));
+  assert.deepEqual(requests, ["t1/3", "t1/4"]);
+  assert.deepEqual(played, ["s1/t1/3", "s1/t1/4"]);
+});
+
+test("a turn that starts after an empty first response plays from its first chunk", async () => {
+  const { audio, requests, update } = setup();
+  audio.enable();
+  await update({ session_id: null, turn: null });
+  await update(snapshot(2, { status: "completed" }));
+  assert.deepEqual(requests, ["t1/0", "t1/1"]);
+});
+
+test("a new turn or a cancelled or failed turn drops what was queued", async () => {
+  for (const status of ["cancelled", "error"]) {
+    const { audio, requests, played, update, stops } = setup();
+    audio.enable();
+    await update({ session_id: "s1", turn: null });
+    await update(snapshot(1));
+    let before = stops();
+    await update(snapshot(1, { turn: "t2" }));
+    assert.ok(stops() > before);
+    assert.deepEqual(played, ["s1/t2/0"]);
+    before = stops();
+    await update(snapshot(3, { turn: "t2", status }));
+    assert.ok(stops() > before);
+    assert.deepEqual(played, []);
+    assert.deepEqual(requests, ["t1/0", "t2/0"]);
+  }
+});
+
+test("chunks arriving while sound is off are never replayed", async () => {
+  const { audio, requests, played, update } = setup();
+  await update({ session_id: "s1", turn: null });
+  await update(snapshot(2));
+  audio.enable();
+  await update(snapshot(3));
+  assert.deepEqual(requests, ["t1/2"]);
+  audio.disable();
+  assert.deepEqual(played, []);
+  await update(snapshot(4));
+  audio.enable();
+  await update(snapshot(4));
+  assert.deepEqual(requests, ["t1/2"]);
+});
+
+test("a fetch that finishes after the turn changed is discarded", async () => {
+  const gate = deferred();
+  let signal;
+  const { audio, played, update } = setup((turnId, _seq, current) => {
+    if (turnId !== "t1") return new Blob(["new"]);
+    signal = current;
+    return gate.promise;
+  });
+  audio.enable();
+  await update({ session_id: "s1", turn: null });
+  await update(snapshot(1));
+  await update(snapshot(1, { turn: "t2" }));
+  assert.equal(signal.aborted, true);
+  gate.resolve(new Blob(["late"]));
+  await flushAudio();
+  assert.deepEqual(played, ["s1/t2/0"]);
+});
+
+test("a failed fetch is retried on the next poll and a missing chunk is skipped", async () => {
+  let failures = 1;
+  const { audio, requests, played, update } = setup((_turnId, seq) => {
+    if (failures-- > 0) throw new Error("offline");
+    return seq === 0 ? null : new Blob(["wav"]);
+  });
+  audio.enable();
+  await update({ session_id: "s1", turn: null });
+  await update(snapshot(2));
+  assert.deepEqual(played, []);
+  await update(snapshot(2));
+  assert.deepEqual(requests, ["t1/0", "t1/0", "t1/1"]);
+  assert.deepEqual(played, ["s1/t1/1"]);
+});
