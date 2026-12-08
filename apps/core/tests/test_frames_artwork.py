@@ -8,10 +8,12 @@ import grpc
 from fastapi.testclient import TestClient
 from glance.v1 import common_pb2, vision_pb2
 
-from glance_core.clients.vision import VisionReply
+from glance_core.clients.vision import VisionReply, parse_target, target_from_metadata
 from glance_core.main import app
+from glance_core.orchestration.live_state import live_store
 
 TIMINGS = {"decode": 2.0, "detect": 38.0, "embed": 25.3, "decide": 0.2, "total": 66.0}
+BOX = (0.25, 0.2, 0.75, 0.9, 0.91)
 
 
 class FakeVision:
@@ -22,7 +24,8 @@ class FakeVision:
         response = self.queue.pop(0)
         if isinstance(response, Exception):
             raise response
-        return VisionReply(response, TIMINGS if response.HasField("selected_artwork") else {})
+        selected = response.HasField("selected_artwork")
+        return VisionReply(response, TIMINGS if selected else {}, BOX if selected else None)
 
     async def close(self):
         pass
@@ -35,7 +38,9 @@ def recognized(artwork_id):
     )
 
 
-class FramesArtworkTest(unittest.TestCase):
+class FrameClientTest(unittest.TestCase):
+    """세션 하나와 가짜 Vision으로 /frames를 보내는 준비만 한다(테스트는 하위 클래스에)."""
+
     def setUp(self):
         # 이 파일은 3프레임 확정을 전제로 한다. 세션이 만들어질 때 환경 변수를 읽는다.
         patcher = mock.patch.dict(os.environ, {"ARTWORK_CONFIRM_FRAMES": "3"})
@@ -66,6 +71,9 @@ class FramesArtworkTest(unittest.TestCase):
         self.seq += 1
         self.assertEqual(reply.status_code, status_code)
         return reply
+
+
+class FramesArtworkTest(FrameClientTest):
 
     def test_three_same_artwork_frames_confirm_current(self):
         for _ in range(2):
@@ -122,3 +130,42 @@ class FramesArtworkTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveFrameTest(FrameClientTest):
+    """RECOGNIZED 프레임만 /live용 마지막 프레임으로 남고, 사진은 버전 주소로 받는다."""
+
+    def setUp(self):
+        super().setUp()
+        live_store.frame = None
+        self.addCleanup(setattr, live_store, "frame", None)
+
+    def test_recognized_frame_is_kept_with_box_and_served_by_version(self):
+        self.send(vision_pb2.RecognizeFrameResponse(outcome=vision_pb2.RECOGNITION_OUTCOME_NO_ARTWORK))
+        self.assertIsNone(self.client.get("/api/live/latest").json()["frame"])
+        self.send(vision_pb2.RecognizeFrameResponse(
+            outcome=vision_pb2.RECOGNITION_OUTCOME_RECOGNIZED,
+            selected_artwork=common_pb2.ArtworkRef(artwork_id="a", title="작품 A"),
+        ))
+        frame = self.client.get("/api/live/latest").json()["frame"]
+        self.assertEqual((frame["version"], frame["artwork_id"], frame["title"], frame["frame_seq"]), (1, "a", "작품 A", 1))
+        self.assertEqual(frame["box"], {"x1": 0.25, "y1": 0.2, "x2": 0.75, "y2": 0.9, "conf": 0.91})
+        image = self.client.get(frame["image"])
+        self.assertEqual((image.status_code, image.content), (200, b"\xff\xd8jpeg"))
+        self.assertEqual(image.headers["cache-control"], "no-store")
+        # 인식되지 않은 프레임은 마지막 인식 프레임을 바꾸지 않는다.
+        self.send(vision_pb2.RecognizeFrameResponse(outcome=vision_pb2.RECOGNITION_OUTCOME_UNCERTAIN))
+        self.assertEqual(self.client.get("/api/live/latest").json()["frame"]["version"], 1)
+        self.send(recognized("b"))
+        self.assertEqual(self.client.get("/api/live/latest").json()["frame"]["version"], 2)
+        self.assertEqual(self.client.get("/api/live/frame/1").status_code, 404)
+
+
+class TargetMetadataTest(unittest.TestCase):
+    def test_parses_valid_box_and_rejects_bad_values(self):
+        self.assertEqual(parse_target("0.1250,0.2000,0.6000,0.9000,0.912"), (0.125, 0.2, 0.6, 0.9, 0.912))
+        for bad in ("", "0.1,0.2,0.3", "0.5,0.2,0.4,0.9,0.9", "0.1,0.2,1.5,0.9,0.9", "a,b,c,d,e"):
+            self.assertIsNone(parse_target(bad))
+        self.assertEqual(target_from_metadata((("vision-timing", "total=1.0"), ("vision-target", "0,0,1,1,0.5"))),
+                         (0.0, 0.0, 1.0, 1.0, 0.5))
+        self.assertIsNone(target_from_metadata(None))

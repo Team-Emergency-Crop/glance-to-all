@@ -55,6 +55,10 @@ figcaption { font-size: clamp(1.4rem, 2.4vw, 2.1rem); font-weight: 700; text-ali
 
 .frame { grid-area: frame; display: flex; flex-direction: column; gap: .6rem; }
 #detection-frame { flex: 1; display: grid; place-items: center; min-height: 12rem; width: 100%; object-fit: contain; border: 2px dashed var(--line); border-radius: 8px; color: var(--muted); }
+#detection-frame .shot { position: relative; max-width: 100%; }
+#detection-frame .shot img { display: block; max-width: 100%; max-height: 60vh; border-radius: 6px; }
+#detection-frame .box { position: absolute; box-sizing: border-box; border: 3px solid #22c55e; border-radius: 2px; }
+#detection-frame .box-label { position: absolute; left: -3px; bottom: 100%; padding: .1rem .4rem; background: #22c55e; color: #08130b; font-size: .8rem; font-weight: 700; white-space: nowrap; }
 .narration { grid-area: narration; display: flex; flex-direction: column; gap: .5rem; }
 #transcript-title { font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
 #transcript { height: 16rem; overflow-y: auto; line-height: 1.75; font-size: 1.05rem; overflow-wrap: anywhere; }

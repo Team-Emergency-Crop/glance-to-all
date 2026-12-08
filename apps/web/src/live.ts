@@ -1,8 +1,8 @@
 import "./live.css";
 import { LiveAudio } from "./live-audio.ts";
 import {
-  barPercent, statusLabel, timeAxis, timingBars, timingLabel, timingValue, triggerLabel,
-  type LiveSnapshot, type LiveTurn,
+  barPercent, boxPercent, frameLabel, statusLabel, timeAxis, timingBars, timingLabel, timingValue, triggerLabel,
+  type LiveFrame, type LiveSnapshot, type LiveTurn,
 } from "./live-view.ts";
 import { PlaybackQueue } from "./playback/queue.ts";
 
@@ -63,6 +63,31 @@ function renderArtwork(artwork: LiveTurn["artwork"]): void {
   }
 }
 
+// 작품이 인식될 때만 버전이 바뀌므로, 사진은 버전이 바뀐 때에만 다시 받는다.
+let frameVersion = 0;
+function renderFrame(frame: LiveFrame | null | undefined): void {
+  const panel = el("detection-frame");
+  if (!frame) {
+    if (frameVersion !== 0 || !panel.textContent) { frameVersion = 0; panel.replaceChildren("작품 인식 대기 중"); }
+    return;
+  }
+  if (frame.version === frameVersion) return;
+  frameVersion = frame.version;
+  const shot = node("div", "shot");
+  const image = document.createElement("img");
+  image.src = frame.image;
+  image.alt = `${frame.title || frame.artwork_id} 인식 프레임`;
+  shot.append(image);
+  if (frame.box) {
+    const box = node("div", "box");
+    const at = boxPercent(frame.box);
+    Object.assign(box.style, { left: `${at.left}%`, top: `${at.top}%`, width: `${at.width}%`, height: `${at.height}%` });
+    box.append(node("span", "box-label", frameLabel(frame)));
+    shot.append(box);
+  }
+  panel.replaceChildren(shot);
+}
+
 function renderTranscript(text: string): void {
   const shown = transcript.textContent ?? "";
   if (text === shown) return;
@@ -108,7 +133,8 @@ function renderTimings(timings: Record<string, number>, trigger: string): void {
   }));
 }
 
-function render({ turn }: LiveSnapshot): void {
+function render({ turn, frame }: LiveSnapshot): void {
+  renderFrame(frame);
   el("empty").hidden = !!turn;
   el("board").hidden = !turn;
   setText(el("turn-status"), turn ? statusLabel(turn.status) : "-");

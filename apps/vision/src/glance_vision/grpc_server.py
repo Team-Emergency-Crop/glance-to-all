@@ -6,7 +6,7 @@ import grpc
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 
 from glance.v1 import vision_pb2_grpc
-from glance_vision.pipeline import TIMING_METADATA_KEY, VisionPipeline, format_timings
+from glance_vision.pipeline import TARGET_METADATA_KEY, TIMING_METADATA_KEY, VisionPipeline, format_target, format_timings
 
 
 class VisionService(vision_pb2_grpc.VisionServiceServicer):
@@ -22,11 +22,15 @@ class VisionService(vision_pb2_grpc.VisionServiceServicer):
             await context.abort(grpc.StatusCode.UNIMPLEMENTED, "Vision 모델을 불러오지 못해 인식할 수 없습니다.")
         try:
             # 추론(약 0.2초)은 CPU 작업이라 이벤트 루프를 막지 않도록 스레드에서 돌린다.
-            response, timings = await asyncio.to_thread(self.pipeline.recognize_with_timings, request)
+            response, timings, box = await asyncio.to_thread(self.pipeline.recognize_with_details, request)
         except ValueError as error:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
-        # 단계별 처리 시간은 개발용 측정값이라 응답 본문(proto)이 아닌 trailing metadata로 보낸다.
-        context.set_trailing_metadata(((TIMING_METADATA_KEY, format_timings(timings)),))
+        # 단계별 처리 시간과 S3 대상 박스는 개발·시연용 값이라 응답 본문(proto)이 아닌 trailing metadata로 보낸다.
+        metadata = [(TIMING_METADATA_KEY, format_timings(timings))]
+        target = format_target(box)
+        if target is not None:
+            metadata.append((TARGET_METADATA_KEY, target))
+        context.set_trailing_metadata(tuple(metadata))
         return response
 
 

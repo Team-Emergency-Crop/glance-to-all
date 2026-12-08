@@ -10,9 +10,32 @@ export interface LiveTurn {
   status: string | null;
 }
 
+/** 마지막으로 작품을 인식한 안경 프레임. box는 화면 비율(0~1) 좌표의 YOLO 대상 박스다. */
+export interface LiveFrame {
+  version: number;
+  artwork_id: string;
+  title: string | null;
+  box: { x1: number; y1: number; x2: number; y2: number; conf: number } | null;
+  image: string;
+}
+
 export interface LiveSnapshot {
   session_id: string | null;
   turn: LiveTurn | null;
+  frame?: LiveFrame | null;
+}
+
+/** 사진 위에 겹칠 박스 위치(%). 범위를 벗어난 값은 사진 안으로 자른다. */
+export function boxPercent(box: NonNullable<LiveFrame["box"]>): { left: number; top: number; width: number; height: number } {
+  const clip = (value: number) => Math.min(100, Math.max(0, value * 100));
+  const left = clip(box.x1), top = clip(box.y1);
+  return { left, top, width: Math.max(0, clip(box.x2) - left), height: Math.max(0, clip(box.y2) - top) };
+}
+
+/** 박스 위 이름표: 작품명과 검출 신뢰도. */
+export function frameLabel(frame: LiveFrame): string {
+  const name = frame.title || frame.artwork_id;
+  return frame.box ? `${name} · ${frame.box.conf.toFixed(2)}` : name;
 }
 
 const BARS = [

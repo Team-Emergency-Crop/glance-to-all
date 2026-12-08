@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LiveAudio } from "../src/live-audio.ts";
-import { barPercent, secondsLabel, statusLabel, timeAxis, timingBars, timingLabel, timingValue } from "../src/live-view.ts";
+import { barPercent, boxPercent, frameLabel, secondsLabel, statusLabel, timeAxis, timingBars, timingLabel, timingValue } from "../src/live-view.ts";
 import { deferred, flushAudio } from "./audio-context-fixture.mjs";
 
 test("milliseconds become second labels and bar lengths share one axis", () => {
@@ -178,4 +178,13 @@ test("a failed fetch is retried on the next poll and a missing chunk is skipped"
   await update(snapshot(2));
   assert.deepEqual(requests, ["t1/0", "t1/0", "t1/1"]);
   assert.deepEqual(played, ["s1/t1/1"]);
+});
+
+test("detection frame box becomes clipped percentages with a name and confidence label", () => {
+  assert.deepEqual(boxPercent({ x1: 0.25, y1: 0.2, x2: 0.75, y2: 0.9, conf: 0.912 }), { left: 25, top: 20, width: 50, height: 70 });
+  assert.deepEqual(boxPercent({ x1: -0.1, y1: 0.5, x2: 1.2, y2: 0.4, conf: 0.5 }), { left: 0, top: 50, width: 100, height: 0 });
+  const frame = { version: 1, artwork_id: "756_27555", title: "아테나/미네르바", image: "/api/live/frame/1",
+    box: { x1: 0, y1: 0, x2: 1, y2: 1, conf: 0.912 } };
+  assert.equal(frameLabel(frame), "아테나/미네르바 · 0.91");
+  assert.equal(frameLabel({ ...frame, title: null, box: null }), "756_27555");
 });
