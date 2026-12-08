@@ -38,6 +38,11 @@ export function frameLabel(frame: LiveFrame): string {
   return frame.box ? `${name} · ${frame.box.conf.toFixed(2)}` : name;
 }
 
+// 프레임 처리 시간. 질문 턴에는 질문 직전에 본 프레임의 값이 붙는다.
+const VISION_BARS = [
+  ["v_detect", "Vision · 인식(작품 검출)"],
+  ["v_embed", "Vision · 검색(대상 선택·크롭·임베딩·DB 검색)"],
+] as const;
 const BARS = [
   ["rag_decision_ms", "RAG · Decision Model"],
   ["rag_rewrite_ms", "RAG · Query Rewriting"],
@@ -58,7 +63,7 @@ const GLASSES_BARS = [
 const voiceLabel = (label: string): string => `Voice · ${label}`;
 
 const TIMING_LABELS: Record<string, string> = {
-  ...Object.fromEntries([...BARS, STT_BAR, SERVER_AUDIO_BAR]),
+  ...Object.fromEntries([...VISION_BARS, ...BARS, STT_BAR, SERVER_AUDIO_BAR]),
   stop_to_submit_ms: "질문 제출(안경 측정)",
   submit_to_first_audio_ms: "제출 → 첫 음성 수신(안경 측정)",
   submit_to_first_schedule_ms: "제출 → 첫 재생 예약(안경 측정)",
@@ -119,7 +124,9 @@ export function timingBars(timings: Record<string, number>, trigger: string): Ba
   });
   const shown = measured("stt_ms") === null ? BARS : [...BARS, STT_BAR];
   const [serverKey, serverLabel] = SERVER_AUDIO_BAR;
-  return [...shown.map(([key, label]) => bar(key, label)), ...glasses, bar(serverKey, voiceLabel(serverLabel))];
+  const frameNote = trigger === "user_speech" ? " (직전 프레임 기준)" : "";
+  const vision = VISION_BARS.map(([key, label]) => bar(key, label + frameNote));
+  return [...vision, ...shown.map(([key, label]) => bar(key, label)), ...glasses, bar(serverKey, voiceLabel(serverLabel))];
 }
 
 export function statusLabel(status: string | null): string {
