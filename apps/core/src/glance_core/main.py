@@ -265,6 +265,9 @@ async def recognize_frame(
         ) from error
     vision_ms = elapsed_ms(started)
     response = reply.response
+    if reply.timings:
+        # 이 프레임이 여는 자동해설 턴에도 붙도록 on_observation보다 먼저 남긴다.
+        live_store.record_frame_vision(session_id, frame_seq, reply.timings)
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
     change = session.artwork.observe(response.outcome, selected)
     if response.outcome == vision_pb2.RECOGNITION_OUTCOME_RECOGNIZED and selected is not None:

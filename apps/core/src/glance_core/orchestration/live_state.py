@@ -22,8 +22,13 @@ RAG_STAGE_KEYS = {
     "retrieval": "rag_retrieval_ms",
     "generation": "rag_generation_ms",
 }
+# Vision 단계 이름과 timings 키. embed는 대상 선택·크롭·임베딩·DB 검색을 합친 시간이다.
+VISION_STAGE_KEYS = {"detect": "v_detect", "embed": "v_embed"}
 # 서버 timings 밖에서 들어오는 값이라 서버 값을 갈아 끼울 때 남긴다.
-MERGED_KEYS = (*CLIENT_METRIC_KEYS, *RAG_STAGE_KEYS.values())
+MERGED_KEYS = (*CLIENT_METRIC_KEYS, *RAG_STAGE_KEYS.values(), *VISION_STAGE_KEYS.values())
+# 최근 프레임 Vision 값을 턴에 붙일 수 있는 시간과 보관할 세션 수.
+FRAME_VISION_TTL_SECONDS = 60.0
+MAX_VISION_SESSIONS = 32
 # 첫 음성이 나가기 전에 끝난 단계 값을 보관할 턴 수. 넘치면 오래된 턴부터 버린다.
 MAX_STAGE_TURNS = 32
 # stream_answer를 부른 턴 task의 (session_id, turn_id). 그 뒤에 만드는 task는 값을 복사해 간다.
@@ -64,6 +69,15 @@ class LiveFrame:
     at: float = field(default_factory=time.time)
 
 
+@dataclass(frozen=True)
+class FrameVision:
+    """세션의 가장 최근 프레임에서 받은 Vision 처리 시간. 프레임에는 turn_id가 없어 세션별로 둔다."""
+
+    frame_seq: int
+    timings: dict[str, float]
+    at: float
+
+
 class LiveStore:
     def record_frame(self, session_id, frame_seq, artwork_id, title, box, image: bytes) -> None:
         """요청 경로에서 부르므로 복사·인코딩 없이 참조만 바꾼다. 실패해도 인식 응답에 영향을 주지 않는다."""
@@ -79,6 +93,7 @@ class LiveStore:
         self.frame: LiveFrame | None = None
         self.turns: deque[LiveTurn] = deque(maxlen=MAX_TURNS)
         self.rag_stages: dict[tuple[str, str], dict[str, float]] = {}
+        self.frame_vision: dict[str, FrameVision] = {}
 
     def _turn(self, session_id: str, turn_id: str, trigger: str, artwork_id: str | None) -> LiveTurn:
         if session_id != self.session_id:
@@ -87,8 +102,40 @@ class LiveStore:
         if self.turns and self.turns[-1].turn_id == turn_id:
             return self.turns[-1]
         turn = LiveTurn(turn_id, trigger, artwork_id, timings=dict(self.rag_stages.get((session_id, turn_id), {})))
+        # 턴을 처음 기록할 때만 붙인다. 이미 있는 키는 덮어쓰지 않는다.
+        turn.timings = {**self._recent_vision(session_id), **turn.timings}
         self.turns.append(turn)
         return turn
+
+    def _recent_vision(self, session_id: str) -> dict[str, float]:
+        try:
+            latest = self.frame_vision.get(session_id)
+            if latest is None or time.monotonic() - latest.at > FRAME_VISION_TTL_SECONDS:
+                return {}
+            return dict(latest.timings)
+        except Exception:
+            logger.exception("live state frame vision lookup failed")
+            return {}
+
+    def record_frame_vision(self, session_id: str, frame_seq: int, timings) -> None:
+        """프레임 요청 경로에서 부른다. 0 이상의 유한한 숫자만 받으며 예외를 내보내지 않는다."""
+        try:
+            accepted = {
+                key: float(timings[stage])
+                for stage, key in VISION_STAGE_KEYS.items()
+                if isinstance(timings.get(stage), (int, float))
+                and not isinstance(timings[stage], bool)
+                and math.isfinite(timings[stage])
+                and timings[stage] >= 0
+            }
+            if not accepted:
+                return
+            self.frame_vision.pop(session_id, None)  # 다시 넣어 오래 안 쓴 세션이 먼저 밀려나게 한다.
+            self.frame_vision[session_id] = FrameVision(frame_seq, accepted, time.monotonic())
+            while len(self.frame_vision) > MAX_VISION_SESSIONS:
+                del self.frame_vision[next(iter(self.frame_vision))]
+        except Exception:
+            logger.exception("live state frame vision failed")
 
     def record_phrase(self, session_id, turn_id, trigger, artwork_id, text, timings, audio=None) -> None:
         try:
