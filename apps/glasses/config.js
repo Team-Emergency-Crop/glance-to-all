@@ -10,7 +10,7 @@ export const EARLY_SUBMIT = true;
 // Holds the first answer chunk up to this many ms until the next arrives, so "작- 품" plays smoothly (0 = off).
 export const HOLD_FIRST_MS = 700;
 // Early submit sends once the recognized text is unchanged for this many ms (lower = faster, more truncation risk).
-export const STABLE_MS = 150;
+export const STABLE_MS = 250;
 // Camera frame upload. Off by default; it also needs captureJpeg in camera.js.
 export const FRAMES_ENABLED = false;
 // Core HTTP address for frames; empty derives it from CORE_WS (wss://host/ws/session -> https://host).

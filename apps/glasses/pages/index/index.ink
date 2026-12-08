@@ -9,12 +9,12 @@ import { createFrameCaptureLoop } from '../../lib/frame-capture-loop.js';
 import { createAttentionFrameLoop, recognitionFetch } from '../../lib/attention-frame-loop.js';
 import { captureJpeg, closeCamera } from '../../camera.js';
 import { CORE_WS, METRICS_URL, INPUT_MODE, INCLUDE_TRANSCRIPT } from '../../config.js';
-// Optional flags: an older config.js without them uses the measured final setting (no cue, early submit, hold 700 ms, stable 150 ms).
+// Optional flags: an older config.js without them uses the measured final setting (no cue, early submit, hold 700 ms, stable 250 ms).
 import * as config from '../../config.js';
 const ACK_CUE = config.ACK_CUE === undefined ? false : config.ACK_CUE;
 const EARLY_SUBMIT = config.EARLY_SUBMIT !== false;
 const HOLD_FIRST_MS = Number.isFinite(config.HOLD_FIRST_MS) ? config.HOLD_FIRST_MS : 700;
-const STABLE_MS = Number.isFinite(config.STABLE_MS) ? config.STABLE_MS : 150;
+const STABLE_MS = Number.isFinite(config.STABLE_MS) ? config.STABLE_MS : 250;
 const FRAMES_ENABLED = config.FRAMES_ENABLED === true;
 // true: the camera opens only while the wearer aims (IMU attention gate). false or missing: fixed FRAME_INTERVAL_MS loop.
 const VISION_ATTENTION = config.VISION_ATTENTION === true;

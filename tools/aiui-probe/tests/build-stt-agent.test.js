@@ -16,7 +16,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.match(config, /ACK_CUE = false/);
     assert.match(config, /EARLY_SUBMIT = true/);
     assert.match(config, /HOLD_FIRST_MS = 700/);
-    assert.match(config, /STABLE_MS = 150/);
+    assert.match(config, /STABLE_MS = 250/);
     assert.match(config, /FRAMES_ENABLED = false/);
     assert.match(config, /FRAME_HTTP_URL = ""/);
     assert.match(config, /FRAME_INTERVAL_MS = 1000/);
@@ -58,7 +58,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.equal(callbacks.ackCue, false);
     assert.equal(callbacks.earlySubmit, true);
     assert.equal(callbacks.holdFirstMs, 700);
-    assert.equal(callbacks.stableMs, 150);
+    assert.equal(callbacks.stableMs, 250);
     callbacks.onChange({ part: "input", state: "recording" });
     callbacks.onChange({ part: "output", state: "receiving" });
     callbacks.onChange({ part: "session", state: "ready", sessionId: "s1" });
