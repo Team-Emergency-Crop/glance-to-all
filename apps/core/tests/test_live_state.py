@@ -1,5 +1,6 @@
 """실시간 지연 시간 페이지용 메모리 저장소와 읽기 전용 API를 확인한다. 네트워크는 쓰지 않는다."""
 
+import os
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from glance_core.api.live import router
+from glance_core.main import app
 from glance_core.orchestration.live_state import LiveStore
 
 
@@ -72,6 +74,84 @@ class LiveStoreTest(unittest.TestCase):
         with self.assertLogs(logger, "ERROR"):
             self.store.finish_turn("S1", "T1", "completed", {"stt_ms": None})
         self.assertFalse(self.store.turns[-1].done)
+
+
+class ClientMetricsTest(unittest.TestCase):
+    def setUp(self):
+        self.store = LiveStore()
+        record(self.store, timings={"tts_ms": 3})
+
+    def timings(self, index=-1):
+        return self.store.turns[index].timings
+
+    def test_merges_allowed_keys_into_server_timings(self):
+        self.store.record_client_metrics("S1", "T1", {
+            "stop_to_submit_ms": 640.25, "submit_to_first_schedule_ms": 0,
+        })
+        self.store.record_client_metrics("S1", "T1", {
+            "submit_to_first_audio_ms": 900, "aim_to_first_schedule_ms": 1200,
+        })
+        self.assertEqual(self.timings(), {
+            "tts_ms": 3.0, "stop_to_submit_ms": 640.25, "submit_to_first_schedule_ms": 0.0,
+            "submit_to_first_audio_ms": 900.0, "aim_to_first_schedule_ms": 1200.0,
+        })
+
+    def test_rejects_other_keys(self):
+        self.store.record_client_metrics("S1", "T1", {"tts_ms": 999, "total_ms": 5, "stt_ms": 1})
+        self.assertEqual(self.timings(), {"tts_ms": 3.0})
+
+    def test_rejects_invalid_values(self):
+        for value in (-1, -0.5, "12", None, True, False, float("nan"), float("inf")):
+            self.store.record_client_metrics("S1", "T1", {"stop_to_submit_ms": value})
+            self.assertEqual(self.timings(), {"tts_ms": 3.0}, repr(value))
+        self.store.record_client_metrics("S1", "T1", {"stop_to_submit_ms": -1, "submit_to_first_audio_ms": 7})
+        self.assertEqual(self.timings(), {"tts_ms": 3.0, "submit_to_first_audio_ms": 7.0})
+
+    def test_drops_when_turn_is_missing(self):
+        for session_id, turn_id in (("S1", "T9"), ("S1", None), ("S2", "T1")):
+            self.store.record_client_metrics(session_id, turn_id, {"stop_to_submit_ms": 1})
+        self.assertEqual((self.store.session_id, [t.turn_id for t in self.store.turns]), ("S1", ["T1"]))
+        self.assertEqual(self.timings(), {"tts_ms": 3.0})
+
+    def test_late_values_join_their_turn_after_newer_turns(self):
+        self.store.finish_turn("S1", "T1", "completed", {"server_elapsed_ms": 5})
+        record(self.store, turn_id="T2")
+        record(self.store, turn_id="T3")
+        self.store.record_client_metrics("S1", "T1", {"stop_to_submit_ms": 11})
+        self.assertEqual(self.timings(0), {"server_elapsed_ms": 5.0, "stop_to_submit_ms": 11.0})
+        self.assertEqual([self.timings(1), self.timings(2)], [{}, {}])
+        record(self.store, turn_id="T4")  # 최근 3턴만 보관하므로 T1은 밀려난다.
+        self.store.record_client_metrics("S1", "T1", {"stop_to_submit_ms": 22})
+        self.assertEqual([t.turn_id for t in self.store.turns], ["T2", "T3", "T4"])
+        self.assertEqual([t.timings for t in self.store.turns], [{}, {}, {}])
+
+    def test_later_server_timings_keep_client_values(self):
+        self.store.record_client_metrics("S1", "T1", {"stop_to_submit_ms": 11})
+        record(self.store, timings={"tts_ms": 4})
+        self.assertEqual(self.timings(), {"tts_ms": 4.0, "stop_to_submit_ms": 11.0})
+        self.store.finish_turn("S1", "T1", "cancelled", {"server_elapsed_ms": 5})
+        self.assertEqual(self.timings(), {"server_elapsed_ms": 5.0, "stop_to_submit_ms": 11.0})
+
+    def test_failure_is_logged_not_raised(self):
+        with self.assertLogs("glance_core.orchestration.live_state", "ERROR"):
+            self.store.record_client_metrics("S1", "T1", ["잘못된 형식"])
+        self.assertEqual(self.timings(), {"tts_ms": 3.0})
+
+
+class ClientMetricsSocketTest(unittest.TestCase):
+    def test_reaches_live_store_without_turn_record_db(self):
+        store = LiveStore()
+        with patch.dict(os.environ, {"TURN_RECORD_DB": ""}), patch("glance_core.main.live_store", store):
+            with TestClient(app) as client, client.websocket_connect("/ws/session") as ws:
+                self.assertIsNone(app.state.turn_recorder)
+                record(store, session_id=ws.receive_json()["session_id"])
+                ws.send_json({
+                    "type": "client_metrics", "turn_id": "T1", "input_mode": "aiui_stt", "status": "completed",
+                    "timings": {"stop_to_submit_ms": 640.25, "total_ms": 9},
+                })
+                ws.send_json({"type": "ping", "request_id": "sync"})
+                self.assertEqual(ws.receive_json()["request_id"], "sync")
+        self.assertEqual(store.turns[-1].timings, {"stop_to_submit_ms": 640.25})
 
 
 class LiveApiTest(unittest.TestCase):

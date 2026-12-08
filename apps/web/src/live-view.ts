@@ -19,12 +19,23 @@ const BARS = [
   ["rag_first_text_ms", "RAG 첫 텍스트"],
   ["first_phrase_ms", "첫 구절 완성"],
   ["tts_first_chunk_ms", "TTS 첫 조각"],
-  ["server_first_audio_ms", "서버 첫 음성 송신 (턴 시작부터 누적)"],
 ] as const;
 const STT_BAR = ["stt_ms", "음성 인식(Core STT)"] as const;
+const SERVER_AUDIO_BAR = ["server_first_audio_ms", "서버 첫 음성 송신 (턴 시작부터 누적)"] as const;
+// 안경 측정 대표 지표. parts가 둘이면 이어지는 두 구간이라 더한다.
+const GLASSES_BARS = [
+  { key: "tap_to_first_sound_ms", label: "두 번째 탭 → 첫 소리", parts: ["stop_to_submit_ms", "submit_to_first_schedule_ms"] },
+  { key: "stop_to_submit_ms", label: "질문 제출", parts: ["stop_to_submit_ms"] },
+  { key: "submit_to_first_audio_ms", label: "제출 → 첫 음성 수신", parts: ["submit_to_first_audio_ms"] },
+] as const;
+const voiceLabel = (label: string): string => `Voice · ${label}`;
 
 const TIMING_LABELS: Record<string, string> = {
-  ...Object.fromEntries([...BARS, STT_BAR]),
+  ...Object.fromEntries([...BARS, STT_BAR, SERVER_AUDIO_BAR]),
+  stop_to_submit_ms: "질문 제출(안경 측정)",
+  submit_to_first_audio_ms: "제출 → 첫 음성 수신(안경 측정)",
+  submit_to_first_schedule_ms: "제출 → 첫 재생 예약(안경 측정)",
+  aim_to_first_schedule_ms: "해설 시작(안경 측정)",
   tts_first_ms: "TTS 첫 구절 합성",
   tts_ms: "TTS 합성 누적",
   server_elapsed_ms: "서버 경과 시간",
@@ -66,13 +77,22 @@ export interface Bar { key: string; label: string; ms: number | null; text: stri
 
 /** 각 지표는 서로 독립이다. 구간 값과 누적 값을 더하지 않는다. */
 export function timingBars(timings: Record<string, number>, trigger: string): Bar[] {
-  const shown = Number.isFinite(timings.stt_ms) ? [...BARS, STT_BAR] : BARS;
-  return shown.map(([key, label]) => {
-    const ms = Number.isFinite(timings[key]) ? timings[key] : null;
+  const measured = (key: string): number | null => Number.isFinite(timings[key]) ? timings[key] : null;
+  const bar = (key: string, label: string, ms = measured(key)): Bar => {
     if (ms === null) return { key, label, ms, text: "측정 중" };
     const prepared = trigger === "auto_commentary" && PREPARED_KEYS.has(key) && ms < NEAR_ZERO_MS;
     return { key, label, ms, text: secondsLabel(ms) + (prepared ? " (준비된 원고)" : "") };
+  };
+  const glasses = GLASSES_BARS.map(({ key, label, parts }): Bar => {
+    const name = voiceLabel(`${label} (재생이 끝난 뒤 표시)`);
+    // 자동 해설은 질문을 제출하지 않는다.
+    if (trigger === "auto_commentary") return { key, label: name, ms: null, text: "해당 없음" };
+    const values = parts.map(measured);
+    return bar(key, name, values.includes(null) ? null : values.reduce<number>((sum, value) => sum + value!, 0));
   });
+  const shown = measured("stt_ms") === null ? BARS : [...BARS, STT_BAR];
+  const [serverKey, serverLabel] = SERVER_AUDIO_BAR;
+  return [...shown.map(([key, label]) => bar(key, label)), ...glasses, bar(serverKey, voiceLabel(serverLabel))];
 }
 
 export function statusLabel(status: string | null): string {
