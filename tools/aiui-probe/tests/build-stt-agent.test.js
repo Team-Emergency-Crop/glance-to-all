@@ -21,6 +21,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.match(config, /FRAME_HTTP_URL = ""/);
     assert.match(config, /FRAME_INTERVAL_MS = 1000/);
     assert.match(config, /VISION_ATTENTION = true/);
+    assert.match(config, /HUD_MODE = "demo"/);
     await access(join(target, "lib/ack-cue.js"));
     await access(join(target, "camera.js"));
     await access(join(target, "lib/recognition-input.js"));
@@ -164,11 +165,36 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.deepEqual(sensors.map(s => [s.kind, s.frequency]), [["accel", 100], ["gyro", 100]]);
     sensors[0].x = 0; sensors[0].y = 0; sensors[0].z = 9.8; sensors[0].listener();
     sensors[1].x = 0.1; sensors[1].y = 0; sensors[1].z = 0; sensors[1].listener();
+    // Demo HUD (default): artwork name from RECOGNIZED results only, one turn line, turn count, vision state.
+    assert.equal(gated.data.debug, false);
+    gatedChange({ part: "session", state: "ready", sessionId: "s2" });
+    assert.equal(gated.data.phase, "탭해서 질문하기");
+    loopOptions.onResult({ seq: 0, status: "sent", sinceAimMs: 300,
+      recognition: { outcome: "UNCERTAIN", artworkId: null, title: null } });
+    assert.equal(gated.data.artwork, "");
+    loopOptions.onResult({ seq: 1, status: "sent", sinceAimMs: 600,
+      recognition: { outcome: "RECOGNIZED", artworkId: "art_02", title: "아테나/미네르바" } });
+    assert.equal(gated.data.artwork, "아테나/미네르바");
+    loopOptions.onState({ state: "capturing", gate: "AIMING" });
+    assert.equal(gated.data.visionStatus, "촬영");
+    assert.equal(gated.data.phase, "작품 보는 중");
+    gatedChange({ part: "output", state: "receiving" });
+    assert.equal(gated.data.phase, "작품 해설 중");
+    assert.equal(gated.data.turnNo, 1);
+    gatedChange({ part: "output", state: "completed" });
+    loopOptions.onState({ state: "idle", gate: "IDLE" });
+    assert.equal(gated.data.phase, "탭해서 질문하기");
     // Microphone in use: sensors, loop and camera stop; idle input brings them back.
     gatedChange({ part: "input", state: "starting" });
+    assert.equal(gated.data.phase, "마이크 준비 중");
     gatedChange({ part: "input", state: "recording" }); // already paused
     assert.equal(gated.visionPaused, true);
     gatedChange({ part: "input", state: "idle", outcome: "submitted" });
+    assert.equal(gated.data.phase, "답변 준비 중");
+    gatedChange({ part: "output", state: "receiving" });
+    assert.equal(gated.data.phase, "답변 중");
+    assert.equal(gated.data.turnNo, 2);
+    gatedChange({ part: "output", state: "completed" });
     gatedChange({ part: "input", state: "idle" }); // already running
     // Hidden while paused: input ending does not restart Vision; onShow does.
     gatedChange({ part: "input", state: "recording" });
