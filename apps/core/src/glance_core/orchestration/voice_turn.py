@@ -20,6 +20,7 @@ from glance_core.api.events import (
     TurnEndPayload,
     build_server_event,
 )
+from glance_core.orchestration.live_state import live_store
 from glance_core.orchestration.rag_port import RagAnswerer, text_deltas
 from glance_core.orchestration.sessions import Session
 from glance_core.orchestration.tts_audio import TurnAudio
@@ -145,6 +146,7 @@ def _record_turn(
     종료 처리권(close_turn)을 가져온 쪽만 기록하므로 같은 턴이 두 번 저장되지 않고,
     기록기가 없어도 cancel_reasons 항목은 항상 정리된다.
     """
+    live_store.finish_turn(session.session_id, turn_id, outcome.value if outcome else "cancelled", timings.snapshot())
     closed = session.close_turn(turn_id)
     if closed is None or recorder is None:
         return
@@ -353,6 +355,10 @@ async def _deliver(
                     first_sent_at = monotonic()
                 with _at_stage("send"):
                     await send_binary(pack_audio_frame(session.session_id, turn_id, chunks, phrase, timings.snapshot()))
+                live_store.record_phrase(
+                    session.session_id, turn_id, trace.trigger, trace.artwork_id,
+                    phrase.text, timings.snapshot(), phrase.audio.data,
+                )
                 if session.tts_audio is not None:
                     sent_audio.append(phrase.audio.data)
                 chunks += 1
