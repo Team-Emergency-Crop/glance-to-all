@@ -10,6 +10,8 @@
         root * /srv
         @docent path /docent /docent/
         rewrite @docent /docent.html
+        @live path /live /live/
+        rewrite @live /live.html
         @audioLab path /audio_lab /audio_lab/
         rewrite @audioLab /audio-lab.html
         @visionLab path /vision_lab /vision_lab/

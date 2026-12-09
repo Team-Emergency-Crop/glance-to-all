@@ -10,6 +10,7 @@ import grpc
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from google.protobuf.json_format import MessageToDict
+from glance.v1 import vision_pb2
 from pydantic import BaseModel, ValidationError
 
 from glance_core.api.docent import router as docent_router
@@ -35,6 +36,7 @@ from glance_core.api.events import (
     build_server_event,
     client_event_adapter,
 )
+from glance_core.api.live import router as live_router
 from glance_core.api.turn_records import router as turn_records_router
 from glance_core.clients.fake_vision import FakeVision
 from glance_core.clients.vision import TIMING_STAGES, VisionClient
@@ -46,7 +48,14 @@ from glance_core.orchestration.candidate_audio import (
     candidate_stt_timeout,
     early_stt_enabled,
 )
+from glance_core.orchestration.live_state import (
+    LiveRagTurns,
+    live_rag_stages_enabled,
+    live_store,
+    observe_rag_stage,
+)
 from glance_core.orchestration.sessions import SessionStore
+from glance_core.orchestration.frame_store import FrameSaver, SavedFrame
 from glance_core.orchestration.tts_audio import TtsAudioWriter
 from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecorder
 from glance_core.orchestration.voice_turn import default_phrase_settings, run_transcribed_turn, run_voice_turn
@@ -98,7 +107,11 @@ async def lifespan(app: FastAPI):
     rag_stack = AsyncExitStack()
     app.state.rag = None
     try:
-        app.state.rag = await rag_stack.enter_async_context(open_rag(ARTWORK_TO_RECORD_IDS))
+        stages = live_rag_stages_enabled()
+        rag = await rag_stack.enter_async_context(
+            open_rag(ARTWORK_TO_RECORD_IDS, observer=observe_rag_stage if stages else None)
+        )
+        app.state.rag = LiveRagTurns(rag) if stages else rag
     except Exception as error:
         # 키·URL 값이 섞일 수 있는 예외 메시지는 남기지 않고 종류·원인 클래스·상태코드만 기록한다.
         logger.error("RAG를 시작하지 못했습니다(%s). RAG 없이 기동합니다.", describe_failure(error))
@@ -124,6 +137,12 @@ async def lifespan(app: FastAPI):
     except Exception as error:
         logger.warning("TTS 음성 저장을 시작하지 못했습니다(%s). 저장 없이 기동합니다.", type(error).__name__)
         app.state.tts_audio = None
+    # FRAME_SAVE_DIR가 비면 프레임을 저장하지 않는다(갤러리 보강용으로 잠시만 켠다).
+    try:
+        app.state.frame_saver = FrameSaver.from_env()
+    except Exception as error:
+        logger.warning("프레임 저장을 시작하지 못했습니다(%s). 저장 없이 기동합니다.", type(error).__name__)
+        app.state.frame_saver = None
 
     # [RAG 실험실] 설정·DB 미준비는 실험실 상태에서 표시하며 Core 기동은 유지합니다.
     app.state.rag_lab = await LabRuntime.from_env()
@@ -163,6 +182,7 @@ app = FastAPI(title="Glance-To-All Core", version="0.1.0", lifespan=lifespan)
 # [RAG 실험실] 경로 등록. 기존 /ws/session 이벤트 계약은 사용하지 않습니다.
 app.include_router(rag_lab_router)
 app.include_router(docent_router)
+app.include_router(live_router)
 app.include_router(turn_records_router)
 
 
@@ -234,9 +254,8 @@ async def recognize_frame(
         return (time.perf_counter() - since) * 1000
 
     try:
-        reply = await request.app.state.vision.recognize(
-            session_id, str(uuid4()), frame_seq, bytes(image)
-        )
+        jpeg = bytes(image)
+        reply = await request.app.state.vision.recognize(session_id, str(uuid4()), frame_seq, jpeg)
     except grpc.aio.AioRpcError as error:
         vision_ms = elapsed_ms(started)
         status = {
@@ -253,8 +272,21 @@ async def recognize_frame(
         ) from error
     vision_ms = elapsed_ms(started)
     response = reply.response
+    if reply.timings:
+        # 이 프레임이 여는 자동해설 턴에도 붙도록 on_observation보다 먼저 남긴다.
+        live_store.record_frame_vision(session_id, frame_seq, reply.timings)
+    frame_saver = getattr(request.app.state, "frame_saver", None)
+    if frame_saver is not None:
+        frame_saver.save(SavedFrame(session_id, frame_seq, jpeg, {
+            "outcome": vision_pb2.RecognitionOutcome.Name(response.outcome).removeprefix("RECOGNITION_OUTCOME_"),
+            "candidates": [{"artwork_id": c.artwork.artwork_id, "score": round(c.similarity_score, 4)}
+                           for c in response.candidates],
+            "target_box": reply.target_box, "model_version": response.model_version}))
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
     change = session.artwork.observe(response.outcome, selected)
+    if response.outcome == vision_pb2.RECOGNITION_OUTCOME_RECOGNIZED and selected is not None:
+        # /live 시연 화면용 마지막 인식 프레임. 이미 받은 바이트의 참조만 바꾸며 그리기·인코딩은 브라우저가 한다.
+        live_store.record_frame(session_id, frame_seq, selected.artwork_id, selected.title, reply.target_box, jpeg)
     session.invalidate_stale_candidate()  # 작품이 바뀌면 후보 발화(수신·판별 중 포함)를 폐기한다.
     # 자동해설은 WebSocket 연결이 붙인 실행기가 처리한다.
     if session.auto is not None:
@@ -430,7 +462,8 @@ async def session_socket(websocket: WebSocket):
                     )
                 )
             elif isinstance(event, ClientMetricsEvent):
-                # 측정 기록만 남기고 턴 상태는 바꾸지 않는다. 기록 DB가 없으면 버린다(응답 없음).
+                # 측정 기록만 남기고 턴 상태는 바꾸지 않는다(응답 없음). 기록 DB가 없으면 DB 저장은 버린다.
+                live_store.record_client_metrics(session.session_id, event.turn_id, event.timings)
                 recorder = getattr(websocket.app.state, "turn_recorder", None)
                 if recorder is not None:
                     recorder.record(ClientMetricsRecord(

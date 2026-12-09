@@ -1,0 +1,97 @@
+:root {
+  font-family: "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  color: #172d25; background: #f6f8f4; font-synthesis: none;
+  --green: #214e41; --line: #d6e0d5; --muted: #52675c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+h1, h2, p, figure, dl, dd, ul { margin: 0; padding: 0; }
+h1 { font-size: 1.25rem; }
+h2 { font-size: .95rem; color: var(--muted); }
+.wrap { width: min(1440px, 94%); margin-inline: auto; }
+.masthead { background: #1c4137; color: white; }
+.topbar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.2rem; padding-block: .7rem; }
+.states { display: flex; flex-wrap: wrap; gap: .5rem; margin-left: auto; }
+.states div { display: flex; align-items: center; gap: .4rem; font-size: .85rem; }
+.states dd { padding: .2rem .65rem; border-radius: 999px; background: white; color: #172d25; font-weight: 650; }
+.states dd[data-status="completed"] { background: #d8efd3; }
+.states dd[data-status="running"] { background: #dcebfa; }
+.states dd[data-status="cancelled"] { background: #fbeac2; }
+.states dd[data-status="error"] { background: #f9d6d2; }
+button { font: inherit; min-height: 44px; padding-inline: 1.1rem; border: 0; border-radius: 8px; background: #cce4be; color: #172d25; font-weight: 650; cursor: pointer; }
+button[aria-pressed="true"] { background: white; }
+.topbar a { color: white; font-size: .95rem; }
+button:focus-visible, a:focus-visible, summary:focus-visible, #transcript:focus-visible { outline: 3px solid #48816c; outline-offset: 3px; }
+main { padding-block: 1rem 2rem; }
+#sound-status { color: #8a2c1f; margin-bottom: .5rem; }
+#sound-status:empty { display: none; }
+#empty { padding: 5rem 1rem; text-align: center; color: var(--muted); }
+
+.grid {
+  display: grid; gap: 1rem;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 4fr);
+  grid-template-areas: "artwork chart chart" "artwork frame narration";
+}
+.panel { min-width: 0; padding: 1rem; background: white; border: 1px solid var(--line); border-radius: 12px; }
+.artwork { grid-area: artwork; display: flex; flex-direction: column; gap: .8rem; }
+.mat { flex: 1; display: grid; place-items: center; min-height: 20rem; background: #edf1ea; border-radius: 8px; color: var(--muted); }
+.mat img { max-width: 100%; max-height: 70vh; object-fit: contain; }
+figcaption { font-size: clamp(1.4rem, 2.4vw, 2.1rem); font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+
+.chart { grid-area: chart; }
+#bars { list-style: none; margin-top: .6rem; }
+.bar-row { display: grid; grid-template-columns: minmax(7rem, 15rem) minmax(0, 1fr) minmax(5rem, 11rem); align-items: center; gap: .75rem; min-height: 2.3rem; }
+.bar-label { font-size: .88rem; }
+/* 눈금선은 축 라벨과 같은 간격으로 그린다. */
+.track { height: 100%; display: flex; align-items: center; border-right: 1px solid var(--line); background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px var(--step)); }
+/* 0에 가까운 값도 막대가 보이도록 최소 너비를 둔다. */
+.fill { display: block; min-width: 3px; height: 1.1rem; border-radius: 0 4px 4px 0; background: var(--green); transition: width .2s ease-out; }
+.bar-value { font-size: .9rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pending { color: var(--muted); font-weight: 400; }
+.axis { min-height: 1.4rem; padding-inline: .8rem; }
+/* 파트별 묶음: 연한 배경으로 나누고, 막대 칸은 가로축과 같은 안쪽 여백을 둔다. */
+.bar-group { list-style: none; margin-bottom: .55rem; padding: .45rem .8rem .35rem; border-radius: 10px; border: 1px solid transparent; }
+.bar-group[data-part="perceived"] { background: #fff5e3; border-color: #f4dfb5; }
+.bar-group[data-part="vision"] { background: #eef4fc; }
+.bar-group[data-part="rag"] { background: #f4f0fb; }
+.bar-group[data-part="voice"] { background: #edf6ef; }
+.group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .7rem; margin-bottom: .1rem; }
+.group-head h3 { font-size: .92rem; color: var(--green); }
+.group-note { font-size: .76rem; color: var(--muted); }
+.group-rows { list-style: none; }
+#ticks { grid-column: 2; position: relative; height: 1.2rem; font-size: .75rem; color: var(--muted); }
+#ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+
+.frame { grid-area: frame; display: flex; flex-direction: column; gap: .6rem; }
+#detection-frame { flex: 1; display: grid; place-items: center; min-height: 12rem; width: 100%; object-fit: contain; border: 2px dashed var(--line); border-radius: 8px; color: var(--muted); }
+#detection-frame .shot { position: relative; max-width: 100%; }
+#detection-frame .shot img { display: block; max-width: 100%; max-height: 60vh; border-radius: 6px; }
+#detection-frame .box { position: absolute; box-sizing: border-box; border: 3px solid #22c55e; border-radius: 2px; }
+#detection-frame .box-label { position: absolute; left: -3px; bottom: 100%; padding: .1rem .4rem; background: #22c55e; color: #08130b; font-size: .8rem; font-weight: 700; white-space: nowrap; }
+.narration { grid-area: narration; display: flex; flex-direction: column; gap: .5rem; }
+#transcript-title { font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
+#transcript { height: 16rem; overflow-y: auto; line-height: 1.75; font-size: 1.05rem; overflow-wrap: anywhere; }
+.added { animation: appear .25s ease-out; }
+@keyframes appear { from { opacity: .2; } }
+
+details { margin-top: 1rem; }
+summary { cursor: pointer; font-weight: 650; }
+table { width: 100%; margin-top: .8rem; border-collapse: collapse; font-size: .9rem; }
+th, td { padding: .45rem .5rem; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
+thead th { color: var(--muted); }
+td { text-align: right; font-variant-numeric: tabular-nums; }
+thead th:last-child { text-align: right; }
+
+@media (max-width: 900px) {
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "artwork" "chart" "frame" "narration"; }
+  .bar-row { grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .75rem; padding-block: .25rem; }
+  .bar-label { grid-column: 1; }
+  .bar-value { grid-column: 2; grid-row: 1; }
+  .track { grid-column: 1 / -1; height: 1.4rem; }
+  #ticks { grid-column: 1 / -1; margin-inline: .8rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fill { transition: none; }
+  .added { animation: none; }
+}

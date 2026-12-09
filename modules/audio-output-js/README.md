@@ -79,7 +79,7 @@ sendEvent는 동기 함수여야 하며 원래 연결에 송신하거나 false/�
 
 ## 상태·용량·정리
 
-`snapshot()`은 `state`(idle/receiving/draining/completed/cancelled/error/disposed), `playbackState`(idle/ready/paused/blocked), ref, 받은/완료 개수, totalChunks, heldBytes, pendingCount, scheduledCount, underrunCount, error, notificationError를 반환한다. ready는 AudioContext의 실행 상태이며 스피커에서 소리가 나는 순간을 뜻하지 않는다. completed는 로컬 정상 재생 완료이고 Core 접수 ACK는 아니다.
+`snapshot()`은 `state`(idle/receiving/draining/completed/cancelled/error/disposed), `playbackState`(idle/ready/paused/blocked), ref, 받은/완료 개수, totalChunks, heldBytes, pendingCount, scheduledCount, underrunCount, error, notificationError, caption을 반환한다. `caption`은 지금 재생 중인(아직 끝나지 않은 첫 예약) 청크의 헤더 `text`이며, 없거나 일시정지·턴 종료면 `null`이다. ready는 AudioContext의 실행 상태이며 스피커에서 소리가 나는 순간을 뜻하지 않는다. completed는 로컬 정상 재생 완료이고 Core 접수 ACK는 아니다.
 
 `prepare/resume`가 차단되면 받은 PCM을 유지한다. 화면에서 재생 재시도를 제공하며 재시도에 STT/TTS를 다시 호출하지 않는다. pause는 전용 출력 Context를 suspend하므로 마이크용 Context와 공유하지 않는다. dispose는 source를 정리하고 Context를 닫는다. 현재 턴을 바꾸기 전에 예약 source를 모두 무효화하므로 늦은 ended가 다음 턴을 완료하지 않는다.
 

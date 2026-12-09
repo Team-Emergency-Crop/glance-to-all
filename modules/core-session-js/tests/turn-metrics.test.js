@@ -47,3 +47,30 @@ test("bounded history reports evictions and opt-in transcripts", () => {
   assert.equal(m.records()[0].transcript, "질문");
   assert.equal(m.evictedCount(), 1);
 });
+
+test("perceived commentary start runs from the recognizing aim to the first scheduled sound, in either event order", () => {
+  let clock = 0;
+  const m = createTurnMetrics({ now: () => clock });
+  const at = (time, event) => { clock = time; m.observe({ sessionId: "s", ...event }); };
+  // Frame response first: the aim began 900 ms before the recognized result reached the page.
+  at(1000, { type: "aim_recognized", sinceAimMs: 900, artworkId: "a" });
+  at(1050, { type: "turn_start", turnId: "t1", trigger: "auto_commentary", artworkId: "a" });
+  at(1500, { type: "audio_received", turnId: "t1", index: 0 });
+  at(1600, { type: "audio_scheduled", turnId: "t1", leadMs: 200 });
+  at(9000, { type: "output_completed", turnId: "t1", receivedCount: 1 });
+  // turn_start first: Core announced the commentary before this frame's response arrived.
+  at(20000, { type: "turn_start", turnId: "t2", trigger: "auto_commentary", artworkId: "b" });
+  at(20100, { type: "aim_recognized", sinceAimMs: 600, artworkId: "b" });
+  at(20900, { type: "audio_scheduled", turnId: "t2", leadMs: 0 });
+  at(25000, { type: "output_completed", turnId: "t2", receivedCount: 1 });
+  // A question turn, another artwork's aim, or a stale aim never gets the value.
+  at(26000, { type: "aim_recognized", sinceAimMs: 100, artworkId: "c" });
+  at(26100, { type: "turn_start", turnId: "t3", trigger: "auto_commentary", artworkId: "d" });
+  at(26200, { type: "audio_scheduled", turnId: "t3", leadMs: 0 });
+  at(26300, { type: "output_completed", turnId: "t3", receivedCount: 1 });
+  at(90000, { type: "turn_start", turnId: "t4", trigger: "auto_commentary", artworkId: "c" });
+  at(90100, { type: "audio_scheduled", turnId: "t4", leadMs: 0 });
+  at(90200, { type: "output_completed", turnId: "t4", receivedCount: 1 });
+  at(90300, { type: "aim_recognized", sinceAimMs: -5 });
+  assert.deepEqual(m.records().map(r => r.client.aim_to_first_schedule_ms), [1700, 1400, undefined, undefined]);
+});

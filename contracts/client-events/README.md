@@ -66,6 +66,8 @@
 | `error` | `code`, `message`, `turn_id?`, `client_utterance_id?`, `retryable`, `stage?`, `artwork_id?`, `timings?` | 구현. 지원하지 않는 이벤트는 `UNSUPPORTED_EVENT` |
 | `candidate_result` | `client_utterance_id`, `held_turn_id?`, `result`(`request`\|`ignore`\|`uncertain`\|`error`), `reason?`, `timings?` | 후보 판정 완료 시 전송 |
 
-음성은 별도 binary 프레임이다: `[4바이트 헤더 길이(빅엔디안)][UTF-8 JSON 헤더][WAV]`. 헤더에는 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_hz`, `sample_count`, `duration_ms`, `timings?`가 있다.
+음성은 별도 binary 프레임이다: `[4바이트 헤더 길이(빅엔디안)][UTF-8 JSON 헤더][WAV]`. 헤더에는 `session_id`, `turn_id`, `chunk_seq`, `mime_type`, `sample_rate_hz`, `sample_count`, `duration_ms`, `text?`, `timings?`가 있다.
+`text`는 그 청크가 읽는 구절(자막용, 앞뒤 공백 제거·최대 300자)이며 비어 있으면 생략한다. Core는 헤더를 ASCII JSON으로 보낸다(한글은 `\uXXXX`).
+TextDecoder가 없는 안경 런타임이 ASCII 헤더만 해석하기 때문이며, 받는 쪽은 일반 JSON 해석으로 원래 문자열을 얻는다. 모르는 필드는 무시한다.
 
 `client_utterance_id`는 Web, `turn_id`·작품 문맥 버전은 Core가 부여한다.

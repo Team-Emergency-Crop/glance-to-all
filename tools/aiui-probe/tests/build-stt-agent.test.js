@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { mkdtemp, readFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -16,11 +16,12 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.match(config, /ACK_CUE = false/);
     assert.match(config, /EARLY_SUBMIT = true/);
     assert.match(config, /HOLD_FIRST_MS = 700/);
-    assert.match(config, /STABLE_MS = 150/);
+    assert.match(config, /STABLE_MS = 250/);
     assert.match(config, /FRAMES_ENABLED = false/);
     assert.match(config, /FRAME_HTTP_URL = ""/);
     assert.match(config, /FRAME_INTERVAL_MS = 1000/);
     assert.match(config, /VISION_ATTENTION = true/);
+    assert.match(config, /HUD_MODE = "demo"/);
     await access(join(target, "lib/ack-cue.js"));
     await access(join(target, "camera.js"));
     await access(join(target, "lib/recognition-input.js"));
@@ -58,7 +59,7 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.equal(callbacks.ackCue, false);
     assert.equal(callbacks.earlySubmit, true);
     assert.equal(callbacks.holdFirstMs, 700);
-    assert.equal(callbacks.stableMs, 150);
+    assert.equal(callbacks.stableMs, 250);
     callbacks.onChange({ part: "input", state: "recording" });
     callbacks.onChange({ part: "output", state: "receiving" });
     callbacks.onChange({ part: "session", state: "ready", sessionId: "s1" });
@@ -68,6 +69,33 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     screen.onKeyDown({ code: "Enter", repeat: false, preventDefault() {} });
     screen.onKeyUp({ code: "Enter", preventDefault() {} });
     screen.onKeyDown({ code: "Enter", repeat: true, preventDefault() {} });
+    // Long press (onVoiceWakeup 'assistant') toggles subtitles; a repeat within 1 s is the same press.
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10_000 });
+    try {
+      let prevented = 0;
+      const press = () => screen.onVoiceWakeup({ keyword: "assistant", preventDefault() { prevented++; } });
+      callbacks.onChange({ part: "output", state: "draining", caption: "첫 문장." });
+      assert.equal(screen.data.caption, ""); // off by default
+      press(); press();
+      assert.equal(prevented, 2);
+      assert.equal(screen.data.captionOn, true);
+      assert.equal(screen.data.caption, "자막 켜짐");
+      mock.timers.tick(1500);
+      assert.equal(screen.data.caption, "첫 문장.");
+      callbacks.onChange({ part: "output", state: "draining", caption: "둘째 문장." });
+      assert.equal(screen.data.caption, "둘째 문장.");
+      callbacks.onChange({ part: "output", state: "completed", caption: null });
+      assert.equal(screen.data.caption, "");
+      mock.timers.tick(1000);
+      press();
+      assert.equal(screen.data.captionOn, false);
+      assert.equal(screen.data.caption, "자막 꺼짐");
+      mock.timers.tick(1500);
+      callbacks.onChange({ part: "output", state: "draining", caption: "셋째 문장." });
+      assert.equal(screen.data.caption, "");
+      screen.onVoiceWakeup({ keyword: "other", preventDefault() { prevented++; } });
+      assert.equal(prevented, 3);
+    } finally { mock.timers.reset(); }
     screen.onHide();
     assert.equal(taps, 1); assert.equal(connects, 1); assert.equal(disconnected, 1); assert.equal(closed, 1);
 
@@ -114,10 +142,12 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     }
     let loopOptions;
     let gatedChange;
+    const aims = [];
     const gated = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config",
       "createFrameUploader", "httpBaseFromCoreWs", "createFrameCaptureLoop", "createAttentionFrameLoop", "recognitionFetch",
       "captureJpeg", "closeCamera", "Accelerometer", "Gyroscope", script)({}, options => (gatedChange = options.onChange, { connect() {},
-      session: { snapshot: () => ({ state: "ready", sessionId: null }) }, disconnect() {}, dispose() {} }),
+      session: { snapshot: () => ({ state: "ready", sessionId: null }) }, disconnect() {}, dispose() {},
+      metrics: { observe: event => aims.push(event) } }),
     "wss://host/ws/session", "", "aiui_stt", false, gatedConfig,
     options => { glog.push(typeof options.fetch === "function" ? "uploader wrapped" : "uploader plain"); return { setSession() {} }; },
     () => "https://host",
@@ -137,11 +167,38 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     assert.deepEqual(sensors.map(s => [s.kind, s.frequency]), [["accel", 100], ["gyro", 100]]);
     sensors[0].x = 0; sensors[0].y = 0; sensors[0].z = 9.8; sensors[0].listener();
     sensors[1].x = 0.1; sensors[1].y = 0; sensors[1].z = 0; sensors[1].listener();
+    // Demo HUD (default): artwork name from RECOGNIZED results only, one turn line, turn count, vision state.
+    assert.equal(gated.data.debug, false);
+    gatedChange({ part: "session", state: "ready", sessionId: "s2" });
+    assert.equal(gated.data.phase, "탭해서 질문하기");
+    loopOptions.onResult({ seq: 0, status: "sent", sinceAimMs: 300,
+      recognition: { outcome: "UNCERTAIN", artworkId: null, title: null } });
+    assert.equal(gated.data.artwork, "");
+    loopOptions.onResult({ seq: 1, status: "sent", sinceAimMs: 600,
+      recognition: { outcome: "RECOGNIZED", artworkId: "art_02", title: "아테나/미네르바" } });
+    assert.equal(gated.data.artwork, "아테나/미네르바");
+    // Only the recognized frame's aim goes to the turn metrics (perceived commentary start).
+    assert.deepEqual(aims, [{ type: "aim_recognized", sessionId: null, sinceAimMs: 600, artworkId: "art_02" }]);
+    loopOptions.onState({ state: "capturing", gate: "AIMING" });
+    assert.equal(gated.data.visionStatus, "촬영");
+    assert.equal(gated.data.phase, "작품 보는 중");
+    gatedChange({ part: "output", state: "receiving" });
+    assert.equal(gated.data.phase, "작품 해설 중");
+    assert.equal(gated.data.turnNo, 1);
+    gatedChange({ part: "output", state: "completed" });
+    loopOptions.onState({ state: "idle", gate: "IDLE" });
+    assert.equal(gated.data.phase, "탭해서 질문하기");
     // Microphone in use: sensors, loop and camera stop; idle input brings them back.
     gatedChange({ part: "input", state: "starting" });
+    assert.equal(gated.data.phase, "마이크 준비 중");
     gatedChange({ part: "input", state: "recording" }); // already paused
     assert.equal(gated.visionPaused, true);
     gatedChange({ part: "input", state: "idle", outcome: "submitted" });
+    assert.equal(gated.data.phase, "답변 준비 중");
+    gatedChange({ part: "output", state: "receiving" });
+    assert.equal(gated.data.phase, "답변 중");
+    assert.equal(gated.data.turnNo, 2);
+    gatedChange({ part: "output", state: "completed" });
     gatedChange({ part: "input", state: "idle" }); // already running
     // Hidden while paused: input ending does not restart Vision; onShow does.
     gatedChange({ part: "input", state: "recording" });
