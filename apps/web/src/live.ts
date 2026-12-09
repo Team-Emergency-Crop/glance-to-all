@@ -1,8 +1,8 @@
 import "./live.css";
 import { LiveAudio } from "./live-audio.ts";
 import {
-  barPercent, boxPercent, frameLabel, statusLabel, timeAxis, timingBars, timingLabel, timingValue, triggerLabel,
-  type LiveFrame, type LiveSnapshot, type LiveTurn,
+  barPercent, boxPercent, frameLabel, statusLabel, timeAxis, timingGroups, timingLabel, timingValue, triggerLabel,
+  type Bar, type LiveFrame, type LiveSnapshot, type LiveTurn,
 } from "./live-view.ts";
 import { PlaybackQueue } from "./playback/queue.ts";
 
@@ -104,9 +104,9 @@ function renderTimings(timings: Record<string, number>, trigger: string): void {
   if (signature === drawn) return;
   drawn = signature;
 
-  const bars = timingBars(timings, trigger);
-  const axis = timeAxis(bars.flatMap(bar => bar.ms ?? []));
-  el("bars").replaceChildren(...bars.map(bar => {
+  const groups = timingGroups(timings, trigger);
+  const axis = timeAxis(groups.flatMap(group => group.bars.flatMap(bar => bar.ms ?? [])));
+  const barRow = (bar: Bar) => {
     const row = node("li", "bar-row");
     const track = node("div", "track");
     track.style.setProperty("--step", `${100 / (axis.ticks.length - 1)}%`);
@@ -118,6 +118,18 @@ function renderTimings(timings: Record<string, number>, trigger: string): void {
     }
     row.append(node("span", "bar-label", bar.label), track, node("span", bar.ms === null ? "bar-value pending" : "bar-value", bar.text));
     return row;
+  };
+  // 파트(체감·Vision·RAG·Voice)마다 연한 배경의 묶음으로 나눈다. 가로축은 모든 묶음이 함께 쓴다.
+  el("bars").replaceChildren(...groups.map(group => {
+    const section = node("li", "bar-group");
+    section.dataset.part = group.key;
+    const head = node("div", "group-head");
+    head.append(node("h3", "", group.title));
+    if (group.note) head.append(node("span", "group-note", group.note));
+    const rows = node("ul", "group-rows");
+    rows.append(...group.bars.map(barRow));
+    section.append(head, rows);
+    return section;
   }));
   el("ticks").replaceChildren(...axis.ticks.map(tick => {
     const label = node("span", "", tick.label);

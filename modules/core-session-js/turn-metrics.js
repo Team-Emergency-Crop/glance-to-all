@@ -1,6 +1,8 @@
 export const SERVER_TIMING_KEYS = ["stt_ms", "rag_first_text_ms", "first_phrase_ms", "tts_first_ms",
   "tts_first_chunk_ms", "tts_ms", "server_first_audio_ms", "server_elapsed_ms"];
 const finite = n => typeof n === "number" && Number.isFinite(n) && n >= 0;
+// An aim older than this is not the one that started an auto commentary.
+const AIM_MAX_AGE_MS = 30000;
 const copy = value => JSON.parse(JSON.stringify(value));
 
 /** One clock for client intervals; server durations are copied, never subtracted from client time. */
@@ -12,7 +14,10 @@ export function createTurnMetrics({
   const clientClock = now ? "injected_ms" : typeof globalThis.performance?.now === "function" ? "performance.now" : "Date.now";
   const clock = now ?? (clientClock === "performance.now" ? () => globalThis.performance.now() : () => Date.now());
   const history = [];
-  let evicted = 0;
+  let evicted = 0, lastAim = null;
+  // Perceived commentary start: the aim that recognized the artwork → first scheduled answer sound.
+  const aimFits = (aim, r, at) => aim && aim.sessionId === r.session_id && at - aim.seenAt <= AIM_MAX_AGE_MS
+    && (!aim.artworkId || !r.artwork_id || aim.artworkId === r.artwork_id);
   function find(e) {
     for (let i = history.length - 1; i >= 0; i--) {
       const r = history[i];
@@ -46,6 +51,7 @@ export function createTurnMetrics({
     interval("receive_to_first_schedule_ms", "firstAudio", "firstSchedule");
     interval("stop_to_cue_ms", "stopped", "cue");
     interval("turn_to_first_audio_ms", "started", "firstAudio");
+    interval("aim_to_first_schedule_ms", "aim", "firstSchedule");
     interval("total_ms", "started", "ended");
     try { onRecord(copy(r)); } catch { console.error("Turn metric sink failed; record retained in history"); }
   }
@@ -59,11 +65,25 @@ export function createTurnMetrics({
         }
         return;
       }
+      if (e.type === "aim_recognized") {
+        // The page reports how long ago the current aim began (its own clock); convert to this clock now.
+        if (!finite(e.sinceAimMs) || e.sinceAimMs > AIM_MAX_AGE_MS) return;
+        lastAim = { sessionId: e.sessionId, artworkId: e.artworkId ?? null, start: at - e.sinceAimMs, seenAt: at };
+        // Core may announce the auto commentary before this frame's response reaches the page.
+        for (let i = history.length - 1; i >= 0; i--) {
+          const r = history[i];
+          if (r.status === "pending" && r.trigger === "auto_commentary" && r.marks.aim === undefined && aimFits(lastAim, r, at)) {
+            r.marks.aim = lastAim.start; break;
+          }
+        }
+        return;
+      }
       let r = find(e);
       if (!r && (e.type === "input_start" || e.type === "turn_start")) r = create(e, at);
       if (!r || r.status !== "pending") return;
       if (e.type === "turn_start") {
         r.turn_id = e.turnId; r.trigger = e.trigger; r.artwork_id = e.artworkId ?? null;
+        if (r.trigger === "auto_commentary" && aimFits(lastAim, r, at)) r.marks.aim ??= lastAim.start;
       }
       for (const key of SERVER_TIMING_KEYS) if (finite(e.server?.[key])) r.server[key] = e.server[key];
       if (e.type === "transcript" && includeTranscript && typeof e.text === "string") r.transcript = e.text.slice(0, 1000);
