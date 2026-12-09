@@ -169,3 +169,26 @@ class TargetMetadataTest(unittest.TestCase):
         self.assertEqual(target_from_metadata((("vision-timing", "total=1.0"), ("vision-target", "0,0,1,1,0.5"))),
                          (0.0, 0.0, 1.0, 1.0, 0.5))
         self.assertIsNone(target_from_metadata(None))
+
+
+class FrameSaveTest(FrameClientTest):
+    def test_saves_frame_and_result_when_enabled(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from glance_core.orchestration.frame_store import FrameSaver
+
+        with tempfile.TemporaryDirectory() as tmp:
+            saver = FrameSaver(Path(tmp))
+            app.state.frame_saver = saver
+            self.addCleanup(setattr, app.state, "frame_saver", None)
+            response = recognized("a")
+            response.candidates.add(artwork=common_pb2.ArtworkRef(artwork_id="a"), similarity_score=0.71234)
+            self.send(response)
+            saver.join()
+            line = json.loads((Path(tmp) / "frames.jsonl").read_text())
+            self.assertEqual(line["outcome"], "RECOGNIZED")
+            self.assertEqual(line["candidates"], [{"artwork_id": "a", "score": 0.7123}])
+            self.assertEqual(line["target_box"], list(BOX))
+            self.assertEqual((Path(tmp) / line["file"]).read_bytes(), b"\xff\xd8jpeg")

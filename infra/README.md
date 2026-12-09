@@ -91,6 +91,14 @@ Core의 턴 기록(SQLite)은 `core-data` 볼륨의 `/data/turns.db`에 쌓입�
   서버에서 한꺼번에 꺼내려면 기존 `docker compose cp core:/data/tts ./tts`도 사용할 수 있습니다.
 - 자동 삭제·용량 제한이 없으므로 필요한 기간만 켜고 오래된 파일은 직접 지웁니다. 저장에 실패하면 경고 로그만 남습니다.
 
+### 프레임 저장(선택, 갤러리 보강용)
+
+기본은 꺼짐입니다. `FRAME_SAVE_DIR=/data/frames`를 설정하면 Core가 받은 안경 프레임(JPEG)과 Vision 판정
+(`frames.jsonl`: 판정·후보 점수·YOLO 박스)을 `core-data` 볼륨에 저장합니다. `FRAME_SAVE_MAX`장(기본 5000)을 넘으면 더 저장하지 않습니다.
+
+- 켜기·끄기는 `TTS_AUDIO_DIR`와 같습니다(GitHub Variable `FRAME_SAVE_DIR` 등록·삭제 후 CD). Variable을 지우면 CD가 빈 값으로 꺼 줍니다.
+- 관람객이 찍힐 수 있으므로 필요한 동안만 켜고, 서버 밖으로 옮기거나 커밋하지 않으며, 다 쓰면 `/data/frames`를 지웁니다.
+
 캐시된 빌드의 이미지 식별자를 유지하려고 빌드는 `--provenance=false`를 사용합니다. 빌드 메타데이터의
 시간만 바뀌어 변경 없는 컨테이너까지 재시작하는 일을 막습니다. Compose 파일의 `provenance: false`가
 무시되는 [Docker Compose 버그](https://github.com/docker/compose/issues/14111)도 있어 CLI 옵션을 명시합니다.
