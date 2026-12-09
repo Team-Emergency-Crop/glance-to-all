@@ -142,10 +142,12 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     }
     let loopOptions;
     let gatedChange;
+    const aims = [];
     const gated = new Function("wx", "createAiuiVoiceClient", "CORE_WS", "METRICS_URL", "INPUT_MODE", "INCLUDE_TRANSCRIPT", "config",
       "createFrameUploader", "httpBaseFromCoreWs", "createFrameCaptureLoop", "createAttentionFrameLoop", "recognitionFetch",
       "captureJpeg", "closeCamera", "Accelerometer", "Gyroscope", script)({}, options => (gatedChange = options.onChange, { connect() {},
-      session: { snapshot: () => ({ state: "ready", sessionId: null }) }, disconnect() {}, dispose() {} }),
+      session: { snapshot: () => ({ state: "ready", sessionId: null }) }, disconnect() {}, dispose() {},
+      metrics: { observe: event => aims.push(event) } }),
     "wss://host/ws/session", "", "aiui_stt", false, gatedConfig,
     options => { glog.push(typeof options.fetch === "function" ? "uploader wrapped" : "uploader plain"); return { setSession() {} }; },
     () => "https://host",
@@ -175,6 +177,8 @@ test("packages a complete agent, keeps local imports inside it, and refuses over
     loopOptions.onResult({ seq: 1, status: "sent", sinceAimMs: 600,
       recognition: { outcome: "RECOGNIZED", artworkId: "art_02", title: "아테나/미네르바" } });
     assert.equal(gated.data.artwork, "아테나/미네르바");
+    // Only the recognized frame's aim goes to the turn metrics (perceived commentary start).
+    assert.deepEqual(aims, [{ type: "aim_recognized", sessionId: null, sinceAimMs: 600, artworkId: "art_02" }]);
     loopOptions.onState({ state: "capturing", gate: "AIMING" });
     assert.equal(gated.data.visionStatus, "촬영");
     assert.equal(gated.data.phase, "작품 보는 중");

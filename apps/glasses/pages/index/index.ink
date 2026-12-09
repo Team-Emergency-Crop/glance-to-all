@@ -180,7 +180,11 @@ export default {
         console.log('[gta-vision]', JSON.stringify({ at: Date.now(), seq: r.seq, status: r.status,
           outcome: r.recognition.outcome, artwork: r.recognition.artworkId, sinceAimMs: r.sinceAimMs }));
         // Show a name only for RECOGNIZED; uncertain candidates looked like wrong answers.
-        if (r.recognition.outcome === 'RECOGNIZED') this.setData({ artwork: String(r.recognition.title || r.recognition.artworkId).slice(0, 20) });
+        if (r.recognition.outcome !== 'RECOGNIZED') return;
+        this.setData({ artwork: String(r.recognition.title || r.recognition.artworkId).slice(0, 20) });
+        // Perceived commentary start (aim → first sound) is measured from this aim; Core then gets it as client_metrics.
+        if (this.client && this.client.metrics) this.client.metrics.observe({ type: 'aim_recognized',
+          sessionId: this.client.session.snapshot().sessionId, sinceAimMs: r.sinceAimMs, artworkId: r.recognition.artworkId });
       } });
   },
   // Gyroscope drives the attention gate; the latest accelerometer reading rides along (walking detection).

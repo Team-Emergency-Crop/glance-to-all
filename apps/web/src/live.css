@@ -49,7 +49,17 @@ figcaption { font-size: clamp(1.4rem, 2.4vw, 2.1rem); font-weight: 700; text-ali
 .fill { display: block; min-width: 3px; height: 1.1rem; border-radius: 0 4px 4px 0; background: var(--green); transition: width .2s ease-out; }
 .bar-value { font-size: .9rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .pending { color: var(--muted); font-weight: 400; }
-.axis { min-height: 1.4rem; }
+.axis { min-height: 1.4rem; padding-inline: .8rem; }
+/* 파트별 묶음: 연한 배경으로 나누고, 막대 칸은 가로축과 같은 안쪽 여백을 둔다. */
+.bar-group { list-style: none; margin-bottom: .55rem; padding: .45rem .8rem .35rem; border-radius: 10px; border: 1px solid transparent; }
+.bar-group[data-part="perceived"] { background: #fff5e3; border-color: #f4dfb5; }
+.bar-group[data-part="vision"] { background: #eef4fc; }
+.bar-group[data-part="rag"] { background: #f4f0fb; }
+.bar-group[data-part="voice"] { background: #edf6ef; }
+.group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .7rem; margin-bottom: .1rem; }
+.group-head h3 { font-size: .92rem; color: var(--green); }
+.group-note { font-size: .76rem; color: var(--muted); }
+.group-rows { list-style: none; }
 #ticks { grid-column: 2; position: relative; height: 1.2rem; font-size: .75rem; color: var(--muted); }
 #ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 
