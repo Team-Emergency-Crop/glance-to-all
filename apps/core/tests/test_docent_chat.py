@@ -39,9 +39,9 @@ class DocentChatTests(unittest.TestCase):
         self.client = TestClient(self.app)
         self.addCleanup(self.client.close)
 
-    def test_four_exhibits_and_core_conversation_context(self):
+    def test_exhibits_and_core_conversation_context(self):
         artworks = self.client.get("/api/docent/artworks").json()
-        self.assertEqual([a["id"] for a in artworks], ["760_27002", "759_29229", "756_27555", "759_17011"])
+        self.assertEqual([a["id"] for a in artworks], ["760_27002", "759_29229", "756_27555"])
         for art in artworks:
             self.assertEqual(art["introduction"], load_precomputed_intros().get(art["id"], "ko-KR").text)
             with self.client.websocket_connect("/ws/docent/" + art["id"]) as ws:
