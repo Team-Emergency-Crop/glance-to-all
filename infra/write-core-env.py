@@ -11,8 +11,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 # Compose owns service addresses and listening ports.
 COMPOSE_SETTINGS = {"CORE_HOST", "CORE_PORT", "VISION_ADDRESS", "VISION_HOST", "VISION_PORT", "TURN_RECORD_DB"}
-# CD owns this opt-in switch: deleting its Variable must also clear the server value.
-RESET_WHEN_UNSET = {"TTS_AUDIO_DIR"}
+# CD owns these opt-in switches: deleting the Variable must also clear the server value.
+RESET_WHEN_UNSET = {"TTS_AUDIO_DIR", "FRAME_SAVE_DIR"}
 
 
 def example_settings(app):

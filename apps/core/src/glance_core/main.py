@@ -55,6 +55,7 @@ from glance_core.orchestration.live_state import (
     observe_rag_stage,
 )
 from glance_core.orchestration.sessions import SessionStore
+from glance_core.orchestration.frame_store import FrameSaver, SavedFrame
 from glance_core.orchestration.tts_audio import TtsAudioWriter
 from glance_core.orchestration.turn_record import ClientMetricsRecord, TurnRecorder
 from glance_core.orchestration.voice_turn import default_phrase_settings, run_transcribed_turn, run_voice_turn
@@ -136,6 +137,12 @@ async def lifespan(app: FastAPI):
     except Exception as error:
         logger.warning("TTS 음성 저장을 시작하지 못했습니다(%s). 저장 없이 기동합니다.", type(error).__name__)
         app.state.tts_audio = None
+    # FRAME_SAVE_DIR가 비면 프레임을 저장하지 않는다(갤러리 보강용으로 잠시만 켠다).
+    try:
+        app.state.frame_saver = FrameSaver.from_env()
+    except Exception as error:
+        logger.warning("프레임 저장을 시작하지 못했습니다(%s). 저장 없이 기동합니다.", type(error).__name__)
+        app.state.frame_saver = None
 
     # [RAG 실험실] 설정·DB 미준비는 실험실 상태에서 표시하며 Core 기동은 유지합니다.
     app.state.rag_lab = await LabRuntime.from_env()
@@ -268,6 +275,13 @@ async def recognize_frame(
     if reply.timings:
         # 이 프레임이 여는 자동해설 턴에도 붙도록 on_observation보다 먼저 남긴다.
         live_store.record_frame_vision(session_id, frame_seq, reply.timings)
+    frame_saver = getattr(request.app.state, "frame_saver", None)
+    if frame_saver is not None:
+        frame_saver.save(SavedFrame(session_id, frame_seq, jpeg, {
+            "outcome": vision_pb2.RecognitionOutcome.Name(response.outcome).removeprefix("RECOGNITION_OUTCOME_"),
+            "candidates": [{"artwork_id": c.artwork.artwork_id, "score": round(c.similarity_score, 4)}
+                           for c in response.candidates],
+            "target_box": reply.target_box, "model_version": response.model_version}))
     selected = response.selected_artwork if response.HasField("selected_artwork") else None
     change = session.artwork.observe(response.outcome, selected)
     if response.outcome == vision_pb2.RECOGNITION_OUTCOME_RECOGNIZED and selected is not None:
